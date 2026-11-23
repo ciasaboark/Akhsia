@@ -31,6 +31,7 @@ mod scheduler_editor;
 pub(crate) mod scheduler_window;
 mod shell;
 mod status_bar;
+pub(crate) mod tab_strip;
 pub(crate) mod column_layout;
 pub(crate) mod template_editor_window;
 pub(crate) mod templates_window;

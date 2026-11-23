@@ -1587,20 +1587,6 @@ fn install_workspace_css(display: &gtk::gdk::Display) {
             background-color: @theme_bg_color;
         }
 
-        /* A tab is never narrower than about 20 characters; past that the bar scrolls. The tabs are
-           not documents, so their close buttons are not shown. */
-        tabbar.table-query-tabs tab {
-            min-width: 14em;
-        }
-
-        tabbar.table-query-tabs tab button {
-            opacity: 0;
-            min-width: 0;
-            min-height: 0;
-            margin: 0;
-            padding: 0;
-        }
-
         box.page-layout-root,
         box.page-layout-workspace {
             background-image: none;

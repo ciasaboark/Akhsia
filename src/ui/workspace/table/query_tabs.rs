@@ -1,9 +1,9 @@
-use std::cell::Cell;
 use std::rc::Rc;
 
-use adw::prelude::*;
 use relm4::gtk;
-use relm4::gtk::glib;
+use relm4::gtk::prelude::*;
+
+use crate::ui::tab_strip::{TabItem, TabStrip, TabStripConfig};
 
 /// Maximum visible characters for result tab labels.
 #[allow(dead_code)]
@@ -30,15 +30,14 @@ pub(crate) fn query_tab_label(query_name: &str) -> String {
     label
 }
 
-/// The query a tab strip last showed as selected, kept on the strip so that choosing a tab from code is
-/// not taken for the user choosing it.
-const SELECTED_QUERY_KEY: &str = "akh-selected-query";
+/// Where the strip is kept on the box that holds it, so that a tab can be selected from outside.
+const TAB_STRIP_KEY: &str = "akh-tab-strip";
 
 /// Builds the bottom query tab strip for a table-layout report.
 ///
-/// The strip is a libadwaita tab bar, so a report with more tabs than fit scrolls it, with arrows at the
-/// ends that appear only when more tabs are out of view, and the selected tab is kept in view. The tabs
-/// have no content of their own: choosing one tells `on_select`, which shows that query.
+/// The strip looks like libadwaita's tab bar and scrolls when there are more tabs than fit, but the
+/// tabs can only be chosen: they cannot be reordered, torn off or closed. Choosing one tells
+/// `on_select`, which shows that query.
 pub(crate) fn build_query_tab_bar<F>(
     query_names: &[String],
     active_query_index: usize,
@@ -47,81 +46,32 @@ pub(crate) fn build_query_tab_bar<F>(
 where
     F: Fn(usize) + Clone + 'static,
 {
-    let tab_bar = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    tab_bar.add_css_class("table-query-tab-bar");
-    tab_bar.set_hexpand(true);
+    let holder = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    holder.add_css_class("table-query-tab-bar");
+    holder.set_hexpand(true);
 
     if query_names.len() <= 1 {
-        return tab_bar;
+        return holder;
     }
 
-    let view = adw::TabView::new();
-    for query_name in query_names {
-        let page = view.append(&gtk::Box::new(gtk::Orientation::Vertical, 0));
-        page.set_title(&query_tab_label(query_name));
-        page.set_tooltip(query_name);
-    }
-    // The tabs are not documents; there is nothing to close.
-    view.connect_close_page(|view, page| {
-        view.close_page_finish(page, false);
-        glib::Propagation::Stop
-    });
-
-    let strip = adw::TabBar::new();
-    strip.set_view(Some(&view));
-    strip.set_autohide(false);
-    strip.set_expand_tabs(false);
-    strip.set_inverted(true);
-    strip.set_hexpand(true);
-    strip.add_css_class("table-query-tabs");
-    tab_bar.append(&strip);
-
-    let selected = Rc::new(Cell::new(active_query_index.min(query_names.len() - 1)));
-    view.set_selected_page(&view.nth_page(selected.get() as i32));
-    // The bar scrolls to a tab when it is selected, but the first selection comes before it has a size, so
-    // once it is on screen the selected tab is chosen again to bring it into view.
-    {
-        let (view, selected) = (view.clone(), selected.clone());
-        tab_bar.connect_map(move |_| {
-            let (view, selected) = (view.clone(), selected.clone());
-            glib::idle_add_local_once(move || {
-                let target = selected.get();
-                if view.n_pages() > 1 {
-                    selected.set(if target == 0 { 1 } else { 0 });
-                    view.set_selected_page(&view.nth_page(selected.get() as i32));
-                    selected.set(target);
-                    view.set_selected_page(&view.nth_page(target as i32));
-                }
-            });
-        });
-    }
-    {
-        let selected = selected.clone();
-        view.connect_selected_page_notify(move |view| {
-            let Some(page) = view.selected_page() else { return };
-            let index = view.page_position(&page) as usize;
-            if index != selected.get() {
-                selected.set(index);
-                on_select(index);
-            }
-        });
-    }
+    let strip = TabStrip::new(TabStripConfig { max_title_chars: QUERY_TAB_LABEL_MAX_CHARS as i32, ..TabStripConfig::default() });
+    let items: Vec<TabItem> = query_names.iter().map(|name| TabItem::new(&query_tab_label(name), name)).collect();
+    strip.set_tabs(&items, active_query_index);
+    strip.connect_select(on_select);
+    holder.append(strip.widget());
     // SAFETY: the value is only read back as the same type by `select_query_tab`.
     unsafe {
-        tab_bar.set_data(SELECTED_QUERY_KEY, (view, selected));
+        holder.set_data(TAB_STRIP_KEY, strip);
     }
-    tab_bar
+    holder
 }
 
 /// Shows a tab as the selected one without reporting it as chosen by the user.
 pub(crate) fn select_query_tab(tab_bar: &gtk::Box, query_index: usize) {
     // SAFETY: the value was stored by `build_query_tab_bar` with this type.
-    let Some(stored) = (unsafe { tab_bar.data::<(adw::TabView, Rc<Cell<usize>>)>(SELECTED_QUERY_KEY) }) else { return };
-    let (view, selected) = unsafe { stored.as_ref() };
-    if (query_index as i32) < view.n_pages() {
-        selected.set(query_index);
-        view.set_selected_page(&view.nth_page(query_index as i32));
-    }
+    let Some(stored) = (unsafe { tab_bar.data::<Rc<TabStrip>>(TAB_STRIP_KEY) }) else { return };
+    let strip = unsafe { stored.as_ref() }.clone();
+    strip.select(query_index);
 }
 
 #[cfg(test)]
@@ -180,28 +130,24 @@ mod tests {
     }
 
     #[relm4::gtk::test]
-    fn choosing_a_tab_reports_it_and_selecting_one_from_code_does_not() {
-        use super::*;
-        adw::init().unwrap();
-        let chosen = Rc::new(std::cell::RefCell::new(Vec::new()));
-        let names: Vec<String> = (1..=5).map(|n| format!("Query {n}")).collect();
-        let bar = {
-            let chosen = chosen.clone();
-            build_query_tab_bar(&names, 1, move |index| chosen.borrow_mut().push(index))
-        };
-        select_query_tab(&bar, 3);
-        assert!(chosen.borrow().is_empty(), "showing a tab from code is not the user choosing it");
-        let stored = unsafe { bar.data::<(adw::TabView, Rc<Cell<usize>>)>(SELECTED_QUERY_KEY) }.unwrap();
-        let (view, _) = unsafe { stored.as_ref() };
-        assert_eq!(view.page_position(&view.selected_page().unwrap()), 3);
-        view.set_selected_page(&view.nth_page(4));
-        assert_eq!(*chosen.borrow(), vec![4], "the user choosing a tab is reported once");
-    }
-
-    #[relm4::gtk::test]
     fn a_report_with_one_query_has_no_tabs() {
         use relm4::gtk::prelude::*;
         let bar = super::build_query_tab_bar(&[String::from("Only")], 0, |_| {});
         assert!(bar.first_child().is_none());
+    }
+
+    #[relm4::gtk::test]
+    fn selecting_a_tab_from_code_does_not_report_it() {
+        use relm4::gtk::prelude::*;
+        let chosen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let names: Vec<String> = (1..=5).map(|n| format!("Query {n}")).collect();
+        let bar = {
+            let chosen = chosen.clone();
+            super::build_query_tab_bar(&names, 1, move |index| chosen.borrow_mut().push(index))
+        };
+        super::select_query_tab(&bar, 3);
+        assert!(chosen.borrow().is_empty());
+        let strip = unsafe { bar.data::<std::rc::Rc<super::TabStrip>>(super::TAB_STRIP_KEY) }.unwrap();
+        assert_eq!(unsafe { strip.as_ref() }.selected(), 3);
     }
 }

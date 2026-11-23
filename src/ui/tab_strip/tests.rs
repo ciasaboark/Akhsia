@@ -1,0 +1,304 @@
+use super::*;
+
+use relm4::gtk::prelude::*;
+
+fn items(count: usize) -> Vec<TabItem> {
+    (1..=count).map(|n| TabItem::new(&format!("Tab {n}"), &format!("Tab number {n}"))).collect()
+}
+
+fn strip_with(config: TabStripConfig, count: usize) -> Rc<TabStrip> {
+    let strip = TabStrip::new(config);
+    strip.set_tabs(&items(count), 0);
+    strip
+}
+
+fn titles(strip: &TabStrip) -> Vec<String> {
+    strip.items().into_iter().map(|item| item.title).collect()
+}
+
+/// Counts what the controllers of a widget are, of one kind.
+fn controllers_of<T: IsA<gtk::EventController> + IsA<glib::Object>>(widget: &impl IsA<gtk::Widget>) -> usize {
+    let list = widget.observe_controllers();
+    (0..list.n_items()).filter(|position| list.item(*position).is_some_and(|item| item.downcast::<T>().is_ok())).count()
+}
+
+#[test]
+fn scrolling_to_a_tab_moves_no_further_than_showing_it() {
+    // A strip 400 wide inside content 1000 wide, scrolled to 300.
+    assert_eq!(scroll_target(350.0, 100.0, 300.0, 400.0, 1000.0), None, "in view already");
+    assert_eq!(scroll_target(250.0, 100.0, 300.0, 400.0, 1000.0), Some(250.0), "cut on the left: its left edge");
+    assert_eq!(scroll_target(650.0, 100.0, 300.0, 400.0, 1000.0), Some(350.0), "cut on the right: its right edge");
+    assert_eq!(scroll_target(0.0, 100.0, 300.0, 400.0, 1000.0), Some(0.0));
+    assert_eq!(scroll_target(900.0, 100.0, 300.0, 400.0, 1000.0), Some(600.0), "never past the end");
+    // A tab wider than the strip shows its right end, where the close button is.
+    assert_eq!(scroll_target(100.0, 500.0, 0.0, 400.0, 1000.0), Some(200.0));
+    assert_eq!(scroll_target(100.0, 500.0, 200.0, 400.0, 1000.0), None, "its right end is already shown");
+}
+
+#[relm4::gtk::test]
+fn tabs_use_the_node_names_libadwaita_styles_and_the_roles_assistive_technology_reads() {
+    let strip = strip_with(TabStripConfig::default(), 3);
+    assert_eq!(strip.root.css_name(), "tabbar");
+    assert_eq!(strip.tabbox.css_name(), "tabbox");
+    assert_eq!(strip.tabbox.accessible_role(), gtk::AccessibleRole::TabList);
+    let entries = strip.entries.borrow();
+    assert_eq!(entries[0].child.css_name(), "tabboxchild");
+    assert_eq!(entries[0].tab.css_name(), "tab");
+    assert_eq!(entries[0].tab.accessible_role(), gtk::AccessibleRole::Tab);
+    assert!(entries[0].tab.state_flags().contains(gtk::StateFlags::SELECTED));
+    assert!(!entries[1].tab.state_flags().contains(gtk::StateFlags::SELECTED));
+}
+
+#[relm4::gtk::test]
+fn nothing_can_be_dragged_or_closed_unless_it_is_asked_for() {
+    let strip = strip_with(TabStripConfig::default(), 3);
+    for entry in strip.entries.borrow().iter() {
+        assert_eq!(controllers_of::<gtk::DragSource>(&entry.child), 0, "a tab is not a drag source");
+        assert!(!entry.close.is_visible(), "no close button");
+    }
+    assert_eq!(controllers_of::<gtk::DropTarget>(&strip.tabbox), 0, "the strip takes no drops");
+
+    let strip = strip_with(TabStripConfig { reorderable: true, ..TabStripConfig::default() }, 3);
+    assert_eq!(controllers_of::<gtk::DragSource>(&strip.entries.borrow()[0].child), 1);
+    assert_eq!(controllers_of::<gtk::DropTarget>(&strip.tabbox), 1);
+    let strip = strip_with(TabStripConfig { detachable: true, ..TabStripConfig::default() }, 3);
+    assert_eq!(controllers_of::<gtk::DragSource>(&strip.entries.borrow()[0].child), 1);
+    assert_eq!(controllers_of::<gtk::DropTarget>(&strip.tabbox), 0, "a tab can leave but not be put back");
+    let strip = strip_with(TabStripConfig { closable: true, ..TabStripConfig::default() }, 3);
+    assert!(strip.entries.borrow()[0].close.is_visible());
+}
+
+#[relm4::gtk::test]
+fn choosing_a_tab_is_reported_once_and_choosing_from_code_is_not() {
+    let strip = strip_with(TabStripConfig::default(), 4);
+    let chosen = Rc::new(RefCell::new(Vec::new()));
+    {
+        let chosen = chosen.clone();
+        strip.connect_select(move |index| chosen.borrow_mut().push(index));
+    }
+    strip.select(2);
+    assert!(chosen.borrow().is_empty());
+    assert_eq!(strip.selected(), 2);
+    strip.choose(3);
+    strip.choose(3);
+    assert_eq!(*chosen.borrow(), vec![3], "a tab that is already chosen is not reported again");
+    assert!(strip.entries.borrow()[3].tab.state_flags().contains(gtk::StateFlags::SELECTED));
+    assert!(!strip.entries.borrow()[2].tab.state_flags().contains(gtk::StateFlags::SELECTED));
+}
+
+#[relm4::gtk::test]
+fn the_arrow_keys_move_the_ring_and_space_or_enter_chooses() {
+    let strip = strip_with(TabStripConfig::default(), 4);
+    let chosen = Rc::new(RefCell::new(Vec::new()));
+    {
+        let chosen = chosen.clone();
+        strip.connect_select(move |index| chosen.borrow_mut().push(index));
+    }
+    let none = gdk::ModifierType::empty();
+    strip.handle_key(gdk::Key::Right, none);
+    strip.handle_key(gdk::Key::Right, none);
+    assert_eq!(strip.focus.get(), 2);
+    assert_eq!(strip.selected(), 0, "moving the ring chooses nothing");
+    assert!(chosen.borrow().is_empty());
+    strip.handle_key(gdk::Key::Left, none);
+    assert_eq!(strip.focus.get(), 1);
+    strip.handle_key(gdk::Key::space, none);
+    assert_eq!(*chosen.borrow(), vec![1]);
+    strip.handle_key(gdk::Key::End, none);
+    assert_eq!(strip.focus.get(), 3);
+    strip.handle_key(gdk::Key::Return, none);
+    assert_eq!(*chosen.borrow(), vec![1, 3]);
+    strip.handle_key(gdk::Key::Home, none);
+    strip.handle_key(gdk::Key::Left, none);
+    assert_eq!(strip.focus.get(), 0, "the ring stops at the first tab");
+    // Only the tab the ring is on can be reached with the Tab key.
+    let focusable: Vec<bool> = strip.entries.borrow().iter().map(|entry| entry.tab.is_focusable()).collect();
+    assert_eq!(focusable, vec![true, false, false, false]);
+    // A key with a modifier is left for others.
+    assert_eq!(strip.handle_key(gdk::Key::Right, gdk::ModifierType::ALT_MASK), glib::Propagation::Proceed);
+}
+
+#[relm4::gtk::test]
+fn reordering_moves_the_tab_and_the_selection_with_it_and_is_reported() {
+    let strip = strip_with(TabStripConfig { reorderable: true, ..TabStripConfig::default() }, 4);
+    let moves = Rc::new(RefCell::new(Vec::new()));
+    {
+        let moves = moves.clone();
+        strip.connect_reorder(move |from, to| moves.borrow_mut().push((from, to)));
+    }
+    strip.select(0);
+    strip.move_tab(0, 2);
+    assert_eq!(titles(&strip), ["Tab 2", "Tab 3", "Tab 1", "Tab 4"]);
+    assert_eq!(strip.selected(), 2, "the selected tab is still the same tab");
+    strip.move_tab(3, 1);
+    assert_eq!(titles(&strip), ["Tab 2", "Tab 4", "Tab 3", "Tab 1"]);
+    assert_eq!(strip.selected(), 3, "a tab moved past it shifts it");
+    assert_eq!(*moves.borrow(), vec![(0, 2), (3, 1)]);
+    strip.move_tab(1, 1);
+    assert_eq!(moves.borrow().len(), 2, "no move is no report");
+    // With the keyboard.
+    let ctrl_shift = gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK;
+    strip.focus_tab(1);
+    strip.handle_key(gdk::Key::Page_Down, ctrl_shift);
+    assert_eq!(titles(&strip), ["Tab 2", "Tab 3", "Tab 4", "Tab 1"]);
+    assert_eq!(strip.focus.get(), 2);
+}
+
+#[relm4::gtk::test]
+fn a_strip_that_cannot_reorder_ignores_the_reorder_keys() {
+    let strip = strip_with(TabStripConfig::default(), 3);
+    strip.focus_tab(1);
+    let ctrl_shift = gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK;
+    assert_eq!(strip.handle_key(gdk::Key::Page_Down, ctrl_shift), glib::Propagation::Proceed);
+    assert_eq!(titles(&strip), ["Tab 1", "Tab 2", "Tab 3"]);
+}
+
+#[relm4::gtk::test]
+fn closing_is_a_request_and_the_tab_stays_until_the_host_removes_it() {
+    let strip = strip_with(TabStripConfig { closable: true, ..TabStripConfig::default() }, 3);
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    {
+        let asked = asked.clone();
+        strip.connect_close_request(move |index| asked.borrow_mut().push(index));
+    }
+    strip.focus_tab(1);
+    strip.handle_key(gdk::Key::Delete, gdk::ModifierType::empty());
+    assert_eq!(*asked.borrow(), vec![1]);
+    assert_eq!(strip.len(), 3, "still there");
+    strip.remove(1);
+    assert_eq!(titles(&strip), ["Tab 1", "Tab 3"]);
+
+    // Where closing is not allowed there is no request.
+    let strip = strip_with(TabStripConfig::default(), 3);
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    {
+        let asked = asked.clone();
+        strip.connect_close_request(move |index| asked.borrow_mut().push(index));
+    }
+    strip.handle_key(gdk::Key::Delete, gdk::ModifierType::empty());
+    strip.request_close(0);
+    assert!(asked.borrow().is_empty());
+}
+
+#[relm4::gtk::test]
+fn removing_a_tab_keeps_the_selection_on_the_same_tab() {
+    let strip = strip_with(TabStripConfig::default(), 5);
+    strip.select(3);
+    strip.remove(1);
+    assert_eq!(strip.selected(), 2, "the same tab, now one place earlier");
+    strip.remove(2);
+    assert_eq!(strip.selected(), 2, "the tab that took its place");
+    strip.remove(2);
+    assert_eq!(strip.selected(), 1, "the last tab went, so the one before it");
+    assert_eq!(strip.len(), 2);
+}
+
+#[relm4::gtk::test]
+fn titles_can_change_and_tabs_can_be_added() {
+    let strip = strip_with(TabStripConfig::default(), 2);
+    strip.set_title(1, "Renamed");
+    strip.append(&TabItem::new("Third", ""));
+    assert_eq!(titles(&strip), ["Tab 1", "Renamed", "Third"]);
+    assert_eq!(strip.entries.borrow()[1].label.label(), "Renamed");
+    assert_eq!(strip.entries.borrow()[0].tab.tooltip_text().as_deref(), Some("Tab number 1"));
+    assert_eq!(strip.entries.borrow()[2].tab.tooltip_text(), None, "no tooltip without text");
+}
+
+#[relm4::gtk::test]
+fn a_title_gets_room_for_the_least_characters_and_is_cut_at_the_most() {
+    let strip = strip_with(TabStripConfig { min_title_chars: 12, max_title_chars: 30, ..TabStripConfig::default() }, 1);
+    let label = strip.entries.borrow()[0].label.clone();
+    assert_eq!(label.width_chars(), 12);
+    assert_eq!(label.max_width_chars(), 30);
+    assert_eq!(label.ellipsize(), gtk::pango::EllipsizeMode::End);
+}
+
+/// Runs the main loop for a while, so animations and layout can happen.
+fn pump(milliseconds: u64) {
+    let context = glib::MainContext::default();
+    let until = std::time::Instant::now() + Duration::from_millis(milliseconds);
+    while std::time::Instant::now() < until {
+        while context.iteration(false) {}
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[relm4::gtk::test]
+fn the_strip_scrolls_just_enough_to_show_the_tab_the_ring_is_on_and_goes_back_when_it_is_left() {
+    adw::init().unwrap();
+    let strip = TabStrip::new(TabStripConfig::default());
+    strip.set_tabs(&items(30), 0);
+    let other = gtk::Button::with_label("elsewhere");
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    root.append(&other);
+    root.append(strip.widget());
+    let window = gtk::Window::builder().default_width(700).default_height(120).child(&root).build();
+    window.present();
+    pump(400);
+    let adjustment = strip.scroller.hadjustment();
+    assert!(adjustment.upper() > adjustment.page_size() + 100.0, "there is more than fits");
+    assert_eq!(adjustment.value(), 0.0, "the selected first tab is at the start");
+
+    // The ring moves down the row: the strip follows it, and stops as soon as the tab is whole.
+    strip.focus_tab(0);
+    for _ in 0..12 {
+        strip.move_focus(1);
+        pump(350);
+    }
+    let bounds = strip.entries.borrow()[12].child.compute_bounds(&strip.tabbox).unwrap();
+    let (left, right) = (f64::from(bounds.x()), f64::from(bounds.x() + bounds.width()));
+    let (value, page) = (adjustment.value(), adjustment.page_size());
+    assert!(left >= value - 1.0 && right <= value + page + 1.0, "the tab is fully in view");
+    assert!((right - (value + page)).abs() < 2.0, "it came in from the right and went no further than its edge");
+    assert_eq!(strip.selected(), 0, "walking the ring chose nothing");
+
+    // Leaving the strip without choosing goes back to the selected tab.
+    other.grab_focus();
+    pump(600);
+    assert_eq!(adjustment.value(), 0.0, "back at the selected tab");
+    assert_eq!(strip.focus.get(), 0);
+    window.close();
+}
+
+#[relm4::gtk::test]
+fn the_wheel_scrolls_the_strip_sideways() {
+    adw::init().unwrap();
+    let strip = TabStrip::new(TabStripConfig::default());
+    strip.set_tabs(&items(30), 0);
+    let window = gtk::Window::builder().default_width(700).default_height(120).child(strip.widget()).build();
+    window.present();
+    pump(300);
+    let adjustment = strip.scroller.hadjustment();
+    let wheel = strip.scroller.observe_controllers();
+    let controller = (0..wheel.n_items()).filter_map(|position| wheel.item(position)).find_map(|item| item.downcast::<gtk::EventControllerScroll>().ok()).expect("a scroll controller");
+    controller.emit_by_name::<bool>("scroll", &[&0.0f64, &1.0f64]);
+    assert!(adjustment.value() > 0.0, "a turn of the wheel down moves the strip along");
+    let before = adjustment.value();
+    controller.emit_by_name::<bool>("scroll", &[&-1.0f64, &0.0f64]);
+    assert!(adjustment.value() < before, "and a push to the left moves it back");
+    window.close();
+}
+
+#[relm4::gtk::test]
+fn a_dropped_tab_goes_before_the_first_tab_whose_middle_is_further_along() {
+    adw::init().unwrap();
+    let strip = TabStrip::new(TabStripConfig { reorderable: true, ..TabStripConfig::default() });
+    strip.set_tabs(&items(4), 0);
+    let window = gtk::Window::builder().default_width(900).default_height(120).child(strip.widget()).build();
+    window.present();
+    pump(300);
+    let middle = |index: usize| {
+        let bounds = strip.entries.borrow()[index].child.compute_bounds(&strip.tabbox).unwrap();
+        f64::from(bounds.x() + bounds.width() / 2.0)
+    };
+    assert_eq!(strip.insertion_index(1.0), 0);
+    assert_eq!(strip.insertion_index(middle(1) - 5.0), 1);
+    assert_eq!(strip.insertion_index(middle(1) + 5.0), 2);
+    assert_eq!(strip.insertion_index(10_000.0), 4, "past the last tab is the end");
+    // Showing where it would go opens a gap and hiding it takes the gap away again.
+    strip.show_indicator(2);
+    assert!(strip.indicator.borrow().as_ref().unwrap().parent().is_some());
+    strip.hide_indicator();
+    assert!(strip.indicator.borrow().is_none());
+    window.close();
+}
