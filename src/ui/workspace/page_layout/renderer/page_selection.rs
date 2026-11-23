@@ -53,8 +53,22 @@ impl PageSelectionPicker {
                 row
             })
             .collect();
-        Self::assemble(list.upcast(), rows, false)
+        // A report can have dozens of page sets, which would make the window taller than the screen, so
+        // the list scrolls inside whatever room it is given and asks for little.
+        list.set_margin_end(12);
+        let scroller = gtk::ScrolledWindow::new();
+        scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        scroller.set_propagate_natural_height(false);
+        scroller.set_min_content_height(Self::LIST_MIN_HEIGHT_PX);
+        scroller.set_vexpand(true);
+        scroller.set_child(Some(&list));
+        let picker = Self::assemble(scroller.upcast(), rows, false);
+        picker.widget.set_vexpand(true);
+        picker
     }
+
+    /// The least height the list of page sets is given, in pixels, however many there are.
+    const LIST_MIN_HEIGHT_PX: i32 = 160;
 
     /// Builds a picker that shows each page set as a card in a grid; clicking a card
     /// includes or excludes the set.
@@ -428,7 +442,25 @@ pub(crate) fn show_print_selection_dialog(
 
 #[cfg(test)]
 mod tests {
-    use super::pages_text;
+    use super::{PageSelectionPicker, PageSetPages, pages_text};
+    use relm4::gtk::{self, prelude::*};
+
+    fn sets(count: usize) -> Vec<PageSetPages> {
+        (0..count).map(|n| PageSetPages { name: format!("Page set {}", n + 1), first_row: n + 1, first_sheet: n, row_sheets: vec![1] }).collect()
+    }
+
+    #[relm4::gtk::test]
+    fn a_long_list_of_page_sets_scrolls_instead_of_making_the_window_taller() {
+        let few = PageSelectionPicker::new(sets(2));
+        let many = PageSelectionPicker::new(sets(60));
+        let height = |picker: &PageSelectionPicker| picker.widget().measure(gtk::Orientation::Vertical, 500).1;
+        assert!(height(&many) < 400, "sixty page sets ask for little room, not {}", height(&many));
+        assert!(height(&few) < 400);
+        assert!(many.widget().vexpands(), "and take what room there is");
+        // All of them are still there to choose.
+        assert_eq!(many.selection(), Some(super::Selection::Everything));
+        assert_eq!(many.sheet_count(), 60);
+    }
 
     #[test]
     fn page_counts_are_singular_or_plural() {
