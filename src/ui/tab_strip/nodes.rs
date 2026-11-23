@@ -1,5 +1,5 @@
 //! Boxes that carry the CSS node names libadwaita's tab bar uses, so that its stylesheet styles our
-//! tab strip: `tabbar`, `tabbox`, `tabboxchild`, `tab` and `indicator`. A widget can only take another
+//! tab strip: `tabbar`, `tabbox`, `tabboxchild` and `tab`. A widget can only take another
 //! node name by being a class of its own, which is all these are.
 
 use relm4::gtk::{self, glib, prelude::*, subclass::prelude::*};
@@ -40,7 +40,6 @@ node_box!(bar_imp, AkhTabBarNode, "AkhTabBarNode", "tabbar");
 node_box!(box_imp, AkhTabBoxNode, "AkhTabBoxNode", "tabbox");
 node_box!(child_imp, AkhTabBoxChildNode, "AkhTabBoxChildNode", "tabboxchild");
 node_box!(tab_imp, AkhTabNode, "AkhTabNode", "tab");
-node_box!(indicator_imp, AkhTabIndicatorNode, "AkhTabIndicatorNode", "indicator");
 
 impl AkhTabBarNode {
     pub(super) fn new() -> Self {
@@ -70,11 +69,5 @@ impl AkhTabNode {
             .property("orientation", gtk::Orientation::Horizontal)
             .property("accessible-role", gtk::AccessibleRole::Tab)
             .build()
-    }
-}
-
-impl AkhTabIndicatorNode {
-    pub(super) fn new() -> Self {
-        glib::Object::builder().property("orientation", gtk::Orientation::Horizontal).build()
     }
 }

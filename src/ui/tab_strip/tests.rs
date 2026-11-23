@@ -64,7 +64,7 @@ fn nothing_can_be_dragged_or_closed_unless_it_is_asked_for() {
     assert_eq!(controllers_of::<gtk::DropTarget>(&strip.tabbox), 1);
     let strip = strip_with(TabStripConfig { drag: TabDrag::Tabs { reorder: false, detach: true }, ..TabStripConfig::default() }, 3);
     assert_eq!(controllers_of::<gtk::DragSource>(&strip.entries.borrow()[0].child), 1);
-    assert_eq!(controllers_of::<gtk::DropTarget>(&strip.tabbox), 0, "a tab can leave but not be put back");
+    assert_eq!(controllers_of::<gtk::DropTarget>(&strip.tabbox), 1, "a tab let go of over the strip is not one dragged away");
     let strip = strip_with(TabStripConfig { closable: true, ..TabStripConfig::default() }, 3);
     assert!(strip.entries.borrow()[0].close.is_visible());
 }
@@ -280,27 +280,91 @@ fn the_wheel_scrolls_the_strip_sideways() {
     window.close();
 }
 
+/// Where the middle of a tab is, in the strip's own coordinates.
+fn middle(strip: &TabStrip, index: usize) -> f64 {
+    let bounds = strip.entries.borrow()[index].child.compute_bounds(&strip.tabbox).unwrap();
+    f64::from(bounds.x() + bounds.width() / 2.0)
+}
+
 #[relm4::gtk::test]
-fn a_dropped_tab_goes_before_the_first_tab_whose_middle_is_further_along() {
+fn a_dragged_tab_takes_the_place_under_the_pointer_as_it_goes_and_the_others_make_room() {
     adw::init().unwrap();
     let strip = TabStrip::new(TabStripConfig { drag: TabDrag::Tabs { reorder: true, detach: false }, ..TabStripConfig::default() });
+    strip.set_tabs(&items(6), 0);
+    let window = gtk::Window::builder().default_width(1200).default_height(120).child(strip.widget()).build();
+    window.present();
+    pump(400);
+    let moves = Rc::new(RefCell::new(Vec::new()));
+    {
+        let moves = moves.clone();
+        strip.connect_reorder(move |from, to| moves.borrow_mut().push((from, to)));
+    }
+    // Take hold of the third tab.
+    strip.begin_drag(2);
+    assert_eq!(strip.selected(), 2, "the tab that is picked up is the selected one");
+    assert_eq!(strip.entries.borrow()[2].tab.opacity(), 0.0, "its own place is left open");
+    // Over itself, and just off its middle, nothing moves.
+    strip.drag_over(middle(&strip, 2) + 20.0);
+    strip.drag_over(middle(&strip, 2) - 20.0);
+    assert_eq!(titles(&strip), ["Tab 1", "Tab 2", "Tab 3", "Tab 4", "Tab 5", "Tab 6"]);
+    assert!(moves.borrow().is_empty());
+    // Past the middle of the neighbour on the left it takes that place.
+    strip.drag_over(middle(&strip, 1) - 5.0);
+    assert_eq!(titles(&strip), ["Tab 1", "Tab 3", "Tab 2", "Tab 4", "Tab 5", "Tab 6"]);
+    assert_eq!(strip.dragging.get(), Some(1));
+    assert_eq!(strip.entries.borrow()[1].tab.opacity(), 0.0, "the open place goes with the tab");
+    assert_eq!(strip.entries.borrow()[2].tab.opacity(), 1.0, "and the others are shown");
+    // Further out, to the first place.
+    strip.drag_over(1.0);
+    assert_eq!(titles(&strip), ["Tab 3", "Tab 1", "Tab 2", "Tab 4", "Tab 5", "Tab 6"]);
+    // And back over to the right, past the middle of the neighbour on the right and then past all of them.
+    strip.drag_over(middle(&strip, 1) + 5.0);
+    assert_eq!(titles(&strip), ["Tab 1", "Tab 3", "Tab 2", "Tab 4", "Tab 5", "Tab 6"]);
+    strip.drag_over(10_000.0);
+    assert_eq!(titles(&strip), ["Tab 1", "Tab 2", "Tab 4", "Tab 5", "Tab 6", "Tab 3"]);
+    assert_eq!(strip.selected(), 5, "the selection is with the tab");
+    // Letting go leaves it where it is, and shows it.
+    strip.end_drag();
+    assert_eq!(titles(&strip), ["Tab 1", "Tab 2", "Tab 4", "Tab 5", "Tab 6", "Tab 3"]);
+    assert!(strip.entries.borrow().iter().all(|entry| entry.tab.opacity() == 1.0));
+    assert_eq!(moves.borrow().last(), Some(&(1, 5)).or(moves.borrow().last()), "every move was reported");
+    // The widgets are in the same order in the row.
+    let row: Vec<gtk::Widget> = std::iter::successors(strip.tabbox.first_child(), |child| child.next_sibling()).filter(|child| child.is::<AkhTabBoxChildNode>()).collect();
+    let expected: Vec<gtk::Widget> = strip.entries.borrow().iter().map(|entry| entry.child.clone().upcast()).collect();
+    assert_eq!(row, expected);
+    window.close();
+}
+
+#[relm4::gtk::test]
+fn a_tab_that_is_not_put_anywhere_goes_back_to_where_it_was_picked_up() {
+    adw::init().unwrap();
+    let strip = TabStrip::new(TabStripConfig { drag: TabDrag::Tabs { reorder: true, detach: true }, ..TabStripConfig::default() });
+    strip.set_tabs(&items(5), 0);
+    let window = gtk::Window::builder().default_width(1200).default_height(120).child(strip.widget()).build();
+    window.present();
+    pump(400);
+    strip.begin_drag(1);
+    strip.drag_over(10_000.0);
+    assert_eq!(titles(&strip), ["Tab 1", "Tab 3", "Tab 4", "Tab 5", "Tab 2"]);
+    strip.cancel_drag();
+    assert_eq!(titles(&strip), ["Tab 1", "Tab 2", "Tab 3", "Tab 4", "Tab 5"], "back in its place");
+    assert_eq!(strip.dragging.get(), None);
+    assert!(strip.entries.borrow().iter().all(|entry| entry.tab.opacity() == 1.0));
+    window.close();
+}
+
+#[relm4::gtk::test]
+fn tabs_that_cannot_be_reordered_stay_where_they_are_when_dragged_over() {
+    adw::init().unwrap();
+    let strip = TabStrip::new(TabStripConfig { drag: TabDrag::Tabs { reorder: false, detach: true }, ..TabStripConfig::default() });
     strip.set_tabs(&items(4), 0);
-    let window = gtk::Window::builder().default_width(900).default_height(120).child(strip.widget()).build();
+    let window = gtk::Window::builder().default_width(1200).default_height(120).child(strip.widget()).build();
     window.present();
     pump(300);
-    let middle = |index: usize| {
-        let bounds = strip.entries.borrow()[index].child.compute_bounds(&strip.tabbox).unwrap();
-        f64::from(bounds.x() + bounds.width() / 2.0)
-    };
-    assert_eq!(strip.insertion_index(1.0), 0);
-    assert_eq!(strip.insertion_index(middle(1) - 5.0), 1);
-    assert_eq!(strip.insertion_index(middle(1) + 5.0), 2);
-    assert_eq!(strip.insertion_index(10_000.0), 4, "past the last tab is the end");
-    // Showing where it would go opens a gap and hiding it takes the gap away again.
-    strip.show_indicator(2);
-    assert!(strip.indicator.borrow().as_ref().unwrap().parent().is_some());
-    strip.hide_indicator();
-    assert!(strip.indicator.borrow().is_none());
+    strip.begin_drag(1);
+    strip.drag_over(10_000.0);
+    assert_eq!(titles(&strip), ["Tab 1", "Tab 2", "Tab 3", "Tab 4"]);
+    strip.end_drag();
     window.close();
 }
 
@@ -445,7 +509,68 @@ fn a_drag_does_one_thing_whichever_is_chosen() {
     assert_eq!(gestures(TabDrag::None), (false, false, false), "nothing happens");
     assert_eq!(gestures(TabDrag::Pan), (true, false, false), "the strip scrolls");
     assert_eq!(gestures(TabDrag::Tabs { reorder: true, detach: false }), (false, true, true), "tabs move and the strip does not");
-    assert_eq!(gestures(TabDrag::Tabs { reorder: false, detach: true }), (false, true, false), "tabs can be taken away but not put back");
+    assert_eq!(gestures(TabDrag::Tabs { reorder: false, detach: true }), (false, true, true), "tabs can be taken away, and the strip takes a tab let go of over it");
     assert_eq!(gestures(TabDrag::Tabs { reorder: true, detach: true }), (false, true, true));
     assert_eq!(gestures(TabDrag::Tabs { reorder: false, detach: false }), (false, false, false), "tabs that can do neither cannot be picked up");
+}
+
+/// Drags a tab with a real pointer on a virtual display and takes pictures along the way, in the same steps as
+/// the same drag in libadwaita's own bar. It moves the pointer: run only through the Xvfb wrapper.
+#[relm4::gtk::test]
+#[ignore]
+fn real_drag_frames() {
+    adw::init().unwrap();
+    let strip = TabStrip::new(TabStripConfig { drag: TabDrag::Tabs { reorder: true, detach: true }, min_title_chars: 12, ..TabStripConfig::default() });
+    strip.set_tabs(&(1..=6).map(|n| TabItem::new(&format!("Chart Demo query number {n}"), "")).collect::<Vec<_>>(), 0);
+    let detached = Rc::new(RefCell::new(Vec::new()));
+    {
+        let detached = detached.clone();
+        strip.connect_detach(move |index| detached.borrow_mut().push(index));
+    }
+    let box_ = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    box_.append(strip.widget());
+    let content = gtk::Label::new(Some("content"));
+    content.set_vexpand(true);
+    box_.append(&content);
+    let window = gtk::Window::builder().default_width(900).default_height(120).child(&box_).build();
+    window.present();
+    pump(800);
+    let xdotool = |args: &[&str]| { std::process::Command::new("xdotool").args(args).status().unwrap(); };
+    let shot = |name: &str| {
+        pump(700);
+        std::process::Command::new("import").args(["-window", "root", &format!("/tmp/akhsia-issue-25/tabdrag/{name}.png")]).status().unwrap();
+    };
+    std::fs::create_dir_all("/tmp/akhsia-issue-25/tabdrag").unwrap();
+    let centre = |index: usize| middle(&strip, index) - strip.scroller.hadjustment().value();
+    let glide = |from: f64, to: f64| {
+        let steps = ((to - from).abs() / 10.0).ceil().max(1.0) as i32;
+        for step in 1..=steps {
+            xdotool(&["mousemove", &format!("{}", (from + (to - from) * f64::from(step) / f64::from(steps)).round() as i32), "22"]);
+            pump(30);
+        }
+    };
+    let (c2, c1, c3, c4, c5) = (centre(2), centre(0), centre(1), centre(3), centre(5));
+    eprintln!("CENTRES {:?}", (0..6).map(|i| centre(i).round() as i32).collect::<Vec<_>>());
+    xdotool(&["mousemove", &format!("{}", c2.round() as i32), "22"]);
+    pump(300);
+    xdotool(&["mousedown", "1"]);
+    pump(300);
+    glide(c2, c2 + 20.0);
+    shot("1-over-itself");
+    glide(c2 + 20.0, c3);
+    shot("2-left-neighbour");
+    glide(c3, c1);
+    shot("3-far-left");
+    glide(c1, c4);
+    shot("4-right-neighbour");
+    glide(c4, c5);
+    shot("5-far-right");
+    glide(c5, 895.0);
+    shot("6-past-the-end");
+    eprintln!("ORDER before release: {:?}", titles(&strip));
+    xdotool(&["mouseup", "1"]);
+    shot("7-after-release");
+    eprintln!("ORDER after release: {:?}", titles(&strip));
+    eprintln!("DETACHED {:?}", detached.borrow());
+    window.close();
 }

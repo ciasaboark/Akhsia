@@ -23,7 +23,7 @@ use std::time::Duration;
 use adw::prelude::*;
 use relm4::gtk::{self, gdk, glib};
 
-use nodes::{AkhTabBarNode, AkhTabBoxChildNode, AkhTabBoxNode, AkhTabIndicatorNode, AkhTabNode};
+use nodes::{AkhTabBarNode, AkhTabBoxChildNode, AkhTabBoxNode, AkhTabNode};
 
 /// How long scrolling a tab into view takes.
 const SCROLL_ANIMATION_MS: u32 = 250;
@@ -142,7 +142,12 @@ pub(crate) struct TabStrip {
     dragged: Cell<bool>,
     /// A tab to bring into view once the strip has a size.
     pending_reveal: Cell<Option<usize>>,
-    indicator: RefCell<Option<gtk::Revealer>>,
+    /// The tab being dragged, by where it is in the strip now, and where it was when the drag began. While it
+    /// is dragged its place in the strip follows the pointer, and what is shown of it is the drag icon.
+    dragging: Cell<Option<usize>>,
+    drag_origin: Cell<usize>,
+    /// Where in the tab the pointer took hold of it, so the drag icon stays under the pointer as it was.
+    grab: Cell<(f64, f64)>,
     autoscroll_speed: Cell<f64>,
     autoscroll: RefCell<Option<glib::SourceId>>,
     /// The gesture that scrolls the strip when the mouse is dragged across it.
@@ -243,7 +248,9 @@ impl TabStrip {
             callbacks: RefCell::new(Callbacks::default()),
             dragged: Cell::new(false),
             pending_reveal: Cell::new(None),
-            indicator: RefCell::new(None),
+            dragging: Cell::new(None),
+            drag_origin: Cell::new(0),
+            grab: Cell::new((0.0, 0.0)),
             autoscroll_speed: Cell::new(0.0),
             autoscroll: RefCell::new(None),
             drag_scroll: RefCell::new(None),
@@ -382,7 +389,8 @@ impl TabStrip {
         };
         self.selected.set(follow(selected_entry));
         self.focus.set(follow(focus_entry));
-        self.rebuild_children();
+        // The widgets are moved and not taken out, since the tab being dragged must stay where it is.
+        self.reorder_children();
         self.update_state();
         if let Some(callback) = self.callbacks.borrow().reorder.clone() {
             callback(from, to);
@@ -508,33 +516,54 @@ impl TabStrip {
             source.set_actions(gdk::DragAction::MOVE);
             {
                 let (weak, tab) = (weak.clone(), tab.clone());
-                source.connect_prepare(move |source, _, _| {
+                source.connect_prepare(move |source, x, y| {
                     // A finger drags the strip, and only a mouse or a pen drags a tab.
                     if source.current_event_device().is_some_and(|device| device.source() == gdk::InputSource::Touchscreen) {
                         return None;
                     }
-                    let index = weak.upgrade()?.index_of(&tab)?;
+                    let strip = weak.upgrade()?;
+                    let index = strip.index_of(&tab)?;
+                    // Where in the tab it was taken hold of, for the drag icon.
+                    let (tab_x, tab_y) = source.widget().and_then(|child| child.translate_coordinates(&tab, x, y)).unwrap_or((x, y));
+                    strip.grab.set((tab_x, tab_y));
                     Some(gdk::ContentProvider::for_value(&(index as u32).to_value()))
                 });
             }
             {
-                let tab = tab.clone();
+                let (weak, tab) = (weak.clone(), tab.clone());
                 source.connect_drag_begin(move |source, _| {
-                    let paintable = gtk::WidgetPaintable::new(Some(&tab));
-                    source.set_icon(Some(&paintable), 0, 0);
+                    let Some(strip) = weak.upgrade() else { return };
+                    let Some(index) = strip.index_of(&tab) else { return };
+                    // The picked up tab is the selected one, and the picture is taken before it is hidden: what is
+                    // seen of the tab while it is dragged is the picture under the pointer, and its place in the
+                    // strip is left open for it.
+                    strip.choose(index);
+                    let picture = gtk::WidgetPaintable::new(Some(&tab)).current_image();
+                    let (grab_x, grab_y) = strip.grab.get();
+                    source.set_icon(Some(&picture), grab_x as i32, grab_y as i32);
+                    strip.begin_drag(index);
                 });
             }
-            if self.config.drag.detaches() {
-                let (weak, tab) = (weak.clone(), tab.clone());
-                source.connect_drag_cancel(move |_, _, reason| {
-                    if reason != gdk::DragCancelReason::NoTarget {
-                        return false;
+            {
+                let weak = weak.clone();
+                source.connect_drag_end(move |_, _, _| {
+                    if let Some(strip) = weak.upgrade() {
+                        strip.end_drag();
                     }
-                    if let Some(strip) = weak.upgrade()
-                        && let Some(index) = strip.index_of(&tab)
+                });
+            }
+            {
+                let weak = weak.clone();
+                source.connect_drag_cancel(move |_, _, reason| {
+                    let Some(strip) = weak.upgrade() else { return false };
+                    // A tab that was not put anywhere goes back where it came from.
+                    let origin = strip.drag_origin.get();
+                    strip.cancel_drag();
+                    if strip.config.drag.detaches()
+                        && reason == gdk::DragCancelReason::NoTarget
                         && let Some(callback) = strip.callbacks.borrow().detach.clone()
                     {
-                        callback(index);
+                        callback(origin);
                         return true;
                     }
                     false
@@ -544,6 +573,23 @@ impl TabStrip {
         }
 
         Entry { item: item.clone(), child, tab, label, close }
+    }
+
+    /// Puts the tabs and the separators between them in the order of the entries, without taking any out.
+    fn reorder_children(&self) {
+        let entries = self.entries.borrow();
+        let separators = self.separators.borrow();
+        let mut previous: Option<gtk::Widget> = None;
+        for (index, entry) in entries.iter().enumerate() {
+            if index > 0
+                && let Some(separator) = separators.get(index - 1)
+            {
+                self.tabbox.reorder_child_after(separator, previous.as_ref());
+                previous = Some(separator.clone().upcast());
+            }
+            self.tabbox.reorder_child_after(&entry.child, previous.as_ref());
+            previous = Some(entry.child.clone().upcast());
+        }
     }
 
     /// Puts the tabs, and a separator between each two, in the row.
@@ -852,14 +898,16 @@ impl TabStrip {
             *self.drag_scroll.borrow_mut() = Some(drag);
         }
 
-        // Dropping a tab on the strip moves it.
-        if self.config.drag.reorders() {
+        // A tab dragged over the strip takes the place under the pointer as it goes, the others making room, as in
+        // libadwaita's bar. The strip takes the drop even where tabs cannot be moved, so that a tab let go of over it
+        // is not taken for one that was dragged away.
+        if self.config.drag.moves_tabs() {
             let target = gtk::DropTarget::new(glib::Type::U32, gdk::DragAction::MOVE);
             {
                 let weak = weak.clone();
                 target.connect_motion(move |_, x, _| {
                     let Some(strip) = weak.upgrade() else { return gdk::DragAction::empty() };
-                    strip.show_indicator(strip.insertion_index(x));
+                    strip.drag_over(x);
                     strip.autoscroll_for(x);
                     gdk::DragAction::MOVE
                 });
@@ -868,22 +916,16 @@ impl TabStrip {
                 let weak = weak.clone();
                 target.connect_leave(move |_| {
                     if let Some(strip) = weak.upgrade() {
-                        strip.hide_indicator();
                         strip.set_autoscroll(0.0);
                     }
                 });
             }
             {
                 let weak = weak.clone();
-                target.connect_drop(move |_, value, x, _| {
-                    let Some(strip) = weak.upgrade() else { return false };
-                    strip.hide_indicator();
-                    strip.set_autoscroll(0.0);
-                    let Ok(from) = value.get::<u32>() else { return false };
-                    let place = strip.insertion_index(x);
-                    // Taking the tab out shifts what was after it.
-                    let to = if place > from as usize { place - 1 } else { place };
-                    strip.move_tab(from as usize, to);
+                target.connect_drop(move |_, _, _, _| {
+                    if let Some(strip) = weak.upgrade() {
+                        strip.set_autoscroll(0.0);
+                    }
                     true
                 });
             }
@@ -942,47 +984,64 @@ impl TabStrip {
 
     // ---- dragging a tab ----
 
-    /// The place a tab dropped at `x` would go: before the first tab whose middle is further along.
-    fn insertion_index(&self, x: f64) -> usize {
-        let entries = self.entries.borrow();
-        for (index, entry) in entries.iter().enumerate() {
-            if let Some(bounds) = entry.child.compute_bounds(&self.tabbox)
-                && x < f64::from(bounds.x() + bounds.width() / 2.0)
-            {
-                return index;
-            }
+    /// A tab has been picked up. It becomes the selected tab, as in libadwaita's bar, and its own place is left
+    /// empty while it is held.
+    fn begin_drag(self: &Rc<Self>, index: usize) {
+        self.drag_origin.set(index);
+        self.dragging.set(Some(index));
+        self.choose(index);
+        if let Some(entry) = self.entries.borrow().get(index) {
+            entry.tab.set_opacity(0.0);
         }
-        entries.len()
     }
 
-    /// Opens a gap where a dragged tab would land.
-    fn show_indicator(&self, place: usize) {
-        let mut slot = self.indicator.borrow_mut();
-        let revealer = slot.get_or_insert_with(|| {
-            let revealer = gtk::Revealer::new();
-            revealer.set_transition_type(gtk::RevealerTransitionType::SlideRight);
-            revealer.set_transition_duration(150);
-            revealer.set_child(Some(&AkhTabIndicatorNode::new()));
-            revealer
-        });
-        // The gap goes right after the tab before the place; at the start it goes first.
-        let entries = self.entries.borrow();
-        let after: Option<gtk::Widget> = if place == 0 { None } else { entries.get(place - 1).map(|entry| entry.child.clone().upcast()) };
-        if revealer.parent().is_none() {
-            self.tabbox.insert_child_after(revealer, after.as_ref());
-        } else {
-            self.tabbox.reorder_child_after(revealer, after.as_ref());
-        }
-        revealer.set_reveal_child(true);
+    /// Where the dragged tab belongs with the pointer at `x`: after the tabs whose middle it has passed.
+    fn slot_for(&self, x: f64, dragged: usize) -> usize {
+        self.entries
+            .borrow()
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index != dragged)
+            .filter(|(_, entry)| entry.child.compute_bounds(&self.tabbox).is_some_and(|bounds| f64::from(bounds.x() + bounds.width() / 2.0) < x))
+            .count()
     }
 
-    fn hide_indicator(&self) {
-        if let Some(revealer) = self.indicator.borrow_mut().take() {
-            revealer.set_reveal_child(false);
-            if revealer.parent().is_some() {
-                self.tabbox.remove(&revealer);
+    /// The pointer is over the strip with a tab: where it is decides where the tab is.
+    fn drag_over(self: &Rc<Self>, x: f64) {
+        let Some(current) = self.dragging.get() else { return };
+        if !self.config.drag.reorders() {
+            return;
+        }
+        let slot = self.slot_for(x, current);
+        if slot != current {
+            self.dragging.set(Some(slot));
+            self.move_tab(current, slot);
+            // The tab keeps its place open and hidden, wherever it has gone.
+            if let Some(entry) = self.entries.borrow().get(slot) {
+                entry.tab.set_opacity(0.0);
+            }
+            self.reveal(slot, true);
+        }
+    }
+
+    /// The drag is over: the tab is shown where it is.
+    fn end_drag(&self) {
+        self.dragging.set(None);
+        self.set_autoscroll(0.0);
+        for entry in self.entries.borrow().iter() {
+            entry.tab.set_opacity(1.0);
+        }
+    }
+
+    /// The tab was not put anywhere: it goes back to where it was picked up.
+    fn cancel_drag(self: &Rc<Self>) {
+        if let Some(current) = self.dragging.get() {
+            let origin = self.drag_origin.get();
+            if origin != current {
+                self.move_tab(current, origin);
             }
         }
+        self.end_drag();
     }
 
     /// Scrolls the strip while a tab is dragged near its edge.
