@@ -4,6 +4,7 @@ pub(crate) mod csv;
 pub(crate) mod dialog;
 pub(crate) mod format;
 pub(crate) mod pdf;
+pub(crate) mod progress;
 pub(crate) mod xlsx;
 
 pub(crate) use csv::CsvExportOptions;

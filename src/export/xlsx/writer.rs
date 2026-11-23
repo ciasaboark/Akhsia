@@ -1,8 +1,10 @@
 use std::path::Path;
 
+use crate::locale_format::format_count;
 use crate::state::QueryResult;
 
 use super::super::ExportValues;
+use super::super::progress::{ProgressSink, rows_between_reports};
 
 /// Describes one worksheet that should be written into an XLSX workbook.
 pub(crate) struct XlsxWorksheetExport<'a> {
@@ -31,11 +33,22 @@ pub(crate) fn export_query_results_to_xlsx(
     worksheets: &[XlsxWorksheetExport<'_>],
     values: ExportValues<'_>,
 ) -> Result<(), String> {
+    export_query_results_to_xlsx_with_progress(path, worksheets, values, &ProgressSink::none())
+}
+
+/// Writes one or more query results as worksheets in an Excel workbook and reports how far along it is.
+pub(crate) fn export_query_results_to_xlsx_with_progress(
+    path: &Path,
+    worksheets: &[XlsxWorksheetExport<'_>],
+    values: ExportValues<'_>,
+    progress: &ProgressSink,
+) -> Result<(), String> {
     let mut workbook = rust_xlsxwriter::Workbook::new();
     for (index, worksheet_export) in worksheets.iter().enumerate() {
         let worksheet = workbook.add_worksheet();
+        let sheet_name = unique_sheet_name(worksheets, index);
         worksheet
-            .set_name(&unique_sheet_name(worksheets, index))
+            .set_name(&sheet_name)
             .map_err(|error| format!("Unable to name XLSX worksheet: {error}"))?;
 
         for (column_index, column) in worksheet_export.query_result.columns.iter().enumerate() {
@@ -45,7 +58,12 @@ pub(crate) fn export_query_results_to_xlsx(
         }
 
         let formatters = values.formatters(worksheet_export.query_result);
+        let total = worksheet_export.query_result.rows.len();
+        let between_reports = rows_between_reports(total);
         for (row_index, row) in worksheet_export.query_result.rows.iter().enumerate() {
+            if row_index % between_reports == 0 && progress.is_listening() {
+                progress.report_line(format!("Writing {sheet_name}, row {} of {}…", format_count(row_index + 1), format_count(total)));
+            }
             let worksheet_row = (row_index + 1) as u32;
             for (column_index, value) in row.values.iter().enumerate() {
                 worksheet
@@ -55,6 +73,7 @@ pub(crate) fn export_query_results_to_xlsx(
         }
     }
 
+    progress.report_line("Saving the workbook…");
     workbook
         .save(path)
         .map_err(|error| format!("Unable to write XLSX export {}: {error}", path.display()))

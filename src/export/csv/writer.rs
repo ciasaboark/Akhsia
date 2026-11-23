@@ -1,9 +1,11 @@
 use std::path::Path;
 
 use crate::formatting::FormatSettings;
+use crate::locale_format::format_count;
 use crate::state::QueryResult;
 
 use super::super::ExportValues;
+use super::super::progress::{ProgressSink, rows_between_reports};
 use super::options::CsvExportOptions;
 
 /// Writes one query result as CSV to the supplied path.
@@ -13,6 +15,17 @@ pub(crate) fn export_query_result_to_csv(
     options: &CsvExportOptions,
     formats: &FormatSettings,
 ) -> Result<(), String> {
+    export_query_result_to_csv_with_progress(path, query_result, options, formats, &ProgressSink::none())
+}
+
+/// Writes one query result to a CSV file and reports how far along it is.
+pub(crate) fn export_query_result_to_csv_with_progress(
+    path: &Path,
+    query_result: &QueryResult,
+    options: &CsvExportOptions,
+    formats: &FormatSettings,
+    progress: &ProgressSink,
+) -> Result<(), String> {
     let mut writer = csv::WriterBuilder::new()
         .delimiter(options.delimiter)
         .quote_style(options.quote_style.to_csv_quote_style())
@@ -20,7 +33,8 @@ pub(crate) fn export_query_result_to_csv(
         .map_err(|error| format!("Unable to create CSV export {}: {error}", path.display()))?;
 
     let values = if options.raw_values { ExportValues::Raw } else { ExportValues::Formatted(formats) };
-    write_query_result_csv(&mut writer, query_result, options, values)?;
+    write_query_result_csv(&mut writer, query_result, options, values, progress)?;
+    progress.report_line("Finishing the file…");
     writer
         .flush()
         .map_err(|error| format!("Unable to finish CSV export {}: {error}", path.display()))
@@ -32,6 +46,7 @@ fn write_query_result_csv<W: std::io::Write>(
     query_result: &QueryResult,
     options: &CsvExportOptions,
     values: ExportValues<'_>,
+    progress: &ProgressSink,
 ) -> Result<(), String> {
     let formatters = values.formatters(query_result);
     if options.include_headers {
@@ -45,7 +60,12 @@ fn write_query_result_csv<W: std::io::Write>(
             .map_err(|error| format!("Unable to write CSV headers: {error}"))?;
     }
 
-    for row in &query_result.rows {
+    let total = query_result.rows.len();
+    let between_reports = rows_between_reports(total);
+    for (index, row) in query_result.rows.iter().enumerate() {
+        if index % between_reports == 0 && progress.is_listening() {
+            progress.report_line(format!("Writing row {} of {}…", format_count(index + 1), format_count(total)));
+        }
         writer
             .write_record(
                 row.values
@@ -71,7 +91,7 @@ fn export_query_result_to_csv_bytes(
         .from_writer(Vec::new());
     let defaults = FormatSettings::default();
     let values = if options.raw_values { ExportValues::Raw } else { ExportValues::Formatted(&defaults) };
-    write_query_result_csv(&mut writer, query_result, options, values)?;
+    write_query_result_csv(&mut writer, query_result, options, values, &ProgressSink::none())?;
     writer
         .into_inner()
         .map_err(|error| format!("Unable to finish CSV bytes: {error}"))

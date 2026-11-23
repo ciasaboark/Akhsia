@@ -10,6 +10,7 @@ pub(crate) mod page_selection;
 pub(crate) mod page_set_intro;
 pub(crate) mod page_renderer;
 pub(crate) mod pdf;
+pub(crate) mod pdf_parallel;
 pub(crate) mod preview;
 pub(crate) mod render_context;
 pub(crate) mod render_plan;

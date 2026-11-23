@@ -1061,6 +1061,15 @@ fn export_error(error: impl std::fmt::Display) -> PdfExportError {
     }
 }
 
+/// What happens to a page while a PDF is written, as it is reported to an observer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PdfPageEvent {
+    /// Drawing the page (by its index in the plan) has begun.
+    Started(usize),
+    /// The page has been drawn.
+    Finished(usize),
+}
+
 /// Renders the selected zero-based pages of a plan into PDF bytes.
 ///
 /// Passing `None` exports every page. Page indexes outside the plan are ignored.
@@ -1068,11 +1077,20 @@ pub(crate) fn render_plan_pages_to_pdf(
     plan: &PageRenderPlanV1,
     page_indexes: Option<&[usize]>,
 ) -> Result<Vec<u8>, PdfExportError> {
-    let selected: Vec<&PageRenderPageV1> = match page_indexes {
-        None => plan.pages.iter().collect(),
+    render_plan_pages_to_pdf_observed(plan, page_indexes, &|_| {})
+}
+
+/// Like [`render_plan_pages_to_pdf`], telling `observer` when each page begins and ends.
+pub(crate) fn render_plan_pages_to_pdf_observed(
+    plan: &PageRenderPlanV1,
+    page_indexes: Option<&[usize]>,
+    observer: &dyn Fn(PdfPageEvent),
+) -> Result<Vec<u8>, PdfExportError> {
+    let selected: Vec<(usize, &PageRenderPageV1)> = match page_indexes {
+        None => plan.pages.iter().enumerate().collect(),
         Some(indexes) => indexes
             .iter()
-            .filter_map(|index| plan.pages.get(*index))
+            .filter_map(|index| plan.pages.get(*index).map(|page| (*index, page)))
             .collect(),
     };
     if selected.is_empty() {
@@ -1080,7 +1098,7 @@ pub(crate) fn render_plan_pages_to_pdf(
     }
 
     let buffer = Rc::new(RefCell::new(Vec::new()));
-    let (first_width, first_height) = page_size_points(&selected[0].page_setup);
+    let (first_width, first_height) = page_size_points(&selected[0].1.page_setup);
     let surface = cairo::PdfSurface::for_stream(
         first_width,
         first_height,
@@ -1091,11 +1109,13 @@ pub(crate) fn render_plan_pages_to_pdf(
     let _ = surface.restrict(cairo::PdfVersion::_1_4);
     {
         let cr = cairo::Context::new(&surface).map_err(export_error)?;
-        for page in selected {
+        for (index, page) in selected {
+            observer(PdfPageEvent::Started(index));
             let (width, height) = page_size_points(&page.page_setup);
             surface.set_size(width, height).map_err(export_error)?;
             draw_page(&cr, plan, page);
             cr.show_page().map_err(export_error)?;
+            observer(PdfPageEvent::Finished(index));
         }
     }
     surface.finish();
