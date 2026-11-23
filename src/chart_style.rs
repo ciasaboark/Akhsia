@@ -233,6 +233,8 @@ const SERIES_CHART_TYPES: [ChartTypeV1; 4] = [ChartTypeV1::Line, ChartTypeV1::Ar
 const AREA_TYPES: [ChartTypeV1; 1] = [ChartTypeV1::Area];
 /// The types of chart whose x axis has a label for each category, which the numbers of a histogram do not.
 const CATEGORY_AXIS_TYPES: [ChartTypeV1; 5] = [ChartTypeV1::Line, ChartTypeV1::Area, ChartTypeV1::Bar, ChartTypeV1::HorizontalBar, ChartTypeV1::Waterfall];
+/// The types of chart that are a radar chart.
+const RADAR_TYPES: [ChartTypeV1; 1] = [ChartTypeV1::Radar];
 /// The types of chart that are a treemap.
 const TREEMAP_TYPES: [ChartTypeV1; 1] = [ChartTypeV1::Treemap];
 /// The types of chart that are a heatmap.
@@ -311,7 +313,7 @@ pub(crate) static OPTIONS: &[StyleOption] = &[
         K::Number { min: 0.5, max: 12.0, step: 0.5, digits: 1, default: 2.0 },
         M::Chart("series_stroke_width"),
     )
-    .for_types(&[ChartTypeV1::Line, ChartTypeV1::Area]),
+    .for_types(&[ChartTypeV1::Line, ChartTypeV1::Area, ChartTypeV1::Radar]),
     // --- Title and subtitle ---
     opt("title.text", C::Title, "Title", "Text", "Leave empty for no title", K::Text, M::Chart("title_text")),
     opt("title.size", C::Title, "Title", "Size", "", K::Number { min: 6.0, max: 72.0, step: 1.0, digits: 0, default: 18.0 }, M::Chart("title_font_size")),
@@ -467,6 +469,21 @@ pub(crate) static OPTIONS: &[StyleOption] = &[
         M::Handled,
     )
     .for_types(&AREA_TYPES),
+    // --- The web of a radar chart ---
+    opt(
+        "radar.shape",
+        C::Radar,
+        "Web",
+        "Shape",
+        "The rings round the centre: straight sides, one for each axis, or circles",
+        K::Choice { choices: &[("polygon", "Straight sides"), ("circle", "Circles")], default: "polygon" },
+        M::Specific("shape"),
+    )
+    .for_types(&RADAR_TYPES),
+    opt("radar.rings", C::Radar, "Web", "Rings", "How many rings the scale is divided into", K::Number { min: 1.0, max: 12.0, step: 1.0, digits: 0, default: 5.0 }, M::Specific("split_number"))
+        .for_types(&RADAR_TYPES),
+    opt("radar.opacity", C::Radar, "Shapes", "Opacity", "How solid the colour inside each shape is, in percent", K::Number { min: 0.0, max: 100.0, step: 5.0, digits: 0, default: 20.0 }, M::Handled)
+        .for_types(&RADAR_TYPES),
     // --- The tiles of a treemap ---
     opt("treemap.gap", C::Treemap, "Tiles", "Gap between tiles", "Points", K::Number { min: 0.0, max: 20.0, step: 1.0, digits: 0, default: 2.0 }, M::Specific("item_gap")).for_types(&TREEMAP_TYPES),
     // --- The cells of a heatmap ---
@@ -1172,7 +1189,7 @@ fn series_option_applies(option: &StyleOption, chart_type: ChartTypeV1) -> bool 
         return chart_type == ChartTypeV1::Line;
     }
     if option.id == "series.area_fill" {
-        return chart_type == ChartTypeV1::Area;
+        return matches!(chart_type, ChartTypeV1::Area | ChartTypeV1::Radar);
     }
     match option.group {
         "Highlights" => matches!(chart_type, ChartTypeV1::Line | ChartTypeV1::Area | ChartTypeV1::Bar),
@@ -1366,6 +1383,13 @@ pub(crate) fn apply(chart_type: ChartTypeV1, style: &BTreeMap<String, Value>) ->
             out.specific.insert("thresholds".to_string(), Value::Array(ends));
             out.specific.insert("colors".to_string(), Value::Array(colors));
         }
+    }
+    // A radar chart's shapes are filled, and how solid is one value for the whole chart; it is always given, so what is
+    // drawn is what the panel says. A series says otherwise for itself.
+    if chart_type == ChartTypeV1::Radar {
+        let percent = style.get("radar.opacity").and_then(Value::as_f64).filter(|percent| percent.is_finite()).unwrap_or(20.0).clamp(0.0, 100.0);
+        out.chart.insert("series_fill".to_string(), Value::Bool(true));
+        out.chart.insert("series_fill_opacity".to_string(), number(percent / 100.0, 2));
     }
     // A heatmap's scale and cell shape go in the one object the library keeps them in.
     if chart_type == ChartTypeV1::Heatmap {
@@ -1758,7 +1782,7 @@ mod tests {
             let png = crate::chart_render::render_axis_chart_png(&input, 360.0, 240.0, 1.0).unwrap();
             std::fs::write(format!("{folder}/area_{name}.png"), png).unwrap();
         }
-        for (name, chart_type) in [("histogram", ChartTypeV1::Histogram), ("funnel", ChartTypeV1::Funnel), ("heatmap", ChartTypeV1::Heatmap), ("treemap", ChartTypeV1::Treemap)] {
+        for (name, chart_type) in [("histogram", ChartTypeV1::Histogram), ("funnel", ChartTypeV1::Funnel), ("heatmap", ChartTypeV1::Heatmap), ("treemap", ChartTypeV1::Treemap), ("radar", ChartTypeV1::Radar)] {
             std::fs::write(format!("{folder}/{name}.png"), draw_sample(chart_type, &BTreeMap::new())).unwrap();
         }
     }
@@ -1782,6 +1806,24 @@ mod tests {
         let draw = |pairs: &[(&str, Value)]| draw_sample(Histogram, &style(pairs));
         let plain = draw(&[]);
         for pair in [("bins.count", json!(5)), ("bins.width", json!(20)), ("bins.percent", json!(true)), ("bins.gap", json!(8)), ("bins.from", json!(0)), ("bins.to", json!(150))] {
+            assert_ne!(plain, draw(&[(pair.0, pair.1.clone())]), "{} = {} does not change the picture", pair.0, pair.1);
+        }
+    }
+
+    #[test]
+    fn a_radar_chart_has_a_web_and_filled_shapes_that_are_as_solid_as_asked() {
+        use ChartTypeV1::{Line, Radar};
+        let ids = |options: Vec<&StyleOption>| options.into_iter().map(|option| option.id).collect::<Vec<_>>();
+        assert_eq!(ids(options_for(C::Radar, Radar).collect()), ["radar.shape", "radar.rings", "radar.opacity"]);
+        assert!(options_for(C::Radar, Line).next().is_none());
+        let plain = apply(Radar, &BTreeMap::new());
+        assert_eq!((plain.chart.get("series_fill"), plain.chart.get("series_fill_opacity")), (Some(&json!(true)), Some(&json!(0.2))));
+        assert_eq!(apply(Radar, &style(&[("radar.opacity", json!(60)), ("radar.shape", json!("circle")), ("radar.rings", json!(8))])).chart.get("series_fill_opacity"), Some(&json!(0.6)));
+        let series_ids = series_options_for(Radar).into_iter().map(|option| option.id).collect::<Vec<_>>();
+        assert_eq!(series_ids, ["series.area_fill"], "a shape can only be filled or not");
+        let draw = |pairs: &[(&str, Value)]| draw_sample(Radar, &style(pairs));
+        let plain = draw(&[]);
+        for pair in [("radar.shape", json!("circle")), ("radar.rings", json!(8)), ("radar.opacity", json!(90))] {
             assert_ne!(plain, draw(&[(pair.0, pair.1.clone())]), "{} = {} does not change the picture", pair.0, pair.1);
         }
     }
@@ -2075,6 +2117,12 @@ mod tests {
                 input.style = apply(chart_type, &saved);
                 ChartInput::Axis(input)
             }
+            ChartTypeV1::Radar => {
+                let mut input = crate::chart_render::sample_axis_chart();
+                input.kind = crate::chart_render::AxisKind::Radar;
+                input.style = apply(chart_type, &saved);
+                ChartInput::Axis(input)
+            }
             ChartTypeV1::Treemap => {
                 let mut input = crate::chart_render::sample_treemap_chart();
                 input.style = apply(chart_type, &saved);
@@ -2101,7 +2149,9 @@ mod tests {
                 ChartInput::Axis(input)
             }
         };
-        render_chart_png(&input, 240.0, 160.0, 1.0).expect("the library accepts it")
+        // A radar chart needs room for its web inside what the title and the legend leave.
+        let (width, height) = if chart_type == ChartTypeV1::Radar { (420.0, 340.0) } else { (240.0, 160.0) };
+        render_chart_png(&input, width, height, 1.0).expect("the library accepts it")
     }
 
     #[test]
@@ -2110,7 +2160,7 @@ mod tests {
         // with the setting saved at that default.
         let mut mismatched = Vec::new();
         let mut compared = 0;
-        for chart_type in [ChartTypeV1::Line, ChartTypeV1::Area, ChartTypeV1::Histogram, ChartTypeV1::Funnel, ChartTypeV1::Heatmap, ChartTypeV1::Treemap, ChartTypeV1::Waterfall, ChartTypeV1::Gauge, ChartTypeV1::Scatter] {
+        for chart_type in [ChartTypeV1::Line, ChartTypeV1::Area, ChartTypeV1::Histogram, ChartTypeV1::Funnel, ChartTypeV1::Heatmap, ChartTypeV1::Treemap, ChartTypeV1::Radar, ChartTypeV1::Waterfall, ChartTypeV1::Gauge, ChartTypeV1::Scatter] {
             let plain = draw_sample(chart_type, &BTreeMap::new());
             for option in OPTIONS.iter().filter(|option| option.applies_to(chart_type) && !matches!(option.maps, M::Handled)) {
                 let default = match option.kind {
@@ -2337,6 +2387,7 @@ mod tests {
                         ChartTypeV1::Histogram => "histogram",
                         ChartTypeV1::Funnel => "funnel",
                         ChartTypeV1::Treemap => "treemap",
+                        ChartTypeV1::Radar => "radar",
                         other => panic!("{}: no table for {other:?}", option.id),
                     }, key)
                 }

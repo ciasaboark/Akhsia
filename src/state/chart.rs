@@ -38,6 +38,8 @@ pub(crate) enum ChartTypeV1 {
     Heatmap,
     /// Rectangles whose areas are their values, packed to fill the frame.
     Treemap,
+    /// Shapes on a web of axes, one for each category, that reach as far along each as its value.
+    Radar,
     /// Bars that each start where the previous one ended.
     Waterfall,
     /// One number, or several, on a dial.
@@ -86,6 +88,8 @@ pub(crate) enum ChartComponentV1 {
     Heatmap,
     /// The tiles of a treemap: the gap between them.
     Treemap,
+    /// The web of a radar chart: its shape, its rings, and how solid the shapes are.
+    Radar,
     /// The points of a scatter chart: their size, the trend line through them and the plots beside them.
     Scatter,
     /// The axis along the bottom of a scatter chart, which is a scale of numbers like the one up the side.
@@ -111,6 +115,7 @@ impl ChartComponentV1 {
             Self::Funnel => "funnel",
             Self::Heatmap => "heatmap",
             Self::Treemap => "treemap",
+            Self::Radar => "radar",
             Self::Pie => "pie",
             Self::Gauge => "gauge",
             Self::Scatter => "scatter",
@@ -122,7 +127,7 @@ impl ChartComponentV1 {
 
     /// Finds a component by its id.
     pub(crate) fn from_id(id: &str) -> Option<Self> {
-        [Self::Title, Self::Legend, Self::XAxis, Self::YAxis, Self::YAxisRight, Self::Bars, Self::Areas, Self::Bins, Self::Funnel, Self::Heatmap, Self::Treemap, Self::Pie, Self::Gauge, Self::Scatter, Self::XValueAxis, Self::Grid, Self::DataLabels]
+        [Self::Title, Self::Legend, Self::XAxis, Self::YAxis, Self::YAxisRight, Self::Bars, Self::Areas, Self::Bins, Self::Funnel, Self::Heatmap, Self::Treemap, Self::Radar, Self::Pie, Self::Gauge, Self::Scatter, Self::XValueAxis, Self::Grid, Self::DataLabels]
             .into_iter()
             .find(|component| component.id() == id)
     }
@@ -141,6 +146,7 @@ impl ChartComponentV1 {
             Self::Funnel => "Funnel",
             Self::Heatmap => "Heatmap",
             Self::Treemap => "Treemap",
+            Self::Radar => "Radar",
             Self::Pie => "Pie",
             Self::Gauge => "Gauge",
             Self::Scatter => "Points",
@@ -271,6 +277,16 @@ const FUNNEL_ROLES: &[ChartRoleV1] = &[
 /// The components of a funnel: it has no axes, a legend that names its stages, and the labels written on them.
 const FUNNEL_COMPONENTS: &[ChartComponentV1] = &[ChartComponentV1::Title, ChartComponentV1::Legend, ChartComponentV1::Funnel, ChartComponentV1::DataLabels];
 
+/// The roles of a radar chart: what makes the axes of its web, the number on each, and the shapes.
+const RADAR_ROLES: &[ChartRoleV1] = &[
+    ChartRoleV1 { id: ROLE_CATEGORIES, label: "Axes", column: RoleColumnV1::Any, required: true, hint: "One axis of the web for each different value", multiple: false },
+    ChartRoleV1 { id: ROLE_VALUES, label: "Values", column: RoleColumnV1::Any, required: true, hint: "How far each shape reaches along an axis; anything else can only be counted", multiple: false },
+    ChartRoleV1 { id: ROLE_SPLIT_BY, label: "Group by", column: RoleColumnV1::Any, required: false, hint: "Draw one shape for each different value", multiple: true },
+];
+
+/// The components of a radar chart: the labels of its rings, and its web.
+const RADAR_COMPONENTS: &[ChartComponentV1] = &[ChartComponentV1::Title, ChartComponentV1::Legend, ChartComponentV1::YAxis, ChartComponentV1::Radar];
+
 /// The roles of a treemap: the name of each tile, and how much it holds, which is its area.
 const TREEMAP_ROLES: &[ChartRoleV1] = &[
     ChartRoleV1 { id: ROLE_LABELS, label: "Tiles", column: RoleColumnV1::Any, required: true, hint: "The name of each tile", multiple: false },
@@ -368,7 +384,7 @@ impl ChartTypeV1 {
     /// The others are described (their roles, components and series limit) so they can be offered
     /// as soon as they can be drawn; until then they are not in this list.
     pub(crate) fn all() -> &'static [ChartTypeV1] {
-        &[Self::Line, Self::Area, Self::Bar, Self::HorizontalBar, Self::Histogram, Self::Pie, Self::Funnel, Self::Heatmap, Self::Treemap, Self::Waterfall, Self::Gauge, Self::Scatter]
+        &[Self::Line, Self::Area, Self::Bar, Self::HorizontalBar, Self::Histogram, Self::Pie, Self::Funnel, Self::Heatmap, Self::Treemap, Self::Radar, Self::Waterfall, Self::Gauge, Self::Scatter]
     }
 
     /// The name shown to the user.
@@ -383,6 +399,7 @@ impl ChartTypeV1 {
             Self::Funnel => "Funnel Chart",
             Self::Heatmap => "Heatmap",
             Self::Treemap => "Treemap",
+            Self::Radar => "Radar Chart",
             Self::Waterfall => "Waterfall Chart",
             Self::Gauge => "Gauge Chart",
             Self::Scatter => "Scatter Chart",
@@ -400,6 +417,7 @@ impl ChartTypeV1 {
             Self::Funnel => "Funnel Series",
             Self::Heatmap => "Heatmap Series",
             Self::Treemap => "Treemap Series",
+            Self::Radar => "Radar Series",
             Self::Waterfall => "Waterfall Series",
             Self::Gauge => "Gauge Value",
             Self::Scatter => "Scatter Series",
@@ -409,7 +427,7 @@ impl ChartTypeV1 {
     /// Whether the chart takes many series or one.
     pub(crate) fn series_limit(self) -> SeriesLimitV1 {
         match self {
-            Self::Line | Self::Area | Self::Bar | Self::HorizontalBar | Self::Histogram | Self::Pie | Self::Gauge | Self::Scatter => SeriesLimitV1::Many,
+            Self::Line | Self::Area | Self::Bar | Self::HorizontalBar | Self::Histogram | Self::Radar | Self::Pie | Self::Gauge | Self::Scatter => SeriesLimitV1::Many,
             Self::Waterfall | Self::Funnel | Self::Heatmap | Self::Treemap => SeriesLimitV1::One,
         }
     }
@@ -418,7 +436,7 @@ impl ChartTypeV1 {
     /// its panels offer, follow from this.
     pub(crate) fn family(self) -> ChartFamilyV1 {
         match self {
-            Self::Line | Self::Area | Self::Bar | Self::HorizontalBar | Self::Histogram | Self::Heatmap | Self::Waterfall | Self::Scatter => ChartFamilyV1::Axis,
+            Self::Line | Self::Area | Self::Bar | Self::HorizontalBar | Self::Histogram | Self::Heatmap | Self::Radar | Self::Waterfall | Self::Scatter => ChartFamilyV1::Axis,
             Self::Pie | Self::Funnel | Self::Treemap => ChartFamilyV1::Round,
             Self::Gauge => ChartFamilyV1::Dial,
         }
@@ -435,6 +453,7 @@ impl ChartTypeV1 {
             Self::Funnel => ("stage", "stages"),
             Self::Heatmap => ("cell", "cells"),
             Self::Treemap => ("tile", "tiles"),
+            Self::Radar => ("shape", "shapes"),
             Self::Gauge => ("value", "values"),
             Self::Scatter => ("point set", "point sets"),
         }
@@ -504,6 +523,7 @@ impl ChartTypeV1 {
             Self::Funnel => FUNNEL_ROLES,
             Self::Heatmap => HEATMAP_ROLES,
             Self::Treemap => TREEMAP_ROLES,
+            Self::Radar => RADAR_ROLES,
             Self::Waterfall => SINGLE_CATEGORY_VALUE_ROLES,
             Self::Gauge => GAUGE_ROLES,
             Self::Scatter => SCATTER_ROLES,
@@ -521,6 +541,7 @@ impl ChartTypeV1 {
             Self::Funnel => FUNNEL_COMPONENTS,
             Self::Heatmap => HEATMAP_COMPONENTS,
             Self::Treemap => TREEMAP_COMPONENTS,
+            Self::Radar => RADAR_COMPONENTS,
             Self::Waterfall => SINGLE_SERIES_AXIS_COMPONENTS,
             Self::Gauge => GAUGE_COMPONENTS,
             Self::Scatter => SCATTER_COMPONENTS,
@@ -1137,7 +1158,7 @@ impl ChartObjectV1 {
     /// has two value axes. With all on one side there is one axis, whichever side that is.
     pub(crate) fn uses_both_y_axes(&self) -> bool {
         // A horizontal bar chart has one value axis, along the bottom, and a waterfall has one too.
-        if matches!(self.chart_type, Some(ChartTypeV1::HorizontalBar | ChartTypeV1::Histogram | ChartTypeV1::Heatmap | ChartTypeV1::Waterfall | ChartTypeV1::Scatter)) {
+        if matches!(self.chart_type, Some(ChartTypeV1::HorizontalBar | ChartTypeV1::Histogram | ChartTypeV1::Heatmap | ChartTypeV1::Radar | ChartTypeV1::Waterfall | ChartTypeV1::Scatter)) {
             return false;
         }
         let shown = || self.series.iter().filter(|series| !series.hidden);
@@ -1206,7 +1227,7 @@ mod tests {
 
     #[test]
     fn every_chart_type_is_offered() {
-        assert_eq!(ChartTypeV1::all(), [ChartTypeV1::Line, ChartTypeV1::Area, ChartTypeV1::Bar, ChartTypeV1::HorizontalBar, ChartTypeV1::Histogram, ChartTypeV1::Pie, ChartTypeV1::Funnel, ChartTypeV1::Heatmap, ChartTypeV1::Treemap, ChartTypeV1::Waterfall, ChartTypeV1::Gauge, ChartTypeV1::Scatter]);
+        assert_eq!(ChartTypeV1::all(), [ChartTypeV1::Line, ChartTypeV1::Area, ChartTypeV1::Bar, ChartTypeV1::HorizontalBar, ChartTypeV1::Histogram, ChartTypeV1::Pie, ChartTypeV1::Funnel, ChartTypeV1::Heatmap, ChartTypeV1::Treemap, ChartTypeV1::Radar, ChartTypeV1::Waterfall, ChartTypeV1::Gauge, ChartTypeV1::Scatter]);
     }
 
     #[test]
@@ -1273,13 +1294,14 @@ mod tests {
         assert_eq!(components(ChartTypeV1::Funnel), [Title, Legend, Funnel, DataLabels], "no axes, and its stages");
         assert_eq!(components(ChartTypeV1::Heatmap), [Title, XAxis, YAxis, Heatmap], "one series needs no legend");
         assert_eq!(components(ChartTypeV1::Treemap), [Title, Legend, Treemap], "no axes, and its tiles");
+        assert_eq!(components(ChartTypeV1::Radar), [Title, Legend, YAxis, Radar], "the labels of its rings, and its web");
         assert_eq!(ChartTypeV1::Funnel.series_limit(), SeriesLimitV1::One);
         assert_eq!(components(ChartTypeV1::Pie), [Title, Legend, Pie, DataLabels], "a pie has no axes, and has its circle");
         assert_eq!(components(ChartTypeV1::Waterfall), [Title, XAxis, YAxis, Bars, Grid, DataLabels], "one series needs no legend");
         assert_eq!(components(ChartTypeV1::Scatter), [Title, Legend, XValueAxis, YAxis, Scatter, Grid], "a scale of numbers on each axis");
         assert_eq!(components(ChartTypeV1::Gauge), [Title, Legend, Gauge, DataLabels], "a dial has no axes");
         assert_eq!(ChartTypeV1::Waterfall.series_limit(), SeriesLimitV1::One);
-        let described = [ChartTypeV1::Line, ChartTypeV1::Area, ChartTypeV1::Bar, ChartTypeV1::HorizontalBar, ChartTypeV1::Histogram, ChartTypeV1::Pie, ChartTypeV1::Funnel, ChartTypeV1::Heatmap, ChartTypeV1::Treemap, ChartTypeV1::Waterfall];
+        let described = [ChartTypeV1::Line, ChartTypeV1::Area, ChartTypeV1::Bar, ChartTypeV1::HorizontalBar, ChartTypeV1::Histogram, ChartTypeV1::Pie, ChartTypeV1::Funnel, ChartTypeV1::Heatmap, ChartTypeV1::Treemap, ChartTypeV1::Radar, ChartTypeV1::Waterfall];
         for chart_type in &described {
             if chart_type.series_limit() == SeriesLimitV1::Many {
                 assert!(chart_type.components().contains(&Legend), "{chart_type:?} names its several series");

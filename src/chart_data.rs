@@ -95,6 +95,7 @@ fn axis_kind(chart_type: crate::state::ChartTypeV1) -> crate::chart_render::Axis
         crate::state::ChartTypeV1::HorizontalBar => AxisKind::HorizontalBar,
         crate::state::ChartTypeV1::Bar => AxisKind::Bar,
         crate::state::ChartTypeV1::Waterfall => AxisKind::Waterfall,
+        crate::state::ChartTypeV1::Radar => AxisKind::Radar,
         _ => AxisKind::Line,
     }
 }
@@ -784,7 +785,7 @@ fn axis_input_with_entries<'a>(
     let several = drawn.len() > 1;
     // Two value axes only when lines of both sides are drawn; on one side there is one axis, and the
     // library is not asked for an empty one.
-    let two_y_axes = !matches!(chart_type, crate::state::ChartTypeV1::HorizontalBar | crate::state::ChartTypeV1::Waterfall | crate::state::ChartTypeV1::Scatter)
+    let two_y_axes = !matches!(chart_type, crate::state::ChartTypeV1::HorizontalBar | crate::state::ChartTypeV1::Radar | crate::state::ChartTypeV1::Waterfall | crate::state::ChartTypeV1::Scatter)
         && drawn.iter().any(|(series, _)| series.y_axis == crate::state::ChartYAxisV1::Left)
         && drawn.iter().any(|(series, _)| series.y_axis == crate::state::ChartYAxisV1::Right);
 

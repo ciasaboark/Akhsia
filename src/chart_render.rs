@@ -4,7 +4,7 @@
 //! export, at a resolution chosen for where it will be shown: the editor canvas, a preview, or a
 //! printed page. The result is an ordinary image, so the page renderer draws it like any other.
 
-use charts_rs::{BarChart, FunnelChart, GaugeChart, HeatmapChart, HistogramChart, HorizontalBarChart, LineChart, PieChart, ScatterChart, TreemapChart, WaterfallChart, svg_to_png_with_size};
+use charts_rs::{BarChart, FunnelChart, GaugeChart, HeatmapChart, HistogramChart, HorizontalBarChart, LineChart, PieChart, RadarChart, ScatterChart, TreemapChart, WaterfallChart, svg_to_png_with_size};
 use serde_json::{Value, json};
 
 /// How many pixels a chart is drawn with per point of its frame when it is printed or exported.
@@ -42,6 +42,8 @@ pub(crate) enum AxisKind {
     HorizontalBar,
     /// Bars that each start where the one before ended; its steps are the first series' values.
     Waterfall,
+    /// Shapes on a web with an axis for each category, each reaching as far along an axis as its value.
+    Radar,
     /// Bars counting the values of each series' sample that fall in each range; a series' values are the
     /// sample, and there are no categories.
     Histogram,
@@ -615,6 +617,10 @@ fn axis_chart_options(input: &AxisChartInput, width_points: f64, height_points: 
     if input.stacking == Stacking::Shares {
         options["stack_percent"] = json!(true);
     }
+    if input.kind == AxisKind::Radar {
+        // The categories are the axes of the web; how far each reaches is worked out from the data.
+        options["indicators"] = json!(input.categories.iter().map(|name| json!({ "name": name })).collect::<Vec<_>>());
+    }
     if input.kind == AxisKind::Waterfall {
         // A waterfall is drawn from its steps: a value, and whether the bar is a total.
         let values = input.series.first().map(|series| series.values.as_slice()).unwrap_or_default();
@@ -692,6 +698,13 @@ pub(crate) fn render_axis_chart_png(
         }
         AxisKind::HorizontalBar => {
             let mut chart = HorizontalBarChart::from_json(&options).map_err(rejected)?;
+            if let Some(color) = background {
+                chart.base.background_color = color;
+            }
+            chart.svg()
+        }
+        AxisKind::Radar => {
+            let mut chart = RadarChart::from_json(&options).map_err(rejected)?;
             if let Some(color) = background {
                 chart.base.background_color = color;
             }
