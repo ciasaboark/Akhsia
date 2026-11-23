@@ -233,6 +233,11 @@ const SERIES_CHART_TYPES: [ChartTypeV1; 4] = [ChartTypeV1::Line, ChartTypeV1::Ar
 const AREA_TYPES: [ChartTypeV1; 1] = [ChartTypeV1::Area];
 /// The types of chart whose x axis has a label for each category, which the numbers of a histogram do not.
 const CATEGORY_AXIS_TYPES: [ChartTypeV1; 5] = [ChartTypeV1::Line, ChartTypeV1::Area, ChartTypeV1::Bar, ChartTypeV1::HorizontalBar, ChartTypeV1::Waterfall];
+/// The types of chart that are a heatmap.
+const HEATMAP_TYPES: [ChartTypeV1; 1] = [ChartTypeV1::Heatmap];
+/// The types of chart with a value axis up the side, which a heatmap, whose rows are labels, has not.
+const VALUE_AXIS_TYPES: [ChartTypeV1; 8] =
+    [ChartTypeV1::Line, ChartTypeV1::Area, ChartTypeV1::Bar, ChartTypeV1::HorizontalBar, ChartTypeV1::Histogram, ChartTypeV1::Waterfall, ChartTypeV1::Scatter, ChartTypeV1::Gauge];
 /// The types of chart that are a funnel.
 const FUNNEL_TYPES: [ChartTypeV1; 1] = [ChartTypeV1::Funnel];
 /// The types of chart that are a histogram.
@@ -397,8 +402,8 @@ pub(crate) static OPTIONS: &[StyleOption] = &[
     opt("y_axis.color", C::YAxis, "Labels", "Colour", "", K::Color, M::YAxis("axis_font_color")),
     opt("y_axis.show", C::YAxis, "Axis", "Show the axis", "", K::Toggle { default: true }, M::NotHidden("y_axis_hidden")),
     opt("y_axis.title", C::YAxis, "Axis", "Title", "", K::Text, M::YAxis("axis_title")),
-    opt("y_axis.min", C::YAxis, "Axis", "Smallest value", "Empty is worked out from the data", K::OptionalNumber { digits: 6 }, M::YAxis("axis_min")),
-    opt("y_axis.max", C::YAxis, "Axis", "Largest value", "Empty is worked out from the data", K::OptionalNumber { digits: 6 }, M::YAxis("axis_max")),
+    opt("y_axis.min", C::YAxis, "Axis", "Smallest value", "Empty is worked out from the data", K::OptionalNumber { digits: 6 }, M::YAxis("axis_min")).for_types(&VALUE_AXIS_TYPES),
+    opt("y_axis.max", C::YAxis, "Axis", "Largest value", "Empty is worked out from the data", K::OptionalNumber { digits: 6 }, M::YAxis("axis_max")).for_types(&VALUE_AXIS_TYPES),
     opt(
         "y_axis.scale",
         C::YAxis,
@@ -407,8 +412,9 @@ pub(crate) static OPTIONS: &[StyleOption] = &[
         "",
         K::Choice { choices: &[("linear", "Linear"), ("log", "Logarithmic")], default: "linear" },
         M::YAxis("axis_scale"),
-    ),
-    opt("y_axis.inverse", C::YAxis, "Axis", "Upside down", "The largest values at the bottom", K::Toggle { default: false }, M::YAxis("axis_inverse")),
+    )
+    .for_types(&VALUE_AXIS_TYPES),
+    opt("y_axis.inverse", C::YAxis, "Axis", "Upside down", "The largest values at the bottom", K::Toggle { default: false }, M::YAxis("axis_inverse")).for_types(&VALUE_AXIS_TYPES),
     opt("y_axis.line_color", C::YAxis, "Axis", "Line colour", "", K::Color, M::YAxis("axis_stroke_color")),
     opt("y_axis.line_width", C::YAxis, "Axis", "Line width", "", K::Number { min: 0.5, max: 10.0, step: 0.5, digits: 1, default: 1.0 }, M::YAxis("axis_stroke_width")),
     // --- Grid ---
@@ -459,6 +465,31 @@ pub(crate) static OPTIONS: &[StyleOption] = &[
         M::Handled,
     )
     .for_types(&AREA_TYPES),
+    // --- The cells of a heatmap ---
+    opt("heatmap.low", C::Heatmap, "Colours", "Lowest value", "The colour of the smallest values", K::Color, M::Handled).for_types(&HEATMAP_TYPES),
+    opt("heatmap.high", C::Heatmap, "Colours", "Highest value", "The colour of the largest values; the scale goes smoothly between the two", K::Color, M::Handled).for_types(&HEATMAP_TYPES),
+    opt(
+        "heatmap.steps",
+        C::Heatmap,
+        "Colours",
+        "Colour steps",
+        "Empty is a smooth scale; a number sorts the values into that many bands, each in one colour",
+        K::OptionalNumber { digits: 0 },
+        M::Handled,
+    )
+    .for_types(&HEATMAP_TYPES),
+    opt("heatmap.min", C::Heatmap, "Range", "Value at the lowest colour", "Empty is 0", K::OptionalNumber { digits: 2 }, M::Handled).for_types(&HEATMAP_TYPES),
+    opt("heatmap.max", C::Heatmap, "Range", "Value at the highest colour", "Empty is the largest value", K::OptionalNumber { digits: 2 }, M::Handled).for_types(&HEATMAP_TYPES),
+    opt(
+        "heatmap.symbol",
+        C::Heatmap,
+        "Cells",
+        "Shape",
+        "A circle in each cell as large as its value, like a punch card, or the whole cell",
+        K::Choice { choices: &[("rect", "Whole cell"), ("circle", "Circle")], default: "rect" },
+        M::Handled,
+    )
+    .for_types(&HEATMAP_TYPES),
     // --- The stages of a funnel ---
     opt(
         "funnel.labels",
@@ -736,6 +767,9 @@ pub(crate) fn default_color(id: &str, theme: &str, background: Option<&str>) -> 
         "bars.decrease" => charts_rs::Color::from((238, 102, 102)),
         // What the library gives a gauge: a light grey arc, and the theme's colours for the pointer and segments.
         "gauge.background" => charts_rs::Color::from((230, 230, 230)),
+        // The library's own colours for the smallest and largest values of a heatmap.
+        "heatmap.low" => charts_rs::Color::from((240, 217, 156)),
+        "heatmap.high" => charts_rs::Color::from((191, 68, 76)),
         // The library fills the markers with the chart's background.
         "series.marker_color" => background.and_then(charts_rs::Color::parse).unwrap_or(theme.background_color),
         _ => return None,
@@ -1329,6 +1363,26 @@ pub(crate) fn apply(chart_type: ChartTypeV1, style: &BTreeMap<String, Value>) ->
             out.specific.insert("colors".to_string(), Value::Array(colors));
         }
     }
+    // A heatmap's scale and cell shape go in the one object the library keeps them in.
+    if chart_type == ChartTypeV1::Heatmap {
+        let mut scale = Map::new();
+        for (id, key) in [("heatmap.low", "min_color"), ("heatmap.high", "max_color")] {
+            if let Some(color) = style.get(id).and_then(Value::as_str).filter(|color| !color.is_empty()) {
+                scale.insert(key.to_string(), Value::from(color));
+            }
+        }
+        for (id, key, digits) in [("heatmap.steps", "steps", 0), ("heatmap.min", "min", 2), ("heatmap.max", "max", 2)] {
+            if let Some(value) = style.get(id).and_then(Value::as_f64).filter(|value| value.is_finite()) {
+                scale.insert(key.to_string(), number(value, digits));
+            }
+        }
+        if let Some(symbol) = style.get("heatmap.symbol").and_then(Value::as_str).filter(|symbol| *symbol == "circle") {
+            scale.insert("symbol".to_string(), Value::from(symbol));
+        }
+        if !scale.is_empty() {
+            out.specific.insert("series".to_string(), Value::Object(scale));
+        }
+    }
     // The range a histogram counts over is the library's own range for the numbers along the bottom.
     if chart_type == ChartTypeV1::Histogram {
         for (id, key) in [("bins.from", "x_axis_min"), ("bins.to", "x_axis_max")] {
@@ -1700,9 +1754,8 @@ mod tests {
             let png = crate::chart_render::render_axis_chart_png(&input, 360.0, 240.0, 1.0).unwrap();
             std::fs::write(format!("{folder}/area_{name}.png"), png).unwrap();
         }
-        for chart_type in [ChartTypeV1::Histogram, ChartTypeV1::Funnel] {
-            let png = draw_sample(chart_type, &BTreeMap::new());
-            std::fs::write(format!("{folder}/{}.png", if chart_type == ChartTypeV1::Funnel { "funnel" } else { "histogram" }), png).unwrap();
+        for (name, chart_type) in [("histogram", ChartTypeV1::Histogram), ("funnel", ChartTypeV1::Funnel), ("heatmap", ChartTypeV1::Heatmap)] {
+            std::fs::write(format!("{folder}/{name}.png"), draw_sample(chart_type, &BTreeMap::new())).unwrap();
         }
     }
 
@@ -1725,6 +1778,27 @@ mod tests {
         let draw = |pairs: &[(&str, Value)]| draw_sample(Histogram, &style(pairs));
         let plain = draw(&[]);
         for pair in [("bins.count", json!(5)), ("bins.width", json!(20)), ("bins.percent", json!(true)), ("bins.gap", json!(8)), ("bins.from", json!(0)), ("bins.to", json!(150))] {
+            assert_ne!(plain, draw(&[(pair.0, pair.1.clone())]), "{} = {} does not change the picture", pair.0, pair.1);
+        }
+    }
+
+    #[test]
+    fn a_heatmap_has_a_scale_of_colours_and_labels_for_its_rows_and_columns() {
+        use ChartTypeV1::{Heatmap, Line};
+        let ids = |options: Vec<&StyleOption>| options.into_iter().map(|option| option.id).collect::<Vec<_>>();
+        assert_eq!(ids(options_for(C::Heatmap, Heatmap).collect()), ["heatmap.low", "heatmap.high", "heatmap.steps", "heatmap.min", "heatmap.max", "heatmap.symbol"]);
+        assert!(options_for(C::Heatmap, Line).next().is_none());
+        // The rows are labels, so the settings of a scale of numbers up the side mean nothing.
+        let y = ids(options_for(C::YAxis, Heatmap).collect());
+        assert!(!y.contains(&"y_axis.min") && !y.contains(&"y_axis.scale") && !y.contains(&"y_axis.inverse"), "{y:?}");
+        assert!(ids(options_for(C::YAxis, Line).collect()).contains(&"y_axis.scale"));
+        // What is chosen goes in the one object the library keeps the scale in; nothing chosen gives it nothing.
+        assert!(apply(Heatmap, &BTreeMap::new()).specific.is_empty());
+        let out = apply(Heatmap, &style(&[("heatmap.low", json!("#112233")), ("heatmap.steps", json!(4)), ("heatmap.symbol", json!("circle")), ("heatmap.max", json!(80))]));
+        assert_eq!(out.specific.get("series"), Some(&json!({ "min_color": "#112233", "steps": 4, "symbol": "circle", "max": 80.0 })));
+        let draw = |pairs: &[(&str, Value)]| draw_sample(Heatmap, &style(pairs));
+        let plain = draw(&[]);
+        for pair in [("heatmap.low", json!("#0000ff")), ("heatmap.high", json!("#00ff00")), ("heatmap.steps", json!(3)), ("heatmap.min", json!(20)), ("heatmap.max", json!(200)), ("heatmap.symbol", json!("circle"))] {
             assert_ne!(plain, draw(&[(pair.0, pair.1.clone())]), "{} = {} does not change the picture", pair.0, pair.1);
         }
     }
@@ -1936,6 +2010,11 @@ mod tests {
             }
             // A waterfall has colours of its own, which only a waterfall shows.
             let waterfall = option(id).is_some_and(|option| option.types == [ChartTypeV1::Waterfall]);
+            if option(id).is_some_and(|option| option.types == [ChartTypeV1::Heatmap]) {
+                let mut input = crate::chart_render::sample_heatmap_chart();
+                input.style = apply(ChartTypeV1::Heatmap, &saved);
+                return crate::chart_render::render_chart_png(&crate::chart_render::ChartInput::Heatmap(input), 360.0, 240.0, 1.0).unwrap();
+            }
             if option(id).is_some_and(|option| option.types == [ChartTypeV1::Gauge]) {
                 let mut input = crate::chart_render::sample_gauge_chart();
                 input.style = apply(ChartTypeV1::Gauge, &saved);
@@ -1982,6 +2061,11 @@ mod tests {
                 input.style = apply(chart_type, &saved);
                 ChartInput::Axis(input)
             }
+            ChartTypeV1::Heatmap => {
+                let mut input = crate::chart_render::sample_heatmap_chart();
+                input.style = apply(chart_type, &saved);
+                ChartInput::Heatmap(input)
+            }
             ChartTypeV1::Funnel => {
                 let mut input = crate::chart_render::sample_funnel_chart();
                 input.style = apply(chart_type, &saved);
@@ -2007,7 +2091,7 @@ mod tests {
         // with the setting saved at that default.
         let mut mismatched = Vec::new();
         let mut compared = 0;
-        for chart_type in [ChartTypeV1::Line, ChartTypeV1::Area, ChartTypeV1::Histogram, ChartTypeV1::Funnel, ChartTypeV1::Waterfall, ChartTypeV1::Gauge, ChartTypeV1::Scatter] {
+        for chart_type in [ChartTypeV1::Line, ChartTypeV1::Area, ChartTypeV1::Histogram, ChartTypeV1::Funnel, ChartTypeV1::Heatmap, ChartTypeV1::Waterfall, ChartTypeV1::Gauge, ChartTypeV1::Scatter] {
             let plain = draw_sample(chart_type, &BTreeMap::new());
             for option in OPTIONS.iter().filter(|option| option.applies_to(chart_type) && !matches!(option.maps, M::Handled)) {
                 let default = match option.kind {

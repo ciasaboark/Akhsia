@@ -59,6 +59,7 @@ pub(crate) fn columns_for_role(result: &QueryResult, column: RoleColumnV1) -> Ve
 }
 
 mod gauge;
+mod heatmap;
 mod histogram;
 mod pie;
 mod scatter;
@@ -707,6 +708,8 @@ pub(crate) fn entry_colors<'a>(
         ChartInput::Pie(pie) => pie.slices.into_iter().map(|slice| slice.color).collect(),
         ChartInput::Gauge(gauge) => gauge.dials.into_iter().map(|dial| dial.color).collect(),
         ChartInput::Scatter(scatter) => scatter.sets.into_iter().map(|set| set.color).collect(),
+        // The cells are coloured by their values, not by entries.
+        ChartInput::Heatmap(_) => Vec::new(),
     };
     entries.into_iter().zip(colors).filter_map(|(entry, color)| color.map(|color| (entry, color))).collect()
 }
@@ -727,6 +730,7 @@ fn chart_input_with_entries<'a>(
         crate::state::ChartTypeV1::Waterfall => return waterfall::waterfall_input_with_entries(chart, result_of),
         crate::state::ChartTypeV1::Scatter => return scatter::scatter_input_with_entries(chart, result_of),
         crate::state::ChartTypeV1::Histogram => return histogram::histogram_input_with_entries(chart, result_of),
+        crate::state::ChartTypeV1::Heatmap => return heatmap::heatmap_input_with_entries(chart, result_of),
         _ => {}
     }
     match chart.chart_type?.family() {

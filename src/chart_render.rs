@@ -4,7 +4,7 @@
 //! export, at a resolution chosen for where it will be shown: the editor canvas, a preview, or a
 //! printed page. The result is an ordinary image, so the page renderer draws it like any other.
 
-use charts_rs::{BarChart, FunnelChart, GaugeChart, HistogramChart, HorizontalBarChart, LineChart, PieChart, ScatterChart, WaterfallChart, svg_to_png_with_size};
+use charts_rs::{BarChart, FunnelChart, GaugeChart, HeatmapChart, HistogramChart, HorizontalBarChart, LineChart, PieChart, ScatterChart, WaterfallChart, svg_to_png_with_size};
 use serde_json::{Value, json};
 
 /// How many pixels a chart is drawn with per point of its frame when it is printed or exported.
@@ -185,6 +185,71 @@ pub(crate) enum ChartInput {
     Pie(PieChartInput),
     Gauge(GaugeChartInput),
     Scatter(ScatterChartInput),
+    Heatmap(HeatmapChartInput),
+}
+
+/// Everything a heatmap is drawn from: a grid of cells, each with a value or none.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct HeatmapChartInput {
+    /// The label of each column, left to right.
+    pub(crate) x_labels: Vec<String>,
+    /// The label of each row; the first is at the bottom.
+    pub(crate) y_labels: Vec<String>,
+    /// The cells that have a value: where each is (its row times the number of columns, plus its column), and the value.
+    pub(crate) cells: Vec<(usize, f64)>,
+    /// The title; empty draws none.
+    pub(crate) title: String,
+    /// The look the user chose, as the library's options.
+    pub(crate) style: crate::chart_style::LibraryStyle,
+    /// The colour behind the chart; none leaves the theme's own.
+    pub(crate) background: Option<String>,
+}
+
+/// Returns the options that `charts-rs` reads for a heatmap, as JSON.
+fn heatmap_chart_options(input: &HeatmapChartInput, width_points: f64, height_points: f64) -> Value {
+    let data: Vec<Value> = input.cells.iter().map(|(index, value)| json!([index, value])).collect();
+    let mut series = json!({ "data": data });
+    // The scale and the shape of a cell, as the user chose them, go in with the cells.
+    if let Some(chosen) = input.style.specific.get("series").and_then(Value::as_object) {
+        for (key, value) in chosen {
+            series[key] = value.clone();
+        }
+    }
+    let mut options = json!({ "width": width_points, "height": height_points, "x_axis_data": input.x_labels, "y_axis_data": input.y_labels, "series": series });
+    if !input.title.is_empty() {
+        options["title_text"] = json!(input.title);
+    }
+    for (key, value) in input.style.chart.iter() {
+        options[key] = value.clone();
+    }
+    let mut y_axis = input.style.y_axis.clone();
+    if !y_axis.is_empty() {
+        options["y_axis_configs"] = json!([Value::Object(std::mem::take(&mut y_axis))]);
+    }
+    options
+}
+
+/// Draws a heatmap for a frame of the given size in points, as PNG bytes.
+fn render_heatmap_chart_png(input: &HeatmapChartInput, width_points: f64, height_points: f64, pixels_per_point: f64) -> Result<Vec<u8>, ChartRenderError> {
+    let options = heatmap_chart_options(input, width_points, height_points);
+    let mut chart = HeatmapChart::from_json(&options.to_string())
+        .map_err(|error| ChartRenderError { message: format!("the chart options were not accepted: {error}") })?;
+    if let Some(color) = input.background.as_deref().and_then(charts_rs::Color::parse) {
+        chart.base.background_color = color;
+    }
+    let svg = chart.svg().map_err(|error| ChartRenderError { message: format!("the chart could not be drawn: {error}") })?;
+    let (width, height) = pixel_size(width_points, height_points, pixels_per_point);
+    svg_to_png_with_size(&svg, Some(width), Some(height))
+        .map_err(|error| ChartRenderError { message: format!("the chart could not be turned into an image: {error}") })
+}
+
+/// Returns a heatmap to look at in tests: weekdays by hours.
+#[cfg(test)]
+pub(crate) fn sample_heatmap_chart() -> HeatmapChartInput {
+    let hours = ["9", "12", "15", "18"].map(String::from).to_vec();
+    let days = ["Mon", "Tue", "Wed", "Thu", "Fri"].map(String::from).to_vec();
+    let cells = (0..days.len() * hours.len()).map(|index| (index, 5.0 + ((index * 7) % 11) as f64 * 3.0)).collect();
+    HeatmapChartInput { x_labels: hours, y_labels: days, cells, title: "Orders".to_string(), ..Default::default() }
 }
 
 /// The radius of the markers of a scatter chart when the settings do not say, which is what they show.
@@ -370,6 +435,7 @@ pub(crate) fn render_chart_png(input: &ChartInput, width_points: f64, height_poi
         ChartInput::Pie(pie) => render_pie_chart_png(pie, width_points, height_points, pixels_per_point),
         ChartInput::Gauge(gauge) => render_gauge_chart_png(gauge, width_points, height_points, pixels_per_point),
         ChartInput::Scatter(scatter) => render_scatter_chart_png(scatter, width_points, height_points, pixels_per_point),
+        ChartInput::Heatmap(heatmap) => render_heatmap_chart_png(heatmap, width_points, height_points, pixels_per_point),
     }
 }
 
