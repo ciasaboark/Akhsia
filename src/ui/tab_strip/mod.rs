@@ -6,10 +6,10 @@
 //! stylesheet styles it, and it does only what it is configured to do:
 //!
 //! - choosing a tab, by clicking it or with the keyboard,
-//! - scrolling, with the wheel or a trackpad, by dragging, and by touch,
-//! - reordering by dragging, off unless asked for,
-//! - telling the host that a tab was dragged away, off unless asked for,
-//! - closing, off unless asked for.
+//! - scrolling, with the wheel or a trackpad and by touch,
+//! - closing, off unless asked for,
+//! - and one thing for the mouse to do when dragging, chosen with [`TabDrag`]: nothing, scroll the strip
+//!   (the default), or move tabs, by reordering them and by reporting one dragged away.
 //!
 //! The strip does not own what the tabs show. It reports what the user does through callbacks and the
 //! host changes the strip, so a refused close or reorder needs no undoing.
@@ -34,17 +34,49 @@ const WHEEL_STEP_PX: f64 = 60.0;
 /// How close to an edge of the strip a dragged tab has to be to scroll it, in pixels.
 const AUTOSCROLL_EDGE_PX: f64 = 40.0;
 
+/// What dragging a tab with the mouse does. A drag can only do one thing, so these exclude each other:
+/// a strip whose tabs can be moved cannot also be scrolled by dragging. Scrolling with the wheel, a
+/// trackpad or a finger works whichever is chosen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TabDrag {
+    /// Dragging does nothing.
+    None,
+    /// Dragging scrolls the strip.
+    Pan,
+    /// Dragging moves a tab.
+    Tabs {
+        /// The tab can be dropped at a new place in the strip.
+        reorder: bool,
+        /// A tab dragged away and let go of where nothing takes it is reported, so the host can move it
+        /// somewhere else.
+        detach: bool,
+    },
+}
+
+impl TabDrag {
+    /// Whether a tab can be dropped at a new place in the strip.
+    fn reorders(self) -> bool {
+        matches!(self, Self::Tabs { reorder: true, .. })
+    }
+
+    /// Whether a tab dragged away is reported.
+    fn detaches(self) -> bool {
+        matches!(self, Self::Tabs { detach: true, .. })
+    }
+
+    /// Whether a tab can be picked up at all.
+    fn moves_tabs(self) -> bool {
+        self.reorders() || self.detaches()
+    }
+}
+
 /// What a tab strip may do.
 #[derive(Clone, Debug)]
 pub(crate) struct TabStripConfig {
-    /// Whether tabs can be dragged to a new place in the strip.
-    pub(crate) reorderable: bool,
-    /// Whether a tab dragged away from the strip is reported, so the host can move it somewhere else.
-    pub(crate) detachable: bool,
+    /// What dragging with the mouse does.
+    pub(crate) drag: TabDrag,
     /// Whether tabs have a close button.
     pub(crate) closable: bool,
-    /// Whether dragging with the mouse scrolls the strip. Touch scrolling is always on.
-    pub(crate) drag_scroll: bool,
     /// The fewest characters a tab's title is given room for.
     pub(crate) min_title_chars: i32,
     /// The most characters of a title that are shown; a longer one is cut short.
@@ -53,7 +85,7 @@ pub(crate) struct TabStripConfig {
 
 impl Default for TabStripConfig {
     fn default() -> Self {
-        Self { reorderable: false, detachable: false, closable: false, drag_scroll: true, min_title_chars: 20, max_title_chars: 40 }
+        Self { drag: TabDrag::Pan, closable: false, min_title_chars: 20, max_title_chars: 40 }
     }
 }
 
@@ -471,7 +503,7 @@ impl TabStrip {
         }
         tab.add_controller(focus);
 
-        if self.config.reorderable || self.config.detachable {
+        if self.config.drag.moves_tabs() {
             let source = gtk::DragSource::new();
             source.set_actions(gdk::DragAction::MOVE);
             {
@@ -492,7 +524,7 @@ impl TabStrip {
                     source.set_icon(Some(&paintable), 0, 0);
                 });
             }
-            if self.config.detachable {
+            if self.config.drag.detaches() {
                 let (weak, tab) = (weak.clone(), tab.clone());
                 source.connect_drag_cancel(move |_, _, reason| {
                     if reason != gdk::DragCancelReason::NoTarget {
@@ -636,7 +668,7 @@ impl TabStrip {
 
     fn handle_key(self: &Rc<Self>, key: gdk::Key, state: gdk::ModifierType) -> glib::Propagation {
         let modifiers = state & gtk::accelerator_get_default_mod_mask();
-        if modifiers == gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK && self.config.reorderable {
+        if modifiers == gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK && self.config.drag.reorders() {
             let focus = self.focus.get();
             match key {
                 gdk::Key::Page_Up if focus > 0 => self.move_tab(focus, focus - 1),
@@ -779,7 +811,7 @@ impl TabStrip {
         self.scroller.add_controller(wheel);
 
         // A mouse dragged across the strip scrolls it; a finger already does through the scrolled window.
-        if self.config.drag_scroll {
+        if self.config.drag == TabDrag::Pan {
             let drag = gtk::GestureDrag::new();
             drag.set_button(gdk::BUTTON_PRIMARY);
             drag.set_propagation_phase(gtk::PropagationPhase::Capture);
@@ -798,8 +830,7 @@ impl TabStrip {
                 drag.connect_drag_update(move |gesture, dx, _| {
                     let Some(strip) = weak.upgrade() else { return };
                     let by_mouse = !gesture.current_event_device().is_some_and(|device| device.source() == gdk::InputSource::Touchscreen);
-                    // With tabs that can be dragged, the drag belongs to the tab.
-                    if !by_mouse || strip.config.reorderable || strip.config.detachable {
+                    if !by_mouse {
                         return;
                     }
                     if !strip.dragged.get() && dx.abs() > DRAG_SCROLL_THRESHOLD_PX {
@@ -822,7 +853,7 @@ impl TabStrip {
         }
 
         // Dropping a tab on the strip moves it.
-        if self.config.reorderable {
+        if self.config.drag.reorders() {
             let target = gtk::DropTarget::new(glib::Type::U32, gdk::DragAction::MOVE);
             {
                 let weak = weak.clone();

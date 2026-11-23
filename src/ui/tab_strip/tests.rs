@@ -52,16 +52,17 @@ fn tabs_use_the_node_names_libadwaita_styles_and_the_roles_assistive_technology_
 #[relm4::gtk::test]
 fn nothing_can_be_dragged_or_closed_unless_it_is_asked_for() {
     let strip = strip_with(TabStripConfig::default(), 3);
+    assert!(strip.drag_scroll.borrow().is_some(), "by default dragging scrolls the strip");
     for entry in strip.entries.borrow().iter() {
         assert_eq!(controllers_of::<gtk::DragSource>(&entry.child), 0, "a tab is not a drag source");
         assert!(!entry.close.is_visible(), "no close button");
     }
     assert_eq!(controllers_of::<gtk::DropTarget>(&strip.tabbox), 0, "the strip takes no drops");
 
-    let strip = strip_with(TabStripConfig { reorderable: true, ..TabStripConfig::default() }, 3);
+    let strip = strip_with(TabStripConfig { drag: TabDrag::Tabs { reorder: true, detach: false }, ..TabStripConfig::default() }, 3);
     assert_eq!(controllers_of::<gtk::DragSource>(&strip.entries.borrow()[0].child), 1);
     assert_eq!(controllers_of::<gtk::DropTarget>(&strip.tabbox), 1);
-    let strip = strip_with(TabStripConfig { detachable: true, ..TabStripConfig::default() }, 3);
+    let strip = strip_with(TabStripConfig { drag: TabDrag::Tabs { reorder: false, detach: true }, ..TabStripConfig::default() }, 3);
     assert_eq!(controllers_of::<gtk::DragSource>(&strip.entries.borrow()[0].child), 1);
     assert_eq!(controllers_of::<gtk::DropTarget>(&strip.tabbox), 0, "a tab can leave but not be put back");
     let strip = strip_with(TabStripConfig { closable: true, ..TabStripConfig::default() }, 3);
@@ -120,7 +121,7 @@ fn the_arrow_keys_move_the_ring_and_space_or_enter_chooses() {
 
 #[relm4::gtk::test]
 fn reordering_moves_the_tab_and_the_selection_with_it_and_is_reported() {
-    let strip = strip_with(TabStripConfig { reorderable: true, ..TabStripConfig::default() }, 4);
+    let strip = strip_with(TabStripConfig { drag: TabDrag::Tabs { reorder: true, detach: false }, ..TabStripConfig::default() }, 4);
     let moves = Rc::new(RefCell::new(Vec::new()));
     {
         let moves = moves.clone();
@@ -282,7 +283,7 @@ fn the_wheel_scrolls_the_strip_sideways() {
 #[relm4::gtk::test]
 fn a_dropped_tab_goes_before_the_first_tab_whose_middle_is_further_along() {
     adw::init().unwrap();
-    let strip = TabStrip::new(TabStripConfig { reorderable: true, ..TabStripConfig::default() });
+    let strip = TabStrip::new(TabStripConfig { drag: TabDrag::Tabs { reorder: true, detach: false }, ..TabStripConfig::default() });
     strip.set_tabs(&items(4), 0);
     let window = gtk::Window::builder().default_width(900).default_height(120).child(strip.widget()).build();
     window.present();
@@ -430,4 +431,21 @@ fn shading_shows_at_the_ends_that_have_tabs_beyond_them_and_clicks_go_through_it
     assert!(!shown(&few.fade_left) && !shown(&few.fade_right));
     window.close();
     window_few.close();
+}
+
+#[relm4::gtk::test]
+fn a_drag_does_one_thing_whichever_is_chosen() {
+    let gestures = |drag: TabDrag| {
+        let strip = strip_with(TabStripConfig { drag, ..TabStripConfig::default() }, 3);
+        let pans = strip.drag_scroll.borrow().is_some();
+        let picks_up = controllers_of::<gtk::DragSource>(&strip.entries.borrow()[0].child) > 0;
+        let drops = controllers_of::<gtk::DropTarget>(&strip.tabbox) > 0;
+        (pans, picks_up, drops)
+    };
+    assert_eq!(gestures(TabDrag::None), (false, false, false), "nothing happens");
+    assert_eq!(gestures(TabDrag::Pan), (true, false, false), "the strip scrolls");
+    assert_eq!(gestures(TabDrag::Tabs { reorder: true, detach: false }), (false, true, true), "tabs move and the strip does not");
+    assert_eq!(gestures(TabDrag::Tabs { reorder: false, detach: true }), (false, true, false), "tabs can be taken away but not put back");
+    assert_eq!(gestures(TabDrag::Tabs { reorder: true, detach: true }), (false, true, true));
+    assert_eq!(gestures(TabDrag::Tabs { reorder: false, detach: false }), (false, false, false), "tabs that can do neither cannot be picked up");
 }
