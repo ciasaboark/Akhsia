@@ -233,6 +233,8 @@ const SERIES_CHART_TYPES: [ChartTypeV1; 4] = [ChartTypeV1::Line, ChartTypeV1::Ar
 const AREA_TYPES: [ChartTypeV1; 1] = [ChartTypeV1::Area];
 /// The types of chart whose x axis has a label for each category, which the numbers of a histogram do not.
 const CATEGORY_AXIS_TYPES: [ChartTypeV1; 5] = [ChartTypeV1::Line, ChartTypeV1::Area, ChartTypeV1::Bar, ChartTypeV1::HorizontalBar, ChartTypeV1::Waterfall];
+/// The types of chart that are a treemap.
+const TREEMAP_TYPES: [ChartTypeV1; 1] = [ChartTypeV1::Treemap];
 /// The types of chart that are a heatmap.
 const HEATMAP_TYPES: [ChartTypeV1; 1] = [ChartTypeV1::Heatmap];
 /// The types of chart with a value axis up the side, which a heatmap, whose rows are labels, has not.
@@ -465,6 +467,8 @@ pub(crate) static OPTIONS: &[StyleOption] = &[
         M::Handled,
     )
     .for_types(&AREA_TYPES),
+    // --- The tiles of a treemap ---
+    opt("treemap.gap", C::Treemap, "Tiles", "Gap between tiles", "Points", K::Number { min: 0.0, max: 20.0, step: 1.0, digits: 0, default: 2.0 }, M::Specific("item_gap")).for_types(&TREEMAP_TYPES),
     // --- The cells of a heatmap ---
     opt("heatmap.low", C::Heatmap, "Colours", "Lowest value", "The colour of the smallest values", K::Color, M::Handled).for_types(&HEATMAP_TYPES),
     opt("heatmap.high", C::Heatmap, "Colours", "Highest value", "The colour of the largest values; the scale goes smoothly between the two", K::Color, M::Handled).for_types(&HEATMAP_TYPES),
@@ -1754,7 +1758,7 @@ mod tests {
             let png = crate::chart_render::render_axis_chart_png(&input, 360.0, 240.0, 1.0).unwrap();
             std::fs::write(format!("{folder}/area_{name}.png"), png).unwrap();
         }
-        for (name, chart_type) in [("histogram", ChartTypeV1::Histogram), ("funnel", ChartTypeV1::Funnel), ("heatmap", ChartTypeV1::Heatmap)] {
+        for (name, chart_type) in [("histogram", ChartTypeV1::Histogram), ("funnel", ChartTypeV1::Funnel), ("heatmap", ChartTypeV1::Heatmap), ("treemap", ChartTypeV1::Treemap)] {
             std::fs::write(format!("{folder}/{name}.png"), draw_sample(chart_type, &BTreeMap::new())).unwrap();
         }
     }
@@ -1780,6 +1784,16 @@ mod tests {
         for pair in [("bins.count", json!(5)), ("bins.width", json!(20)), ("bins.percent", json!(true)), ("bins.gap", json!(8)), ("bins.from", json!(0)), ("bins.to", json!(150))] {
             assert_ne!(plain, draw(&[(pair.0, pair.1.clone())]), "{} = {} does not change the picture", pair.0, pair.1);
         }
+    }
+
+    #[test]
+    fn a_treemap_has_tiles_with_a_gap_and_no_axes() {
+        use ChartTypeV1::{Line, Treemap};
+        let ids = |options: Vec<&StyleOption>| options.into_iter().map(|option| option.id).collect::<Vec<_>>();
+        assert_eq!(ids(options_for(C::Treemap, Treemap).collect()), ["treemap.gap"]);
+        assert!(options_for(C::Treemap, Line).next().is_none());
+        assert_eq!(apply(Treemap, &style(&[("treemap.gap", json!(6))])).specific.get("item_gap"), Some(&json!(6)));
+        assert_ne!(draw_sample(Treemap, &BTreeMap::new()), draw_sample(Treemap, &style(&[("treemap.gap", json!(12))])));
     }
 
     #[test]
@@ -2061,6 +2075,11 @@ mod tests {
                 input.style = apply(chart_type, &saved);
                 ChartInput::Axis(input)
             }
+            ChartTypeV1::Treemap => {
+                let mut input = crate::chart_render::sample_treemap_chart();
+                input.style = apply(chart_type, &saved);
+                ChartInput::Pie(input)
+            }
             ChartTypeV1::Heatmap => {
                 let mut input = crate::chart_render::sample_heatmap_chart();
                 input.style = apply(chart_type, &saved);
@@ -2091,7 +2110,7 @@ mod tests {
         // with the setting saved at that default.
         let mut mismatched = Vec::new();
         let mut compared = 0;
-        for chart_type in [ChartTypeV1::Line, ChartTypeV1::Area, ChartTypeV1::Histogram, ChartTypeV1::Funnel, ChartTypeV1::Heatmap, ChartTypeV1::Waterfall, ChartTypeV1::Gauge, ChartTypeV1::Scatter] {
+        for chart_type in [ChartTypeV1::Line, ChartTypeV1::Area, ChartTypeV1::Histogram, ChartTypeV1::Funnel, ChartTypeV1::Heatmap, ChartTypeV1::Treemap, ChartTypeV1::Waterfall, ChartTypeV1::Gauge, ChartTypeV1::Scatter] {
             let plain = draw_sample(chart_type, &BTreeMap::new());
             for option in OPTIONS.iter().filter(|option| option.applies_to(chart_type) && !matches!(option.maps, M::Handled)) {
                 let default = match option.kind {
@@ -2317,6 +2336,7 @@ mod tests {
                         ChartTypeV1::Scatter => "scatter",
                         ChartTypeV1::Histogram => "histogram",
                         ChartTypeV1::Funnel => "funnel",
+                        ChartTypeV1::Treemap => "treemap",
                         other => panic!("{}: no table for {other:?}", option.id),
                     }, key)
                 }
