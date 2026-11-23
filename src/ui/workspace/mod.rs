@@ -1691,6 +1691,12 @@ fn install_workspace_css(display: &gtk::gdk::Display) {
             color: @error_color;
         }
 
+        box.page-set-thumbnail-placeholder {
+            background-color: white;
+            border: 1px solid alpha(black, 0.18);
+            box-shadow: 0 1px 3px alpha(black, 0.2);
+        }
+
         drawingarea.page-layout-thumbnail {
             background-image: none;
             background-color: transparent;

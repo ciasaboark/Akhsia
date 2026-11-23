@@ -75,13 +75,164 @@ pub(crate) struct PageThumbnailRenderRequestV1 {
 /// Rasterized thumbnail image produced by the async renderer.
 pub(crate) type ThumbnailBitmapV1 = PageBitmapV1;
 
-/// Builds a thumbnail renderer for the first physical page in a page set.
+/// Builds the thumbnail of the first page of a page set.
+///
+/// It is returned at once as a blank page of the right size and orientation with a spinner in the
+/// middle. The page is drawn on one of a few worker threads, and replaces the blank one when it is done.
 pub(crate) fn build_thumbnail(page_set: &PageSetSummary, report_title: &str) -> gtk::Widget {
-    if let Some(widget) = build_pdf_thumbnail(page_set, report_title) {
-        return widget;
+    let (page_width, page_height) = page_size_points(&page_set.setup, &page_set.page);
+    let width = THUMBNAIL_WIDTH_PX.round() as i32;
+    let height = (THUMBNAIL_WIDTH_PX * page_height / page_width.max(1.0)).round().max(1.0) as i32;
+
+    let host = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    host.set_size_request(width, height);
+    host.set_halign(gtk::Align::Center);
+    host.set_valign(gtk::Align::Center);
+    host.append(&build_thumbnail_placeholder());
+
+    thumbnail_pool::submit(ThumbnailJob::new(page_set, report_title), host.downgrade(), page_set.clone(), report_title.to_string());
+    host.upcast()
+}
+
+/// A blank white page with a spinner in the middle, which stands in for a page being drawn.
+fn build_thumbnail_placeholder() -> gtk::Widget {
+    let spinner = gtk::Spinner::new();
+    spinner.set_spinning(true);
+    spinner.set_size_request(24, 24);
+    spinner.set_halign(gtk::Align::Center);
+    spinner.set_valign(gtk::Align::Center);
+    spinner.set_hexpand(true);
+    spinner.set_vexpand(true);
+    let page = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    page.add_css_class("page-set-thumbnail-placeholder");
+    page.set_hexpand(true);
+    page.set_vexpand(true);
+    page.append(&spinner);
+    page.upcast()
+}
+
+/// Everything needed to draw the first page of a page set, owned so a worker thread can have it.
+pub(crate) struct ThumbnailJob {
+    report_title: String,
+    query_names: Vec<String>,
+    layout: PageLayoutV1,
+    assets: ReportAssetsV1,
+    attachments: ReportAttachmentsV1,
+    report_file_path: Option<std::path::PathBuf>,
+    query_results: Vec<Option<QueryResult>>,
+}
+
+impl ThumbnailJob {
+    /// Copies what the page set draws from. Of the query results only those its widgets read are
+    /// copied, since a report can have many queries and a page set reads few of them.
+    fn new(page_set: &PageSetSummary, report_title: &str) -> Self {
+        let layout = PageLayoutV1 {
+            page_setup: page_set.setup.clone(),
+            page_definitions: vec![page_set.page.clone()],
+            objects: crate::ui::workspace::page_layout::common::layout_adapter::objects_with_database_labels(&page_set.objects),
+            ..PageLayoutV1::default()
+        };
+        let mut wanted: std::collections::HashSet<String> = std::collections::HashSet::new();
+        wanted.insert(crate::ui::workspace::page_layout::common::layout_adapter::query_key(page_set.query_uuid));
+        for object in &page_set.objects {
+            match &object.kind {
+                PageObjectKindV1::Chart(chart) => wanted.extend(chart.series.iter().map(|series| series.query_key())),
+                PageObjectKindV1::QueryTable(table) => wanted.extend(table.query_uuid().map(|uuid| uuid.to_string())),
+                _ => {}
+            }
+        }
+        let (all_names, all_results) = crate::ui::workspace::page_layout::common::layout_adapter::plan_queries_for_page_set(page_set);
+        let (query_names, query_results) = all_names.into_iter().zip(all_results).filter(|(name, _)| wanted.contains(name)).unzip();
+        Self {
+            report_title: report_title.to_string(),
+            query_names,
+            layout,
+            assets: page_set.assets.borrow().clone(),
+            attachments: page_set.attachments.borrow().clone(),
+            report_file_path: page_set.report_file_path.clone(),
+            query_results,
+        }
     }
 
-    build_fallback_thumbnail(page_set, report_title)
+    /// Draws the first page. This runs on a worker thread.
+    fn render(&self) -> Result<PageBitmapV1, String> {
+        let results: Vec<Option<&QueryResult>> = self.query_results.iter().map(Option::as_ref).collect();
+        let plan = derive_page_render_plan(&self.report_title, &self.query_names, &self.layout, &self.assets, &self.attachments, self.report_file_path.as_deref(), &results)
+            .map_err(|error| error.to_string())?;
+        render_page_bitmap(&plan, 0, THUMBNAIL_WIDTH_PX * THUMBNAIL_RENDER_SCALE)
+    }
+}
+
+/// Draws page set thumbnails on up to [`thumbnail_pool::MAX_WORKERS`] threads at once, in the order they
+/// were asked for, and puts each in the tile that asked.
+mod thumbnail_pool {
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+
+    use relm4::gtk::{self, gio, glib, prelude::*};
+
+    use super::{PageSetSummary, ThumbnailJob, build_fallback_thumbnail, thumbnail_bitmap_to_widget};
+
+    /// How many thumbnails are drawn at the same time.
+    pub(super) const MAX_WORKERS: usize = 3;
+
+    struct Queued {
+        job: ThumbnailJob,
+        host: glib::WeakRef<gtk::Box>,
+        page_set: PageSetSummary,
+        report_title: String,
+    }
+
+    #[derive(Default)]
+    struct Pool {
+        queue: VecDeque<Queued>,
+        running: usize,
+    }
+
+    thread_local! {
+        static POOL: RefCell<Pool> = RefCell::new(Pool::default());
+    }
+
+    /// Queues a thumbnail to be drawn into `host`. A tile that is gone by the time its turn comes is skipped.
+    pub(super) fn submit(job: ThumbnailJob, host: glib::WeakRef<gtk::Box>, page_set: PageSetSummary, report_title: String) {
+        POOL.with(|pool| pool.borrow_mut().queue.push_back(Queued { job, host, page_set, report_title }));
+        pump();
+    }
+
+    /// Starts queued thumbnails while there is a free worker.
+    fn pump() {
+        loop {
+            let next = POOL.with(|pool| {
+                let mut pool = pool.borrow_mut();
+                if pool.running >= MAX_WORKERS {
+                    return None;
+                }
+                while let Some(queued) = pool.queue.pop_front() {
+                    if queued.host.upgrade().is_some() {
+                        pool.running += 1;
+                        return Some(queued);
+                    }
+                }
+                None
+            });
+            let Some(Queued { job, host, page_set, report_title }) = next else { return };
+            glib::spawn_future_local(async move {
+                let made = gio::spawn_blocking(move || job.render()).await;
+                POOL.with(|pool| pool.borrow_mut().running -= 1);
+                if let Some(host) = host.upgrade() {
+                    let page = match made {
+                        Ok(Ok(bitmap)) => thumbnail_bitmap_to_widget(bitmap),
+                        _ => build_fallback_thumbnail(&page_set, &report_title),
+                    };
+                    while let Some(child) = host.first_child() {
+                        host.remove(&child);
+                    }
+                    host.append(&page);
+                }
+                pump();
+            });
+        }
+    }
 }
 
 /// Builds a sendable render request snapshot for one browser page tile.
@@ -274,34 +425,6 @@ pub(crate) fn render_page_result_to_preview_widget(result: &PageRenderResultV1) 
     });
 
     area.upcast()
-}
-
-/// Builds the preferred PDF-backed thumbnail preview.
-fn build_pdf_thumbnail(page_set: &PageSetSummary, report_title: &str) -> Option<gtk::Widget> {
-    let layout = PageLayoutV1 {
-        page_setup: page_set.setup.clone(),
-        page_definitions: vec![page_set.page.clone()],
-        objects: crate::ui::workspace::page_layout::common::layout_adapter::objects_with_database_labels(&page_set.objects),
-        ..PageLayoutV1::default()
-    };
-    let assets = page_set.assets.borrow();
-    let attachments = page_set.attachments.borrow();
-    let (query_names, owned_results) =
-        crate::ui::workspace::page_layout::common::layout_adapter::plan_queries_for_page_set(page_set);
-    let query_results: Vec<Option<&crate::state::QueryResult>> =
-        owned_results.iter().map(Option::as_ref).collect();
-    let plan = derive_page_render_plan(
-        report_title,
-        &query_names,
-        &layout,
-        &assets,
-        &attachments,
-        page_set.report_file_path.as_deref(),
-        &query_results,
-    )
-    .ok()?;
-    let bitmap = render_page_bitmap(&plan, 0, THUMBNAIL_WIDTH_PX * THUMBNAIL_RENDER_SCALE).ok()?;
-    Some(thumbnail_bitmap_to_widget(bitmap))
 }
 
 /// Builds the fallback Cairo thumbnail when PDF rendering is unavailable.
@@ -874,6 +997,34 @@ fn scaled_rect(rect: &RectV1, scale: f64) -> ScaledRect {
 
 #[cfg(test)]
 mod tests {
+    #[relm4::gtk::test]
+    fn a_thumbnail_starts_as_a_blank_page_with_a_spinner_and_is_replaced_when_drawn() {
+        use crate::ui::workspace::page_layout::common::layout_adapter::{DefaultQueryPageSetSpecV1, build_default_page_set_for_query};
+        let page_set = build_default_page_set_for_query(
+            &DefaultQueryPageSetSpecV1 { query_name: "Query 1".to_string(), query_uuid: uuid::Uuid::nil(), query_result: None, page_set_index: 0, report_file_path: None },
+            &ReportAssetsV1::default(),
+            &ReportAttachmentsV1::default(),
+        );
+        let (page_width, page_height) = page_size_points(&page_set.setup, &page_set.page);
+        let tile = build_thumbnail(&page_set, "Report");
+        let (width, height) = (tile.width_request(), tile.height_request());
+        assert_eq!(width, 160);
+        assert_eq!(height, (160.0 * page_height / page_width).round() as i32, "the tile has the proportions of the page");
+        let host = tile.downcast_ref::<gtk::Box>().expect("a box");
+        assert!(host.first_child().unwrap().has_css_class("page-set-thumbnail-placeholder"), "a blank page to start with");
+
+        // The drawing happens on another thread; wait for it to come back.
+        let context = gtk::glib::MainContext::default();
+        for _ in 0..200 {
+            while context.iteration(false) {}
+            if !host.first_child().unwrap().has_css_class("page-set-thumbnail-placeholder") {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        assert!(!host.first_child().unwrap().has_css_class("page-set-thumbnail-placeholder"), "the drawn page replaces the blank one");
+    }
+
     use super::*;
     use crate::state::{
         LengthUnitV1, RectV1, ReportAttachmentsV1, TextAlignmentV1, TextStyleV1, WatermarkPresetV1,
