@@ -302,3 +302,99 @@ fn a_dropped_tab_goes_before_the_first_tab_whose_middle_is_further_along() {
     assert!(strip.indicator.borrow().is_none());
     window.close();
 }
+
+#[relm4::gtk::test]
+fn dragging_with_the_mouse_scrolls_by_the_distance_dragged_and_no_more() {
+    adw::init().unwrap();
+    let strip = TabStrip::new(TabStripConfig::default());
+    strip.set_tabs(&items(30), 0);
+    let window = gtk::Window::builder().default_width(700).default_height(120).child(strip.widget()).build();
+    window.present();
+    pump(300);
+    // The drag is measured on something that does not scroll.
+    assert_eq!(controllers_of::<gtk::GestureDrag>(&strip.tabbox), 0);
+    let drag = strip.drag_scroll.borrow().clone().expect("a drag gesture");
+    assert_eq!(drag.widget().as_ref(), Some(strip.scroller.upcast_ref::<gtk::Widget>()));
+    let adjustment = strip.scroller.hadjustment();
+    drag.emit_by_name::<()>("drag-begin", &[&300.0f64, &10.0f64]);
+    drag.emit_by_name::<()>("drag-update", &[&-120.0f64, &0.0f64]);
+    assert_eq!(adjustment.value(), 120.0, "dragging the content left moves the strip along");
+    drag.emit_by_name::<()>("drag-update", &[&-120.0f64, &0.0f64]);
+    assert_eq!(adjustment.value(), 120.0, "the same offset is the same place");
+    drag.emit_by_name::<()>("drag-update", &[&-20.0f64, &0.0f64]);
+    assert_eq!(adjustment.value(), 20.0, "and dragging back moves it back");
+    assert!(strip.dragged.get(), "so the press is not taken for a click on a tab");
+    window.close();
+}
+
+#[relm4::gtk::test]
+fn a_title_has_room_before_it_and_a_little_after_it() {
+    let strip = strip_with(TabStripConfig::default(), 1);
+    let tab = strip.entries.borrow()[0].tab.clone();
+    let visible: Vec<gtk::Widget> = std::iter::successors(tab.first_child(), |child| child.next_sibling()).filter(|child| child.is_visible()).collect();
+    assert_eq!(visible.len(), 2, "the room, and the title");
+    assert_eq!(visible[0].width_request(), TAB_SLOT_WIDTH_PX, "room before the title");
+    assert_eq!(visible[1].margin_end(), TAB_TRAILING_MARGIN_PX, "and a little after it");
+    // With closing on, the close button is after it.
+    let strip = strip_with(TabStripConfig { closable: true, ..TabStripConfig::default() }, 1);
+    let tab = strip.entries.borrow()[0].tab.clone();
+    let last = std::iter::successors(tab.first_child(), |child| child.next_sibling()).filter(|child| child.is_visible()).last().unwrap();
+    assert!(last.is::<gtk::Button>());
+}
+
+#[relm4::gtk::test]
+#[ignore]
+fn real_mouse_drag_scrolls_steadily() {
+    adw::init().unwrap();
+    let strip = TabStrip::new(TabStripConfig::default());
+    strip.set_tabs(&items(30), 0);
+    let window = gtk::Window::builder().default_width(700).default_height(60).child(strip.widget()).build();
+    window.present();
+    pump(500);
+    let adjustment = strip.scroller.hadjustment();
+    let values = Rc::new(RefCell::new(Vec::new()));
+    {
+        let values = values.clone();
+        adjustment.connect_value_changed(move |adjustment| values.borrow_mut().push(adjustment.value()));
+    }
+    let xdotool = |args: &[&str]| { std::process::Command::new("xdotool").args(args).status().unwrap(); };
+    xdotool(&["mousemove", "400", "30"]);
+    pump(100);
+    xdotool(&["mousedown", "1"]);
+    pump(100);
+    for step in 1..=10 {
+        xdotool(&["mousemove", &format!("{}", 400 - step * 20), "30"]);
+        pump(60);
+    }
+    let during = adjustment.value();
+    xdotool(&["mouseup", "1"]);
+    pump(500);
+    let after = adjustment.value();
+    let recorded = values.borrow().clone();
+    eprintln!("DRAG values during: {:?}", recorded);
+    eprintln!("DRAG value at the last move {during}, after release {after}");
+    assert!((during - 200.0).abs() < 25.0, "200 px dragged is about 200 px scrolled, not {during}");
+    assert!((after - during).abs() < 1.0, "it does not move on release");
+    window.close();
+}
+
+/// Writes pictures of strips to `/tmp/akhsia-issue-25` to look at: run only through the Xvfb wrapper.
+#[relm4::gtk::test]
+#[ignore]
+fn shot_strip() {
+    adw::init().unwrap();
+    for (count, file) in [(3usize, "strip-few"), (30usize, "strip-many")] {
+        let strip = TabStrip::new(TabStripConfig::default());
+        strip.set_tabs(&items(count).into_iter().map(|item| TabItem::new(&format!("Chart Demo query number {}", &item.title[4..]), "")).collect::<Vec<_>>(), 2);
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let filler = gtk::Label::new(Some("content"));
+        filler.set_vexpand(true);
+        root.append(&filler);
+        root.append(strip.widget());
+        let window = gtk::Window::builder().default_width(900).default_height(100).child(&root).build();
+        window.present();
+        pump(800);
+        std::process::Command::new("import").args(["-window", "root", &format!("/tmp/akhsia-issue-25/{file}.png")]).status().unwrap();
+        window.close();
+    }
+}

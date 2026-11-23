@@ -111,6 +111,8 @@ pub(crate) struct TabStrip {
     indicator: RefCell<Option<gtk::Revealer>>,
     autoscroll_speed: Cell<f64>,
     autoscroll: RefCell<Option<glib::SourceId>>,
+    /// The gesture that scrolls the strip when the mouse is dragged across it.
+    drag_scroll: RefCell<Option<gtk::GestureDrag>>,
     weak: Weak<TabStrip>,
 }
 
@@ -131,6 +133,20 @@ fn scroll_target(left: f64, width: f64, value: f64, page: f64, upper: f64) -> Op
     };
     let target = target.clamp(0.0, (upper - page).max(0.0));
     ((target - value).abs() > 0.5).then_some(target)
+}
+
+/// The width reserved on each side of a title, which is that of a close button.
+const TAB_SLOT_WIDTH_PX: i32 = 24;
+
+/// The room after a title when there is no close button.
+const TAB_TRAILING_MARGIN_PX: i32 = 10;
+
+/// Empty room beside a title.
+fn tab_slot() -> gtk::Box {
+    let slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    slot.set_width_request(TAB_SLOT_WIDTH_PX);
+    slot.set_can_target(false);
+    slot
 }
 
 impl TabStrip {
@@ -168,6 +184,7 @@ impl TabStrip {
             indicator: RefCell::new(None),
             autoscroll_speed: Cell::new(0.0),
             autoscroll: RefCell::new(None),
+            drag_scroll: RefCell::new(None),
             weak: weak.clone(),
         });
         strip.wire();
@@ -326,6 +343,10 @@ impl TabStrip {
         label.set_max_width_chars(self.config.max_title_chars.max(self.config.min_title_chars));
         label.set_hexpand(true);
         label.set_xalign(0.5);
+        // As in libadwaita's tab, there is room before the title for what can be shown there (a close button,
+        // an indicator), whether or not it is, so titles are not crowded against the separators. With a close
+        // button the title is centred between it and the room before it.
+        tab.append(&tab_slot());
         tab.append(&label);
         let close = gtk::Button::from_icon_name("window-close-symbolic");
         close.add_css_class("flat");
@@ -336,6 +357,9 @@ impl TabStrip {
         close.set_visible(self.config.closable);
         close.set_opacity(0.0);
         tab.append(&close);
+        if !self.config.closable {
+            label.set_margin_end(TAB_TRAILING_MARGIN_PX);
+        }
         child.append(&tab);
 
         let weak = self.weak.clone();
@@ -736,7 +760,7 @@ impl TabStrip {
                 let (weak, start) = (weak.clone(), start.clone());
                 drag.connect_drag_update(move |gesture, dx, _| {
                     let Some(strip) = weak.upgrade() else { return };
-                    let by_mouse = gesture.current_event_device().is_some_and(|device| device.source() != gdk::InputSource::Touchscreen);
+                    let by_mouse = !gesture.current_event_device().is_some_and(|device| device.source() == gdk::InputSource::Touchscreen);
                     // With tabs that can be dragged, the drag belongs to the tab.
                     if !by_mouse || strip.config.reorderable || strip.config.detachable {
                         return;
@@ -754,7 +778,10 @@ impl TabStrip {
                     }
                 });
             }
-            self.tabbox.add_controller(drag);
+            // It is on the scrolled window and not on the row of tabs: the row moves as it scrolls, and a
+            // drag measured from a thing that moves under the pointer feeds back into itself.
+            self.scroller.add_controller(drag.clone());
+            *self.drag_scroll.borrow_mut() = Some(drag);
         }
 
         // Dropping a tab on the strip moves it.
