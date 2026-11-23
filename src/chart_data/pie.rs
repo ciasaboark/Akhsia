@@ -131,7 +131,7 @@ pub(crate) fn pie_input_with_entries<'a>(
             slices[index].name.clear();
         }
     }
-    let input = PieChartInput { slices, title: String::new(), style: crate::chart_style::apply(chart_type, &chart.style), background: chart.background_color.clone() };
+    let input = PieChartInput { funnel: chart_type == crate::state::ChartTypeV1::Funnel, slices, title: String::new(), style: crate::chart_style::apply(chart_type, &chart.style), background: chart.background_color.clone() };
     Some((ChartInput::Pie(input), entry_of_slice))
 }
 

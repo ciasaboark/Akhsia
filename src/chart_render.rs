@@ -4,7 +4,7 @@
 //! export, at a resolution chosen for where it will be shown: the editor canvas, a preview, or a
 //! printed page. The result is an ordinary image, so the page renderer draws it like any other.
 
-use charts_rs::{BarChart, GaugeChart, HistogramChart, HorizontalBarChart, LineChart, PieChart, ScatterChart, WaterfallChart, svg_to_png_with_size};
+use charts_rs::{BarChart, FunnelChart, GaugeChart, HistogramChart, HorizontalBarChart, LineChart, PieChart, ScatterChart, WaterfallChart, svg_to_png_with_size};
 use serde_json::{Value, json};
 
 /// How many pixels a chart is drawn with per point of its frame when it is printed or exported.
@@ -107,6 +107,9 @@ pub(crate) struct PieSlice {
 /// Everything a pie chart is drawn from.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct PieChartInput {
+    /// Whether the slices are the stages of a funnel, which is drawn from the same data, one value for each
+    /// name, and has one ring.
+    pub(crate) funnel: bool,
     /// The slices of all rings.
     pub(crate) slices: Vec<PieSlice>,
     /// The title; empty draws none.
@@ -313,17 +316,44 @@ fn pie_chart_options(input: &PieChartInput, width_points: f64, height_points: f6
     options
 }
 
-/// Draws a pie chart for a frame of the given size in points, as PNG bytes.
-fn render_pie_chart_png(input: &PieChartInput, width_points: f64, height_points: f64, pixels_per_point: f64) -> Result<Vec<u8>, ChartRenderError> {
-    let options = pie_chart_options(input, width_points, height_points);
-    let mut chart = PieChart::from_json(&options.to_string())
-        .map_err(|error| ChartRenderError { message: format!("the chart options were not accepted: {error}") })?;
-    if let Some(color) = input.background.as_deref().and_then(charts_rs::Color::parse) {
-        chart.base.background_color = color;
+/// Returns the options that `charts-rs` reads for a funnel, as JSON: a stage is a series of one value.
+fn funnel_chart_options(input: &PieChartInput, width_points: f64, height_points: f64) -> Value {
+    let series: Vec<Value> = input.slices.iter().map(|slice| json!({ "name": slice.name, "data": [slice.value] })).collect();
+    let mut options = json!({ "width": width_points, "height": height_points, "series_list": series, "legend_show": true });
+    if input.slices.iter().any(|slice| slice.color.is_some()) {
+        options["series_colors"] = json!(input.slices.iter().map(|slice| slice.color.clone()).collect::<Vec<_>>());
     }
-    let svg = chart
-        .svg()
-        .map_err(|error| ChartRenderError { message: format!("the chart could not be drawn: {error}") })?;
+    if !input.title.is_empty() {
+        options["title_text"] = json!(input.title);
+    }
+    for (key, value) in input.style.chart.iter().chain(input.style.specific.iter()) {
+        options[key] = value.clone();
+    }
+    options
+}
+
+/// Draws a pie chart, or a funnel, for a frame of the given size in points, as PNG bytes.
+fn render_pie_chart_png(input: &PieChartInput, width_points: f64, height_points: f64, pixels_per_point: f64) -> Result<Vec<u8>, ChartRenderError> {
+    fn rejected(error: impl std::fmt::Display) -> ChartRenderError {
+        ChartRenderError { message: format!("the chart options were not accepted: {error}") }
+    }
+    let background = input.background.as_deref().and_then(charts_rs::Color::parse);
+    let svg = if input.funnel {
+        let options = funnel_chart_options(input, width_points, height_points);
+        let mut chart = FunnelChart::from_json(&options.to_string()).map_err(rejected)?;
+        if let Some(color) = background {
+            chart.base.background_color = color;
+        }
+        chart.svg()
+    } else {
+        let options = pie_chart_options(input, width_points, height_points);
+        let mut chart = PieChart::from_json(&options.to_string()).map_err(rejected)?;
+        if let Some(color) = background {
+            chart.base.background_color = color;
+        }
+        chart.svg()
+    }
+    .map_err(|error| ChartRenderError { message: format!("the chart could not be drawn: {error}") })?;
     let (width, height) = pixel_size(width_points, height_points, pixels_per_point);
     svg_to_png_with_size(&svg, Some(width), Some(height))
         .map_err(|error| ChartRenderError { message: format!("the chart could not be turned into an image: {error}") })
@@ -407,6 +437,18 @@ pub(crate) fn sample_scatter_chart() -> ScatterChartInput {
 pub(crate) fn sample_gauge_chart() -> GaugeChartInput {
     let dial = |name: &str, value: f64| DialValue { name: name.to_string(), value, color: None };
     GaugeChartInput { dials: vec![dial("Load", 72.0), dial("Memory", 41.0)], title: "Servers".to_string(), ..Default::default() }
+}
+
+/// Returns a funnel to look at in tests: four stages.
+#[cfg(test)]
+pub(crate) fn sample_funnel_chart() -> PieChartInput {
+    let stage = |name: &str, value: f64| PieSlice { name: name.to_string(), value, color: None, ring: 0 };
+    PieChartInput {
+        funnel: true,
+        slices: vec![stage("Visits", 1000.0), stage("Sign-ups", 620.0), stage("Trials", 340.0), stage("Paid", 120.0)],
+        title: "Conversion".to_string(),
+        ..Default::default()
+    }
 }
 
 /// Returns a histogram to look at in tests: two samples of numbers.

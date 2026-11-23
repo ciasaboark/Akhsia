@@ -233,6 +233,8 @@ const SERIES_CHART_TYPES: [ChartTypeV1; 4] = [ChartTypeV1::Line, ChartTypeV1::Ar
 const AREA_TYPES: [ChartTypeV1; 1] = [ChartTypeV1::Area];
 /// The types of chart whose x axis has a label for each category, which the numbers of a histogram do not.
 const CATEGORY_AXIS_TYPES: [ChartTypeV1; 5] = [ChartTypeV1::Line, ChartTypeV1::Area, ChartTypeV1::Bar, ChartTypeV1::HorizontalBar, ChartTypeV1::Waterfall];
+/// The types of chart that are a funnel.
+const FUNNEL_TYPES: [ChartTypeV1; 1] = [ChartTypeV1::Funnel];
 /// The types of chart that are a histogram.
 const HISTOGRAM_TYPES: [ChartTypeV1; 1] = [ChartTypeV1::Histogram];
 /// The types of chart that are a waterfall.
@@ -457,6 +459,33 @@ pub(crate) static OPTIONS: &[StyleOption] = &[
         M::Handled,
     )
     .for_types(&AREA_TYPES),
+    // --- The stages of a funnel ---
+    opt(
+        "funnel.labels",
+        C::Funnel,
+        "Stages",
+        "Labels",
+        "Where the name and value of a stage are written",
+        K::Choice { choices: &[("right", "Right of the stage"), ("left", "Left of the stage"), ("inside", "Inside the stage")], default: "right" },
+        M::Specific("series_label_position"),
+    )
+    .for_types(&FUNNEL_TYPES),
+    opt(
+        "funnel.align",
+        C::Funnel,
+        "Stages",
+        "Alignment",
+        "Where the stages stand across the width of the chart",
+        K::Choice { choices: ALIGNMENTS, default: "center" },
+        M::Specific("funnel_align"),
+    )
+    .for_types(&FUNNEL_TYPES),
+    opt("funnel.gap", C::Funnel, "Stages", "Gap between stages", "Points", K::Number { min: 0.0, max: 30.0, step: 1.0, digits: 0, default: 2.0 }, M::Specific("funnel_gap"))
+        .for_types(&FUNNEL_TYPES),
+    opt("funnel.min_width", C::Funnel, "Stages", "Narrowest end", "Points; the least width a stage may have, so a small one can still be seen", K::Number { min: 0.0, max: 200.0, step: 5.0, digits: 0, default: 20.0 }, M::Specific("min_width"))
+        .for_types(&FUNNEL_TYPES),
+    opt("funnel.ascending", C::Funnel, "Stages", "Smallest first", "Otherwise the largest stage is at the top", K::Toggle { default: false }, M::Specific("sort_ascending"))
+        .for_types(&FUNNEL_TYPES),
     // --- The bins of a histogram ---
     opt(
         "bins.count",
@@ -1671,6 +1700,10 @@ mod tests {
             let png = crate::chart_render::render_axis_chart_png(&input, 360.0, 240.0, 1.0).unwrap();
             std::fs::write(format!("{folder}/area_{name}.png"), png).unwrap();
         }
+        for chart_type in [ChartTypeV1::Histogram, ChartTypeV1::Funnel] {
+            let png = draw_sample(chart_type, &BTreeMap::new());
+            std::fs::write(format!("{folder}/{}.png", if chart_type == ChartTypeV1::Funnel { "funnel" } else { "histogram" }), png).unwrap();
+        }
     }
 
     #[test]
@@ -1692,6 +1725,23 @@ mod tests {
         let draw = |pairs: &[(&str, Value)]| draw_sample(Histogram, &style(pairs));
         let plain = draw(&[]);
         for pair in [("bins.count", json!(5)), ("bins.width", json!(20)), ("bins.percent", json!(true)), ("bins.gap", json!(8)), ("bins.from", json!(0)), ("bins.to", json!(150))] {
+            assert_ne!(plain, draw(&[(pair.0, pair.1.clone())]), "{} = {} does not change the picture", pair.0, pair.1);
+        }
+    }
+
+    #[test]
+    fn a_funnel_has_stages_it_has_settings_for_and_no_axes() {
+        use ChartTypeV1::{Funnel, Line};
+        let ids = |options: Vec<&StyleOption>| options.into_iter().map(|option| option.id).collect::<Vec<_>>();
+        assert_eq!(ids(options_for(C::Funnel, Funnel).collect()), ["funnel.labels", "funnel.align", "funnel.gap", "funnel.min_width", "funnel.ascending"]);
+        assert!(options_for(C::Funnel, Line).next().is_none());
+        let out = apply(Funnel, &style(&[("funnel.labels", json!("inside")), ("funnel.gap", json!(8)), ("funnel.ascending", json!(true))]));
+        assert_eq!(out.specific.get("series_label_position"), Some(&json!("inside")));
+        assert_eq!(out.specific.get("funnel_gap"), Some(&json!(8)));
+        assert_eq!(out.specific.get("sort_ascending"), Some(&json!(true)));
+        let draw = |pairs: &[(&str, Value)]| draw_sample(Funnel, &style(pairs));
+        let plain = draw(&[]);
+        for pair in [("funnel.labels", json!("left")), ("funnel.align", json!("left")), ("funnel.gap", json!(12)), ("funnel.min_width", json!(120)), ("funnel.ascending", json!(true))] {
             assert_ne!(plain, draw(&[(pair.0, pair.1.clone())]), "{} = {} does not change the picture", pair.0, pair.1);
         }
     }
@@ -1932,6 +1982,11 @@ mod tests {
                 input.style = apply(chart_type, &saved);
                 ChartInput::Axis(input)
             }
+            ChartTypeV1::Funnel => {
+                let mut input = crate::chart_render::sample_funnel_chart();
+                input.style = apply(chart_type, &saved);
+                ChartInput::Pie(input)
+            }
             ChartTypeV1::Histogram => {
                 let mut input = crate::chart_render::sample_histogram_chart();
                 input.style = apply(chart_type, &saved);
@@ -1952,7 +2007,7 @@ mod tests {
         // with the setting saved at that default.
         let mut mismatched = Vec::new();
         let mut compared = 0;
-        for chart_type in [ChartTypeV1::Line, ChartTypeV1::Area, ChartTypeV1::Histogram, ChartTypeV1::Waterfall, ChartTypeV1::Gauge, ChartTypeV1::Scatter] {
+        for chart_type in [ChartTypeV1::Line, ChartTypeV1::Area, ChartTypeV1::Histogram, ChartTypeV1::Funnel, ChartTypeV1::Waterfall, ChartTypeV1::Gauge, ChartTypeV1::Scatter] {
             let plain = draw_sample(chart_type, &BTreeMap::new());
             for option in OPTIONS.iter().filter(|option| option.applies_to(chart_type) && !matches!(option.maps, M::Handled)) {
                 let default = match option.kind {
@@ -2177,6 +2232,7 @@ mod tests {
                         ChartTypeV1::Gauge => "gauge",
                         ChartTypeV1::Scatter => "scatter",
                         ChartTypeV1::Histogram => "histogram",
+                        ChartTypeV1::Funnel => "funnel",
                         other => panic!("{}: no table for {other:?}", option.id),
                     }, key)
                 }
