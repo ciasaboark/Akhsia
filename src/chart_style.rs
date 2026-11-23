@@ -502,6 +502,16 @@ pub(crate) static OPTIONS: &[StyleOption] = &[
     opt("heatmap.min", C::Heatmap, "Range", "Value at the lowest colour", "Empty is 0", K::OptionalNumber { digits: 2 }, M::Handled).for_types(&HEATMAP_TYPES),
     opt("heatmap.max", C::Heatmap, "Range", "Value at the highest colour", "Empty is the largest value", K::OptionalNumber { digits: 2 }, M::Handled).for_types(&HEATMAP_TYPES),
     opt(
+        "heatmap.label_size",
+        C::Heatmap,
+        "Cells",
+        "Text size",
+        "The size of the number written in each cell; a grid with many cells needs it smaller",
+        K::Number { min: 6.0, max: 40.0, step: 1.0, digits: 0, default: 14.0 },
+        M::Chart("series_label_font_size"),
+    )
+    .for_types(&HEATMAP_TYPES),
+    opt(
         "heatmap.symbol",
         C::Heatmap,
         "Cells",
@@ -1842,7 +1852,7 @@ mod tests {
     fn a_heatmap_has_a_scale_of_colours_and_labels_for_its_rows_and_columns() {
         use ChartTypeV1::{Heatmap, Line};
         let ids = |options: Vec<&StyleOption>| options.into_iter().map(|option| option.id).collect::<Vec<_>>();
-        assert_eq!(ids(options_for(C::Heatmap, Heatmap).collect()), ["heatmap.low", "heatmap.high", "heatmap.steps", "heatmap.min", "heatmap.max", "heatmap.symbol"]);
+        assert_eq!(ids(options_for(C::Heatmap, Heatmap).collect()), ["heatmap.low", "heatmap.high", "heatmap.steps", "heatmap.min", "heatmap.max", "heatmap.label_size", "heatmap.symbol"]);
         assert!(options_for(C::Heatmap, Line).next().is_none());
         // The rows are labels, so the settings of a scale of numbers up the side mean nothing.
         let y = ids(options_for(C::YAxis, Heatmap).collect());
