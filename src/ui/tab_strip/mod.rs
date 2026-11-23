@@ -174,6 +174,9 @@ fn scroll_target(left: f64, width: f64, value: f64, page: f64, upper: f64) -> Op
     ((target - value).abs() > 0.5).then_some(target)
 }
 
+/// Where a tab is inside its drag picture: the picture is a tab bar with the tab in it, which has room around it.
+const DRAG_ICON_OFFSET_PX: (i32, i32) = (1, 6);
+
 /// The width reserved on each side of a title, which is that of a close button.
 const TAB_SLOT_WIDTH_PX: i32 = 24;
 
@@ -293,6 +296,19 @@ impl TabStrip {
     /// The number of tabs.
     pub(crate) fn len(&self) -> usize {
         self.entries.borrow().len()
+    }
+
+    /// How opaque a tab is, for tests.
+    #[cfg(test)]
+    pub(crate) fn tab_opacity(&self, index: usize) -> f64 {
+        self.entries.borrow()[index].tab.opacity()
+    }
+
+    /// The middle of a tab as seen in the strip, for tests.
+    #[cfg(test)]
+    pub(crate) fn tab_centre(&self, index: usize) -> f64 {
+        let bounds = self.entries.borrow()[index].child.compute_bounds(&self.tabbox).unwrap();
+        f64::from(bounds.x() + bounds.width() / 2.0) - self.scroller.hadjustment().value()
     }
 
     /// The index of the selected tab.
@@ -531,16 +547,18 @@ impl TabStrip {
             }
             {
                 let (weak, tab) = (weak.clone(), tab.clone());
-                source.connect_drag_begin(move |source, _| {
+                source.connect_drag_begin(move |_, drag| {
                     let Some(strip) = weak.upgrade() else { return };
                     let Some(index) = strip.index_of(&tab) else { return };
-                    // The picked up tab is the selected one, and the picture is taken before it is hidden: what is
-                    // seen of the tab while it is dragged is the picture under the pointer, and its place in the
-                    // strip is left open for it.
+                    // The picked up tab is the selected one. What is seen of it while it is dragged is a picture of a
+                    // tab of its own under the pointer, and its place in the strip is left open for it. The picture is
+                    // a widget that is drawn when it is shown: taking one of the tab itself, just after it has been
+                    // selected, gives an empty one.
                     strip.choose(index);
-                    let picture = gtk::WidgetPaintable::new(Some(&tab)).current_image();
                     let (grab_x, grab_y) = strip.grab.get();
-                    source.set_icon(Some(&picture), grab_x as i32, grab_y as i32);
+                    let icon = gtk::DragIcon::for_drag(drag);
+                    icon.set_child(Some(&strip.drag_icon_widget(index)));
+                    drag.set_hotspot(grab_x.round() as i32 + DRAG_ICON_OFFSET_PX.0, grab_y.round() as i32 + DRAG_ICON_OFFSET_PX.1);
                     strip.begin_drag(index);
                 });
             }
@@ -983,6 +1001,41 @@ impl TabStrip {
     }
 
     // ---- dragging a tab ----
+
+    /// A picture of a tab for dragging: the tab as it is when selected, in a tab bar of its own so that it is styled
+    /// like one.
+    fn drag_icon_widget(&self, index: usize) -> gtk::Widget {
+        let entries = self.entries.borrow();
+        let entry = &entries[index];
+        let tab = AkhTabNode::new();
+        tab.set_state_flags(gtk::StateFlags::SELECTED, false);
+        tab.append(&tab_slot());
+        // The title is as wide as it is in the strip, however wide that was made.
+        let label = gtk::Label::new(Some(&entry.item.title));
+        label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        label.set_width_chars(1);
+        label.set_max_width_chars(1);
+        label.set_hexpand(true);
+        label.set_xalign(0.5);
+        tab.append(&label);
+        tab.set_size_request(entry.tab.width().max(1), -1);
+        if self.config.closable {
+            tab.append(&tab_slot());
+        } else {
+            label.set_margin_end(TAB_TRAILING_MARGIN_PX);
+        }
+        let child = AkhTabBoxChildNode::new();
+        child.append(&tab);
+        let row = AkhTabBoxNode::new();
+        row.append(&child);
+        let inner = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        inner.add_css_class("box");
+        inner.append(&row);
+        let root = AkhTabBarNode::new();
+        root.add_css_class("inline");
+        root.append(&inner);
+        root.upcast()
+    }
 
     /// A tab has been picked up. It becomes the selected tab, as in libadwaita's bar, and its own place is left
     /// empty while it is held.

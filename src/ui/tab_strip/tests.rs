@@ -572,5 +572,54 @@ fn real_drag_frames() {
     shot("7-after-release");
     eprintln!("ORDER after release: {:?}", titles(&strip));
     eprintln!("DETACHED {:?}", detached.borrow());
+    let opacities = |strip: &TabStrip| strip.entries.borrow().iter().map(|entry| entry.tab.opacity()).collect::<Vec<_>>();
+    eprintln!("OPACITY after first drop {:?}", opacities(&strip));
+    // A second drag: the first tab, to the third place.
+    let (a, b) = (centre(0), centre(2));
+    xdotool(&["mousemove", &format!("{}", a.round() as i32), "22"]);
+    pump(300);
+    xdotool(&["mousedown", "1"]);
+    pump(300);
+    glide(a, a + 20.0);
+    glide(a + 20.0, b);
+    shot("8-second-drag");
+    xdotool(&["mouseup", "1"]);
+    shot("9-second-drop");
+    eprintln!("ORDER after second drop: {:?}", titles(&strip));
+    eprintln!("OPACITY after second drop {:?} dragging {:?}", opacities(&strip), strip.dragging.get());
     window.close();
+}
+
+#[relm4::gtk::test]
+fn the_picture_of_a_dragged_tab_is_a_selected_tab_of_about_the_size_of_the_tab() {
+    adw::init().unwrap();
+    let strip = TabStrip::new(TabStripConfig { drag: TabDrag::Tabs { reorder: true, detach: false }, ..TabStripConfig::default() });
+    strip.set_tabs(&[TabItem::new("Monthly revenue by region", ""), TabItem::new("Sales rows", "")], 1);
+    let window = gtk::Window::builder().default_width(900).default_height(120).child(strip.widget()).build();
+    window.present();
+    pump(500);
+    let icon = strip.drag_icon_widget(0);
+    // It is a tab of its own, selected, with the title of the tab.
+    let tabs: Vec<gtk::Widget> = descendants(&icon).into_iter().filter(|widget| widget.css_name() == "tab").collect();
+    assert_eq!(tabs.len(), 1);
+    assert!(tabs[0].state_flags().contains(gtk::StateFlags::SELECTED));
+    let label = descendants(&icon).into_iter().find_map(|widget| widget.downcast::<gtk::Label>().ok()).unwrap();
+    assert_eq!(label.label(), "Monthly revenue by region");
+    // And about as big as the tab it stands for: not much wider, and one row of tabs high.
+    let tab = strip.entries.borrow()[0].tab.clone();
+    let (_, width, _, _) = icon.measure(gtk::Orientation::Horizontal, -1);
+    let (_, height, _, _) = icon.measure(gtk::Orientation::Vertical, width);
+    assert!((width - tab.width()).abs() <= 6, "the picture is {width} wide for a tab {} wide", tab.width());
+    assert!(height <= 60, "the picture is {height} high");
+    window.close();
+}
+
+fn descendants(widget: &gtk::Widget) -> Vec<gtk::Widget> {
+    let mut found = vec![widget.clone()];
+    let mut child = widget.first_child();
+    while let Some(next) = child {
+        found.extend(descendants(&next));
+        child = next.next_sibling();
+    }
+    found
 }

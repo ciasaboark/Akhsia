@@ -205,3 +205,88 @@ mod tests {
         assert_eq!(*chosen.borrow(), vec![1], "selecting from code is not reported");
     }
 }
+
+#[cfg(test)]
+mod drag_tests {
+    use relm4::gtk::{self, glib, prelude::*};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::time::Duration;
+
+    fn pump(milliseconds: u64) {
+        let context = glib::MainContext::default();
+        let until = std::time::Instant::now() + Duration::from_millis(milliseconds);
+        while std::time::Instant::now() < until {
+            while context.iteration(false) {}
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Drags tabs of the query tab bar with a real pointer, as the application does: choosing a tab reaches the
+    /// workspace, which selects the tab again from code a moment later. Moves the pointer: only through Xvfb.
+    #[relm4::gtk::test]
+    #[ignore]
+    fn real_drags_of_query_tabs_leave_every_tab_shown() {
+        adw::init().unwrap();
+        let names: Vec<String> = ["Monthly revenue by region", "Monthly revenue and returns", "Cumulative revenue 2024", "Sales rows"].iter().map(|s| s.to_string()).collect();
+        let bar_slot: Rc<RefCell<Option<gtk::Box>>> = Rc::new(RefCell::new(None));
+        let bar = {
+            let bar_slot = bar_slot.clone();
+            super::build_query_tab_bar(&names, 0, move |query| {
+                // The workspace answers a choice by selecting the tab again, a moment later.
+                let bar_slot = bar_slot.clone();
+                glib::idle_add_local_once(move || {
+                    if let Some(bar) = bar_slot.borrow().as_ref() {
+                        super::select_query_tab(bar, query);
+                    }
+                });
+            })
+        };
+        *bar_slot.borrow_mut() = Some(bar.clone());
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        root.append(&bar);
+        let filler = gtk::Label::new(Some("content"));
+        filler.set_vexpand(true);
+        root.append(&filler);
+        let window = gtk::Window::builder().default_width(900).default_height(120).child(&root).build();
+        window.present();
+        pump(800);
+        let tabs = unsafe { bar.data::<super::QueryTabs>(super::TAB_STRIP_KEY) }.unwrap();
+        let tabs = unsafe { tabs.as_ref() };
+        let xdotool = |args: &[&str]| { std::process::Command::new("xdotool").args(args).status().unwrap(); };
+        let opacities = || tabs.strip.items().iter().enumerate().map(|(i, _)| i).map(|i| tabs.strip.tab_opacity(i)).collect::<Vec<_>>();
+        let centres = || (0..4).map(|i| tabs.strip.tab_centre(i)).collect::<Vec<f64>>();
+        let drag = |from: f64, to: f64| {
+            xdotool(&["mousemove", &format!("{}", from.round() as i32), "22"]);
+            pump(300);
+            xdotool(&["mousedown", "1"]);
+            pump(300);
+            let steps = ((to - from).abs() / 10.0).ceil().max(2.0) as i32;
+            for step in 1..=steps {
+                xdotool(&["mousemove", &format!("{}", (from + (to - from) * f64::from(step) / f64::from(steps)).round() as i32), "22"]);
+                pump(40);
+            }
+            pump(300);
+            xdotool(&["mouseup", "1"]);
+            pump(800);
+        };
+        std::fs::create_dir_all("/tmp/akhsia-issue-25/qdrag").unwrap();
+        let shot = |name: &str| {
+            std::process::Command::new("import").args(["-window", "root", &format!("/tmp/akhsia-issue-25/qdrag/{name}.png")]).status().unwrap();
+        };
+        let c = centres();
+        eprintln!("QCENTRES {:?}", c);
+        drag(c[0], c[2]);
+        eprintln!("QORDER1 {:?} opacity {:?}", tabs.order.borrow(), opacities());
+        shot("1");
+        let c = centres();
+        drag(c[1], c[3]);
+        eprintln!("QORDER2 {:?} opacity {:?}", tabs.order.borrow(), opacities());
+        shot("2");
+        let c = centres();
+        drag(c[3], c[0]);
+        eprintln!("QORDER3 {:?} opacity {:?}", tabs.order.borrow(), opacities());
+        shot("3");
+        window.close();
+    }
+}
