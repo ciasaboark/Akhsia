@@ -14,7 +14,7 @@ use adw::prelude::*;
 
 use super::csv::CsvExportOptions;
 use super::format::ExportFormat;
-use super::progress::ExportEvent;
+use super::progress::{CANCELLED_MESSAGE, ExportCancel, ExportEvent};
 use crate::app_settings::ExportDialogSettings;
 use crate::ui::blueprint::error_dialog::AkhErrorDialog;
 use crate::ui::blueprint::export_dialog::{AkhExportDialog, replace_tail_extension};
@@ -66,7 +66,7 @@ pub(crate) fn show_export_options_dialog(
     pdf_pages: Option<Vec<crate::ui::workspace::page_layout::renderer::render_plan::PageSetPages>>,
     prefer_pdf: bool,
     export_settings: ExportDialogSettings,
-    on_accept: impl Fn(PathBuf, ExportRequest, ExportDialogSettings, mpsc::Sender<ExportEvent>)
+    on_accept: impl Fn(PathBuf, ExportRequest, ExportDialogSettings, mpsc::Sender<ExportEvent>, ExportCancel)
     + Clone
     + 'static,
 ) {
@@ -142,7 +142,7 @@ pub(crate) fn show_export_options_dialog(
 fn build_export_continuation(
     export_dialog: &AkhExportDialog,
     parent: &gtk::ApplicationWindow,
-    on_accept: impl Fn(PathBuf, ExportRequest, ExportDialogSettings, mpsc::Sender<ExportEvent>)
+    on_accept: impl Fn(PathBuf, ExportRequest, ExportDialogSettings, mpsc::Sender<ExportEvent>, ExportCancel)
     + Clone
     + 'static,
 ) -> Rc<dyn Fn(PathBuf, ExportDialogSettings)> {
@@ -190,8 +190,11 @@ fn build_export_continuation(
                 }
             });
 
+            // A PDF export can be stopped from its progress dialog, and the others are over too quickly to need it.
+            let cancel = ExportCancel::new();
+            export_dialog.set_export_cancel((request.format() == ExportFormat::Pdf).then(|| cancel.clone()));
             export_dialog.set_export_busy_state(true);
-            on_accept(path, request, export_settings, result_sender);
+            on_accept(path, request, export_settings, result_sender, cancel);
         },
     )
 }
@@ -286,6 +289,8 @@ fn handle_export_result<W: IsA<gtk::Window>>(
                 reveal_path(target_path);
             }
         }
+        // An export the user stopped is not a failure: the dialog is as it was, ready for another go.
+        Err(error) if error == CANCELLED_MESSAGE => dialog.set_export_busy_state(false),
         Err(error) => {
             dialog.set_export_busy_state(false);
             show_export_error(parent, target_path, &error);
@@ -522,6 +527,31 @@ mod tests {
             revealed_paths.borrow().is_empty(),
             "The export failure path should not reveal the exported file."
         );
+    }
+
+    /// Verifies an export the user stopped is not shown as a failure and leaves the dialog ready for another go.
+    #[gtk::test]
+    fn export_dialog_goes_back_to_normal_without_an_error_when_the_user_stops_the_export() {
+        let parent = gtk::Window::builder().build();
+        let dialog = AkhExportDialog::new();
+        dialog.show_modal(&parent);
+        dialog.set_export_busy_state(true);
+        let revealed_paths = Rc::new(RefCell::new(Vec::<PathBuf>::new()));
+        let reveal_paths = revealed_paths.clone();
+
+        handle_export_result(
+            &dialog,
+            &parent,
+            Path::new("/tmp/akhsia-export-report.pdf"),
+            true,
+            Err(String::from(CANCELLED_MESSAGE)),
+            move |path| reveal_paths.borrow_mut().push(path.to_path_buf()),
+        );
+
+        assert!(dialog.window().is_visible(), "The dialog stays open to export again.");
+        assert!(dialog.window().is_deletable(), "It is not busy any more.");
+        assert!(dialog.progress_dialog().is_none(), "The progress dialog is gone.");
+        assert!(revealed_paths.borrow().is_empty(), "Nothing was exported to reveal.");
     }
 
     /// Verifies the export action becomes busy before the export work is handed off.

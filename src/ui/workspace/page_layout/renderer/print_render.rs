@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use relm4::gtk::{self, glib, prelude::*};
 
-use crate::export::progress::{ExportEvent, ExportStatus, ProgressSink};
-use crate::ui::blueprint::export_dialog::status_card::{ExportStatusCard, SHOW_AFTER_MS};
+use crate::export::progress::{ExportCancel, ExportEvent, ExportStatus, ProgressSink};
+use crate::ui::blueprint::export_dialog::progress_dialog::{ProgressDialog, SHOW_AFTER_MS};
 use crate::ui::workspace::page_layout::renderer::pdf_parallel::render_plan_pages_to_pdf_parallel;
 use crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPlanV1;
 
@@ -29,6 +29,8 @@ enum State {
 struct Shared {
     /// The plan's page indexes that are being drawn, in order: the pages of the document.
     sheets: Vec<usize>,
+    /// Tells the drawing to stop.
+    cancel: ExportCancel,
     state: RefCell<State>,
     status: RefCell<ExportStatus>,
     on_status: RefCell<Option<Box<dyn Fn(&ExportStatus)>>>,
@@ -43,8 +45,14 @@ pub(crate) struct PrintRender {
 impl PrintRender {
     /// Starts drawing `sheets` of the plan, which are the pages of the document, in the order given.
     pub(crate) fn start(plan: &PageRenderPlanV1, sheets: Vec<usize>) -> Self {
+        Self::start_with(plan, sheets, ExportCancel::new())
+    }
+
+    /// Like [`PrintRender::start`], with the way of stopping it given.
+    fn start_with(plan: &PageRenderPlanV1, sheets: Vec<usize>, cancel: ExportCancel) -> Self {
         let shared = Rc::new(Shared {
             sheets: sheets.clone(),
+            cancel: cancel.clone(),
             state: RefCell::new(State::Rendering(Vec::new())),
             status: RefCell::new(ExportStatus::default()),
             on_status: RefCell::new(None),
@@ -54,7 +62,7 @@ impl PrintRender {
         {
             let (plan, finished) = (plan.clone(), finished.clone());
             std::thread::spawn(move || {
-                let sink = ProgressSink::new(sender.clone());
+                let sink = ProgressSink::with_cancel(sender.clone(), cancel);
                 let bytes = render_plan_pages_to_pdf_parallel(&plan, Some(&sheets), &sink).map_err(|error| error.message);
                 let outcome = bytes.as_ref().map(|_| ()).map_err(Clone::clone);
                 if let Ok(mut slot) = finished.lock() {
@@ -63,9 +71,11 @@ impl PrintRender {
                 let _ = sender.send(ExportEvent::Finished(outcome));
             });
         }
-        let weak = Rc::downgrade(&shared);
+        // The look-out keeps the job alive until the drawing is over, whether or not anyone is still holding it: whoever
+        // asked for the document may have left, but the waiting that was registered is still to be answered.
+        let shared_for_poll = shared.clone();
         glib::timeout_add_local(Duration::from_millis(POLL_MS), move || {
-            let Some(shared) = weak.upgrade() else { return glib::ControlFlow::Break };
+            let shared = &shared_for_poll;
             loop {
                 match receiver.try_recv() {
                     Ok(ExportEvent::Progress(status)) => {
@@ -108,6 +118,11 @@ impl PrintRender {
         }
     }
 
+    /// Tells the drawing to stop at the next page.
+    pub(crate) fn cancel(&self) {
+        self.shared.cancel.cancel();
+    }
+
     /// The plan's page indexes that are the pages of the document, in order.
     pub(crate) fn sheets(&self) -> &[usize] {
         &self.shared.sheets
@@ -142,48 +157,57 @@ impl PrintRender {
     }
 }
 
-/// A window that says the pages are still being drawn, shown only if that goes on past the usual delay.
-pub(crate) struct PrintWaitWindow {
-    window: gtk::Window,
-    shown: Rc<std::cell::Cell<bool>>,
-    closed: Rc<std::cell::Cell<bool>>,
+/// A dialog over the window the job was started from that says the pages are still being drawn, shown only if that
+/// goes on past the usual delay, with a way to give up on the job.
+pub(crate) struct PrintWaitDialog {
+    dialog: ProgressDialog,
+    cancelled: Rc<std::cell::Cell<bool>>,
 }
 
-impl PrintWaitWindow {
-    /// Starts the wait for `render`, which shows the window after the delay unless it is closed first.
+impl PrintWaitDialog {
+    /// Starts the wait for `render`, which shows the dialog after the delay unless it is closed first.
     pub(crate) fn start(parent: &gtk::ApplicationWindow, render: &PrintRender) -> Self {
-        let card = ExportStatusCard::with_title("Preparing to print");
-        card.set_status(&render.status());
-        card.show();
+        let dialog = ProgressDialog::new("Preparing to print", true);
+        dialog.set_status(&render.status());
         {
-            let card = card.clone();
-            render.on_status(move |status| card.set_status(status));
+            let dialog = dialog.clone();
+            render.on_status(move |status| dialog.set_status(status));
         }
-        let window = gtk::Window::builder().transient_for(parent).modal(true).decorated(false).resizable(false).build();
-        window.set_child(Some(card.widget()));
-        let (shown, closed) = (Rc::new(std::cell::Cell::new(false)), Rc::new(std::cell::Cell::new(false)));
+        let cancelled = Rc::new(std::cell::Cell::new(false));
         {
-            let (window, shown, closed) = (window.clone(), shown.clone(), closed.clone());
-            glib::timeout_add_local_once(Duration::from_millis(SHOW_AFTER_MS), move || {
-                if !closed.get() {
-                    shown.set(true);
-                    window.present();
-                }
+            let (render, dialog_for_cancel, cancelled) = (render.clone(), dialog.clone(), cancelled.clone());
+            dialog.connect_cancel(move || {
+                // Nothing is printed, and the pages that are still being drawn are stopped. Nothing is waited for: the
+                // window it came from is where the user is back.
+                cancelled.set(true);
+                render.cancel();
+                dialog_for_cancel.dismiss();
             });
         }
-        Self { window, shown, closed }
+        dialog.present_after_delay(parent, SHOW_AFTER_MS);
+        Self { dialog, cancelled }
     }
 
-    /// Takes the window away, or stops it from being shown.
+    /// Takes the dialog away, or stops it from being shown, because the pages are ready.
     pub(crate) fn close(&self) {
-        self.closed.set(true);
-        self.window.close();
+        self.dialog.dismiss();
     }
 
-    /// Whether the window was shown.
+    /// Whether the user gave up on the job from the dialog.
+    pub(crate) fn was_cancelled(&self) -> bool {
+        self.cancelled.get()
+    }
+
+    /// Gives up on the job as the user would from the dialog.
     #[cfg(test)]
-    pub(crate) fn was_shown(&self) -> bool {
-        self.shown.get()
+    pub(crate) fn cancel(&self) {
+        self.dialog.click_close();
+    }
+
+    /// Whether the dialog was shown and is still.
+    #[cfg(test)]
+    pub(crate) fn is_shown(&self) -> bool {
+        self.dialog.is_presented()
     }
 }
 
@@ -230,6 +254,21 @@ mod tests {
     }
 
     #[relm4::gtk::test]
+    fn a_waiter_is_answered_even_when_everyone_who_held_the_job_has_let_go_of_it() {
+        let plan = test_plan(3);
+        let answered: Rc<RefCell<Option<Result<Rc<Vec<u8>>, String>>>> = Rc::new(RefCell::new(None));
+        {
+            let render = PrintRender::start(&plan, vec![0, 1, 2]);
+            let answered = answered.clone();
+            render.when_ready(move |bytes| *answered.borrow_mut() = Some(bytes));
+            // The print dialog's callback ends here, and the job with it, as far as the caller is concerned.
+        }
+        pump(3000);
+        let document = answered.borrow_mut().take().expect("the waiter was answered").unwrap();
+        assert_eq!(Document::load_mem(&document).unwrap().get_pages().len(), 3);
+    }
+
+    #[relm4::gtk::test]
     fn drawing_that_fails_is_reported_to_whoever_is_waiting() {
         let plan = test_plan(2);
         // Pages that are not in the plan: nothing to draw.
@@ -244,17 +283,48 @@ mod tests {
     }
 
     #[relm4::gtk::test]
-    fn the_waiting_window_is_shown_only_if_the_wait_goes_on_and_not_if_it_is_closed_first() {
+    fn the_user_can_give_up_on_the_wait_and_that_tells_the_drawing_to_stop() {
+        let plan = test_plan(3);
+        let parent = gtk::ApplicationWindow::new(&relm4::main_application());
+        let render = PrintRender::start(&plan, vec![0, 1, 2]);
+        let waiting = PrintWaitDialog::start(&parent, &render);
+        assert!(!waiting.was_cancelled());
+        assert!(!render.shared.cancel.is_cancelled());
+        waiting.cancel();
+        assert!(waiting.was_cancelled());
+        assert!(render.shared.cancel.is_cancelled(), "the drawing was told to stop");
+        pump(SHOW_AFTER_MS + 300);
+        assert!(!waiting.is_shown(), "a dialog that was given up on is not shown after all");
+    }
+
+    #[relm4::gtk::test]
+    fn drawing_that_was_told_to_stop_reports_that_it_was_cancelled() {
+        let plan = test_plan(3);
+        let cancel = ExportCancel::new();
+        cancel.cancel();
+        let render = PrintRender::start_with(&plan, vec![0, 1, 2], cancel);
+        let outcome: Rc<RefCell<Option<Result<Rc<Vec<u8>>, String>>>> = Rc::new(RefCell::new(None));
+        {
+            let outcome = outcome.clone();
+            render.when_ready(move |result| *outcome.borrow_mut() = Some(result));
+        }
+        pump(3000);
+        assert!(matches!(outcome.borrow().as_ref(), Some(Err(message)) if message == crate::export::progress::CANCELLED_MESSAGE));
+    }
+
+    #[relm4::gtk::test]
+    fn the_waiting_dialog_is_shown_only_if_the_wait_goes_on_and_not_if_it_is_closed_first() {
         let plan = test_plan(1);
         let parent = gtk::ApplicationWindow::new(&relm4::main_application());
         let render = PrintRender::start(&plan, vec![0]);
-        let quick = PrintWaitWindow::start(&parent, &render);
+        let quick = PrintWaitDialog::start(&parent, &render);
         quick.close();
         pump(SHOW_AFTER_MS + 300);
-        assert!(!quick.was_shown(), "closed before the delay: never shown");
-        let slow = PrintWaitWindow::start(&parent, &render);
+        assert!(!quick.is_shown(), "closed before the delay: never shown");
+        let slow = PrintWaitDialog::start(&parent, &render);
         pump(SHOW_AFTER_MS + 300);
-        assert!(slow.was_shown(), "still waiting after the delay");
+        assert!(slow.is_shown(), "still waiting after the delay");
         slow.close();
+        assert!(!slow.is_shown());
     }
 }

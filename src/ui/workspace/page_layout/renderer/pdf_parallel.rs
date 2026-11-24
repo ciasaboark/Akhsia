@@ -148,11 +148,12 @@ fn render_with(
         progress.sink.report(progress.state.lock().map(|state| state.status()).unwrap_or_default());
     }
     let observe = |event: PdfPageEvent| progress.event(event);
+    let stop = || sink.is_cancelled();
     let per_part = part_size.unwrap_or_else(|| pages_per_part(selected.len(), workers));
     let parts: Vec<&[usize]> = selected.chunks(per_part.max(1)).collect();
     // One part is drawn as it always was, and so is nothing, which is an error to report.
     if parts.len() <= 1 || workers <= 1 {
-        return render_plan_pages_to_pdf_observed(plan, page_indexes, &observe);
+        return render_plan_pages_to_pdf_observed(plan, page_indexes, &observe, &stop);
     }
 
     let next = AtomicUsize::new(0);
@@ -163,7 +164,11 @@ fn render_with(
                 loop {
                     let part = next.fetch_add(1, Ordering::SeqCst);
                     let Some(pages) = parts.get(part) else { break };
-                    let bytes = render_plan_pages_to_pdf_observed(plan, Some(pages), &observe);
+                    // Once told to stop, no part is begun, and one that is under way stops at its next page.
+                    if sink.is_cancelled() {
+                        break;
+                    }
+                    let bytes = render_plan_pages_to_pdf_observed(plan, Some(pages), &observe, &stop);
                     if let Ok(mut finished) = finished.lock() {
                         finished[part] = Some(bytes);
                     }
@@ -171,6 +176,9 @@ fn render_with(
             });
         }
     });
+    if sink.is_cancelled() {
+        return Err(error(crate::export::progress::CANCELLED_MESSAGE));
+    }
     let mut documents = Vec::new();
     for part in finished.into_inner().map_err(|_| error("a worker stopped"))? {
         documents.push(part.ok_or_else(|| error("a part was not drawn"))??);
@@ -314,7 +322,7 @@ mod tests {
     #[relm4::gtk::test]
     fn pages_drawn_on_several_threads_come_out_as_one_document_in_the_order_they_were_asked_for() {
         let plan = plan_of(6);
-        let sequential = render_plan_pages_to_pdf_observed(&plan, None, &|_| {}).unwrap();
+        let sequential = render_plan_pages_to_pdf_observed(&plan, None, &|_| {}, &|| false).unwrap();
         for (workers, part) in [(2, 1), (3, 2), (6, 1)] {
             let parallel = render_with(&plan, None, workers, Some(part), &ProgressSink::none()).unwrap();
             assert_eq!(page_count(&parallel), 6, "{workers} workers, {part} to a part");
@@ -323,7 +331,7 @@ mod tests {
         // A selection, out of order, comes out in the order it was given.
         let selection = [4usize, 0, 2];
         let picked = render_with(&plan, Some(&selection), 3, Some(1), &ProgressSink::none()).unwrap();
-        let sequential_pick = render_plan_pages_to_pdf_observed(&plan, Some(&selection), &|_| {}).unwrap();
+        let sequential_pick = render_plan_pages_to_pdf_observed(&plan, Some(&selection), &|_| {}, &|| false).unwrap();
         let (mut got, mut expected) = (Document::load_mem(&picked).unwrap(), Document::load_mem(&sequential_pick).unwrap());
         let text_of = |document: &mut Document| document.get_pages().keys().map(|number| document.extract_text(&[*number]).unwrap_or_default().trim().to_string()).collect::<Vec<_>>();
         assert_eq!(text_of(&mut got).len(), 3);
@@ -412,5 +420,18 @@ mod tests {
         assert_eq!(keep_pages(&all, &[0, 1, 2, 3, 4]).unwrap(), all);
         assert!(keep_pages(&all, &[]).is_err());
         assert!(keep_pages(&all, &[99]).is_err());
+    }
+
+    #[relm4::gtk::test]
+    fn telling_an_export_to_stop_ends_it_with_the_cancelled_message_and_no_document() {
+        use crate::export::progress::{CANCELLED_MESSAGE, ExportCancel};
+        let plan = plan_of(6);
+        let (sender, _receiver) = std::sync::mpsc::channel();
+        let cancel = ExportCancel::new();
+        cancel.cancel();
+        let many_parts = render_with(&plan, None, 3, Some(1), &ProgressSink::with_cancel(sender.clone(), cancel.clone()));
+        assert_eq!(many_parts.unwrap_err().message, CANCELLED_MESSAGE);
+        let one_part = render_with(&plan, None, 1, None, &ProgressSink::with_cancel(sender, cancel));
+        assert_eq!(one_part.unwrap_err().message, CANCELLED_MESSAGE);
     }
 }

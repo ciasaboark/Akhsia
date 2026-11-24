@@ -1077,14 +1077,16 @@ pub(crate) fn render_plan_pages_to_pdf(
     plan: &PageRenderPlanV1,
     page_indexes: Option<&[usize]>,
 ) -> Result<Vec<u8>, PdfExportError> {
-    render_plan_pages_to_pdf_observed(plan, page_indexes, &|_| {})
+    render_plan_pages_to_pdf_observed(plan, page_indexes, &|_| {}, &|| false)
 }
 
-/// Like [`render_plan_pages_to_pdf`], telling `observer` when each page begins and ends.
+/// Like [`render_plan_pages_to_pdf`], telling `observer` when each page begins and ends, and stopping with the
+/// cancelled message before the next page once `should_stop` says so.
 pub(crate) fn render_plan_pages_to_pdf_observed(
     plan: &PageRenderPlanV1,
     page_indexes: Option<&[usize]>,
     observer: &dyn Fn(PdfPageEvent),
+    should_stop: &dyn Fn() -> bool,
 ) -> Result<Vec<u8>, PdfExportError> {
     let selected: Vec<(usize, &PageRenderPageV1)> = match page_indexes {
         None => plan.pages.iter().enumerate().collect(),
@@ -1110,6 +1112,9 @@ pub(crate) fn render_plan_pages_to_pdf_observed(
     {
         let cr = cairo::Context::new(&surface).map_err(export_error)?;
         for (index, page) in selected {
+            if should_stop() {
+                return Err(export_error(crate::export::progress::CANCELLED_MESSAGE));
+            }
             observer(PdfPageEvent::Started(index));
             let (width, height) = page_size_points(&page.page_setup);
             surface.set_size(width, height).map_err(export_error)?;

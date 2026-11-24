@@ -308,10 +308,14 @@ fn print_plan_with_print_dialog(
             render.when_ready(print);
         } else {
             // Still being drawn: say so, if it takes more than a moment.
-            let waiting = super::print_render::PrintWaitWindow::start(&parent, &render);
+            let waiting = super::print_render::PrintWaitDialog::start(&parent, &render);
             render.when_ready(move |document| {
+                // Giving up from the window means nothing is printed, whenever the pages come.
+                let gave_up = waiting.was_cancelled();
                 waiting.close();
-                print(document);
+                if !gave_up {
+                    print(document);
+                }
             });
         }
     });

@@ -354,6 +354,7 @@ pub(crate) enum AppInput {
         request: ExportRequest,
         export_settings: ExportDialogSettings,
         result_sender: std::sync::mpsc::Sender<crate::export::progress::ExportEvent>,
+        cancel: crate::export::progress::ExportCancel,
     },
     /// Applies the result of a background export attempt to app-level state.
     ExportReportFinished {
@@ -1383,6 +1384,7 @@ mod tests {
             ExportRequest::Csv {
                 options: CsvExportOptions::default(),
             },
+            crate::export::progress::ExportCancel::new(),
         );
 
         // It says what it is doing, and last how it went.
@@ -2089,6 +2091,7 @@ impl SimpleComponent for AppModel {
                 request,
                 export_settings,
                 result_sender,
+                cancel,
             } => {
                 let _ = self
                     .preference_store
@@ -2097,6 +2100,7 @@ impl SimpleComponent for AppModel {
                     path,
                     request,
                     result_sender,
+                    cancel,
                     sender.input_sender().clone(),
                 );
             }
@@ -2844,12 +2848,13 @@ impl AppModel {
                         .map(|plan| plan.page_sets()),
                         active_report.report.layout == ReportLayout::Page,
                         self.state.settings.export_dialog.clone(),
-                        move |path, request, export_settings, result_sender| {
+                        move |path, request, export_settings, result_sender, cancel| {
                             input_sender.emit(AppInput::ExportReport {
                                 path,
                                 request,
                                 export_settings,
                                 result_sender,
+                                cancel,
                             });
                         },
                     );
@@ -3776,12 +3781,13 @@ impl AppModel {
         path: PathBuf,
         request: ExportRequest,
         result_sender: std::sync::mpsc::Sender<crate::export::progress::ExportEvent>,
+        cancel: crate::export::progress::ExportCancel,
         input_sender: relm4::Sender<AppInput>,
     ) {
         use crate::export::progress::ExportEvent;
         let normalized_path = normalize_export_request_path(&path, &request);
         let worker_receiver =
-            spawn_export_worker(self.state.clone(), normalized_path.clone(), request.clone());
+            spawn_export_worker(self.state.clone(), normalized_path.clone(), request.clone(), cancel);
 
         glib::timeout_add_local(
             Duration::from_millis(EXECUTION_POLL_INTERVAL_MS),
@@ -6198,7 +6204,8 @@ fn export_active_report_result(
                 sheet_indexes.as_deref(),
                 progress,
             )
-            .map_err(|error| format!("{error:?}"))?;
+            // The message as it is, so that an export the user stopped can be told from one that failed.
+            .map_err(|error| error.message)?;
             progress.report_line("Writing the file…");
             std::fs::write(path, bytes).map_err(|error| error.to_string())
         }
@@ -6223,12 +6230,13 @@ fn spawn_export_worker(
     state: AppState,
     path: PathBuf,
     request: ExportRequest,
+    cancel: crate::export::progress::ExportCancel,
 ) -> std::sync::mpsc::Receiver<crate::export::progress::ExportEvent> {
     use crate::export::progress::{ExportEvent, ProgressSink};
     let (worker_sender, worker_receiver) = std::sync::mpsc::channel();
 
     thread::spawn(move || {
-        let progress = ProgressSink::new(worker_sender.clone());
+        let progress = ProgressSink::with_cancel(worker_sender.clone(), cancel);
         let result = export_active_report_result(&state, path.as_path(), &request, &progress);
         let _ = worker_sender.send(ExportEvent::Finished(result));
     });
