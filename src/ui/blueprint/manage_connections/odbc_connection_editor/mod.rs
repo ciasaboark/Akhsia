@@ -187,6 +187,18 @@ impl AkhOdbcConnectionEditor {
         profile
     }
 
+    /// Copies the connection settings currently typed in the dialog (saved or not) into a
+    /// draft profile, leaving its schemas alone, so schema discovery uses the live values.
+    pub(crate) fn sync_draft_connection(&self, drafts: &Rc<RefCell<Vec<ConnectionProfile>>>, profile_id: u64) {
+        let current = self.profile_from_controls(profile_id, None);
+        if let Some(draft) = drafts.borrow_mut().iter_mut().find(|profile| profile.id == profile_id) {
+            draft.connection_type = current.connection_type;
+            draft.driver_name = current.driver_name;
+            draft.fields = current.fields;
+            draft.allow_writes = current.allow_writes;
+        }
+    }
+
     /// Validates the final keyword set before Save, also catching conflicts with known controls.
     pub(crate) fn validate_additional_properties(&self) -> Result<(), String> {
         if selected_driver_name(self.driver_selector()).is_empty() {

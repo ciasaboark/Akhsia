@@ -29,6 +29,16 @@ Restart your computer following this installation.
 
 Note: Visual Studio versions 2013 (not for all projects), 2015, 2017, 2019, 2022, and 2026 are currently supported.
 
+### Install LLVM
+
+Akhsia's locale support (the `num-format` crate) generates Windows bindings at build time, which needs
+`libclang`. With your admin PowerShell terminal:
+
+`winget install --id LLVM.LLVM -e --source winget`
+
+LLVM installs to `C:\Program Files\LLVM`. The build helper script (`scripts\windows-env.ps1`) sets
+`LIBCLANG_PATH` for you.
+
 ### Install uv
 
 With your admin PowerShell terminal:
@@ -56,4 +66,63 @@ uv sync --no-dev
 In the same PowerShell terminal, execute:
 
 `uv run gvsbuild build gtk4`
+
+Akhsia also needs libadwaita, GtkSourceView, icons, SVG support, and (to compile the `.blp` UI files)
+GObject introspection with PyGObject. Build everything in one go instead of only `gtk4`. This takes
+roughly 25 minutes and needs MSYS2 installed at `C:\msys64`:
+
+```powershell
+gvsbuild build --msys-dir C:\msys64 --enable-gi gtk4 libadwaita gtksourceview5 adwaita-icon-theme librsvg pkgconf gettext pygobject
+```
+
+The result is in `C:\gtk-build\gtk\x64\release`.
+
+## Install blueprint-compiler
+
+`gvsbuild` has no blueprint-compiler package, so install it into a Python virtual environment that
+uses the PyGObject built above. The folder names below are only suggestions; use paths without spaces.
+
+```powershell
+git clone https://gitlab.gnome.org/GNOME/blueprint-compiler.git C:\gvs\blueprint-compiler
+git -C C:\gvs\blueprint-compiler checkout v0.22.2
+uv venv C:\gvs\blueprint-venv --python 3.12
+$env:PYTHONUTF8 = "1"
+uv pip install --python C:\gvs\blueprint-venv\Scripts\python.exe --no-deps C:\gvs\blueprint-compiler
+```
+
+`--no-deps` stops uv from trying to build PyGObject from PyPI, and `PYTHONUTF8` avoids a charmap
+error while installing. Use the same Python minor version that gvsbuild built PyGObject for (3.12 at
+the time of writing).
+
+## Install cargo-about
+
+Every build (debug included) runs `cargo about` to generate the credits list:
+
+`cargo install cargo-about --features cli`
+
+## Build and run Akhsia
+
+PowerShell blocks scripts by default. For the current terminal only, allow them:
+
+`Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass`
+
+Then, from the Akhsia checkout, load the build environment and build. The script imports the Visual
+Studio environment, puts the GTK stack first on `PATH`, and points `pkg-config`, gettext, libclang and
+blueprint-compiler at the right places (override locations with `AKHSIA_GTK_ROOT` and
+`AKHSIA_BLUEPRINT_VENV`):
+
+```powershell
+. .\scripts\windows-env.ps1
+cargo run --bin akhsia
+```
+
+Run the dot-sourcing step in every new terminal. If the build cannot find `pkg-config`, the script was
+not loaded in that terminal.
+
+On Windows, Akhsia currently loads only two report fonts at startup because registering all of them
+takes minutes and several GB of memory with Pango's DirectWrite backend. Set `AKHSIA_LOAD_ALL_FONTS=1`
+to load them all.
+
+Windows offers a visual theme chooser (Windows 11, 10, 95/98) under Edit → Preferences → Appearance.
+See `docs/windows-themes.md`.
 

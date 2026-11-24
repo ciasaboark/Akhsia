@@ -1854,12 +1854,20 @@ impl SimpleComponent for AppModel {
         // Use the map containing bundled fonts for custom GTK layouts as well
         // as Cairo report output, avoiding platform-dependent font substitution.
         root.set_font_map(Some(&pangocairo::FontMap::default()));
+        // Like every other Akhsia window, draw our own title bar and window buttons
+        // instead of the host's native ones, so themes can style them.
+        root.set_titlebar(Some(&gtk::HeaderBar::new()));
         let accelerators = install_accelerators(&root, sender.input_sender().clone());
         register_accelerators(&root);
 
         let mut state = AppState::default();
         let preference_store = PreferenceStore::open_or_default();
         state.settings = preference_store.settings().clone();
+        // The Windows-style themes are only offered on Windows, so ignore a saved
+        // choice elsewhere (for example a preferences file copied between machines).
+        if cfg!(windows) {
+            crate::windows_theme::apply(&crate::windows_theme::startup_id(&state.settings.appearance.theme));
+        }
         let loaded_connection_profiles = preference_store
             .settings()
             .connection_profiles

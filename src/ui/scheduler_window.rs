@@ -116,12 +116,15 @@ pub(crate) fn show(
     let search_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     search_row.set_halign(gtk::Align::Center);
     search_row.set_hexpand(true);
-    search_row.set_visible(false);
+    // The row itself stays visible and only its children come and go. `is_visible()` is false
+    // for any widget inside a hidden parent, so a hidden row could never learn that its
+    // entry had been shown. An empty row takes no space.
+    search_row.set_visible(true);
     let search_chip = gtk::Button::new();
     search_chip.set_visible(false);
     search_row.append(&search_chip);
     let search_entry = gtk::SearchEntry::new();
-    search_entry.set_placeholder_text(Some("Search history…"));
+    search_entry.set_placeholder_text(Some("Search historyâ€¦"));
     search_entry.set_tooltip_text(Some("Search all fields, or use name:, report:, status:, result:. Quote phrases with double quotes."));
     search_entry.set_width_chars(32);
     search_entry.set_visible(false);
@@ -284,10 +287,9 @@ impl SchedulerView {
         if let Some((_, name)) = scope.as_ref() {
             let limit = if self.search_entry.is_visible() { 20 } else { 30 };
             let caption = if name.chars().count() > limit { format!("{}...", name.chars().take(limit).collect::<String>()) } else { name.clone() };
-            self.search_chip.set_label(&format!("Schedule: {caption} ×"));
-            self.search_chip.set_tooltip_text(Some(&format!("{name} — remove schedule filter")));
+            self.search_chip.set_label(&format!("Schedule: {caption} Ã—"));
+            self.search_chip.set_tooltip_text(Some(&format!("{name} â€” remove schedule filter")));
         }
-        self.search_row.set_visible(scope.is_some() || self.search_entry.is_visible());
     }
 
     /// Starts a fresh filtered page and invalidates asynchronous responses for the previous search.
@@ -460,7 +462,13 @@ impl SchedulerView {
             return;
         };
         let previous = self.definitions.borrow().clone();
-        if previous == jobs { return; }
+        // The scheduler moves `checkpoint_at` forward on every tick. Nothing on screen shows it,
+        // so a change to it alone must not rebuild the rows: that would close any open
+        // row menu every refresh.
+        if previous.len() == jobs.len() && previous.iter().zip(&jobs).all(|(old, new)| same_job(old, new)) {
+            *self.definitions.borrow_mut() = jobs;
+            return;
+        }
         *self.definitions.borrow_mut() = jobs.clone();
         let scroll = list
             .ancestor(gtk::ScrolledWindow::static_type())
@@ -470,7 +478,7 @@ impl SchedulerView {
         let wanted = self.selected.borrow().clone();
         let mut selected = None;
         for job in jobs {
-            if previous.iter().any(|old| old == &job) {
+            if previous.iter().any(|old| same_job(old, &job)) {
                 if let Some(row) = find_row(&list, &job.id) {
                     if wanted.as_deref() == Some(&job.id) { selected = Some(row.clone()); }
                     retained.push(row);
@@ -595,7 +603,7 @@ impl SchedulerView {
             selected = list.row_at_index(0);
         }
         if list.selected_row() != selected { list.select_row(selected.as_ref()); }
-        else if wanted.as_ref().is_some_and(|id| previous.iter().find(|job| &job.id == id) != self.definitions.borrow().iter().find(|job| &job.id == id)) { self.render_details(); }
+        else if wanted.as_ref().is_some_and(|id| !matches!((previous.iter().find(|job| &job.id == id), self.definitions.borrow().iter().find(|job| &job.id == id)), (Some(old), Some(new)) if same_job(old, new))) { self.render_details(); }
         if selected.is_none() {
             self.selected.borrow_mut().take();
             self.render_details();
@@ -1039,7 +1047,7 @@ impl SchedulerView {
         icon.set_tooltip_text(Some(&record.status));
         self.history_columns[1].add_widget(&icon);
         body.attach(&icon, 1, 0, 1, 1);
-        let time = history_cell(&record.finished_at.map(relative_completion).unwrap_or_else(|| "Running…".into()), 2);
+        let time = history_cell(&record.finished_at.map(relative_completion).unwrap_or_else(|| "Runningâ€¦".into()), 2);
         time.set_width_chars(18);
         time.set_hexpand(false);
         time.set_tooltip_text(record.finished_at.map(display_time).as_deref());
@@ -1052,7 +1060,7 @@ impl SchedulerView {
             format!("Wrote {}", outputs.iter().map(|path| path.to_string_lossy()).collect::<Vec<_>>().join(", "))
         } else {
             record.result.clone().unwrap_or_else(|| match record.status.as_str() {
-                "running" => "Running…",
+                "running" => "Runningâ€¦",
                 "failed" => "Report failed.",
                 "cancelled" => "Run cancelled.",
                 "interrupted" => "Run interrupted.",
@@ -1071,7 +1079,7 @@ impl SchedulerView {
         fields.set_margin_bottom(12);
         fields.set_margin_start(12);
         fields.set_margin_end(12);
-        let duration = record.started_at.zip(record.finished_at).map(|(start, end)| format!("{} seconds", end.saturating_sub(start).max(0))).unwrap_or_else(|| "—".into());
+        let duration = record.started_at.zip(record.finished_at).map(|(start, end)| format!("{} seconds", end.saturating_sub(start).max(0))).unwrap_or_else(|| "â€”".into());
         let output_type = record.configuration_json.as_deref().and_then(|json| serde_json::from_str::<crate::scheduler::configuration::JobConfiguration>(json).ok()).map(|config| if config.output.kind == "file" { "File".to_owned() } else { config.output.kind }).unwrap_or_else(|| "Unknown".into());
         for (title, value) in [
             ("Enqueued", iso_run_time(record.enqueued_at)),
@@ -1457,7 +1465,7 @@ fn empty_state(icon: &str, text: &str) -> gtk::Box {
 /// Keeps the pagination indicator after all loaded history rows while another page is available.
 fn append_history_loading(list: &gtk::ListBox) {
     let row = adw::ActionRow::builder()
-        .title("Fetching more history…")
+        .title("Fetching more historyâ€¦")
         .build();
     row.set_widget_name("history-loading");
     let spinner = gtk::Spinner::new();
@@ -1548,7 +1556,7 @@ fn short_time(at: i64) -> String {
 
 /// Uses ISO local timestamps with an explicit offset for precise lifecycle details.
 fn iso_run_time(at: Option<i64>) -> String {
-    at.and_then(|at| glib::DateTime::from_unix_utc(at).ok()).and_then(|date| date.to_local().ok()).and_then(|date| date.format_iso8601().ok()).map(|text| text.to_string()).unwrap_or_else(|| "—".into())
+    at.and_then(|at| glib::DateTime::from_unix_utc(at).ok()).and_then(|date| date.to_local().ok()).and_then(|date| date.format_iso8601().ok()).map(|text| text.to_string()).unwrap_or_else(|| "â€”".into())
 }
 /// Shows elapsed minutes for recent completions and short local dates for older runs.
 fn relative_completion(at: i64) -> String {
@@ -1568,6 +1576,14 @@ fn relative_completion(at: i64) -> String {
 }
 
 /// Finds a retained row by persistent identity without disturbing its popovers.
+/// Whether two loads of a job look the same on screen. The scheduler's internal progress
+/// marker (`checkpoint_at`) is not displayed and moves constantly, so it is ignored.
+fn same_job(a: &crate::application_database::jobs::Model, b: &crate::application_database::jobs::Model) -> bool {
+    let mut a = a.clone();
+    a.checkpoint_at = b.checkpoint_at;
+    a == *b
+}
+
 fn find_row(list: &gtk::ListBox, key: &str) -> Option<gtk::ListBoxRow> {
     let mut index = 0;
     while let Some(row) = list.row_at_index(index) {
@@ -1660,7 +1676,7 @@ fn job_table_row(name: &str, status: &str, timestamps: &[Option<i64>], action: &
         let label = job_table_cell(text, column, columns.len()); columns[column].add_widget(&label); grid.attach(&label, column as i32, 0, 1, 1);
     }
     for (index, timestamp) in timestamps.iter().enumerate() {
-        let label = job_table_cell(&timestamp.map(short_time).unwrap_or_else(|| "—".into()), index + 2, columns.len());
+        let label = job_table_cell(&timestamp.map(short_time).unwrap_or_else(|| "â€”".into()), index + 2, columns.len());
         label.set_tooltip_text(timestamp.map(display_time).as_deref()); columns[index + 2].add_widget(&label); grid.attach(&label, index as i32 + 2, 0, 1, 1);
     }
     action.set_valign(gtk::Align::Center); columns.last().unwrap().add_widget(action); grid.attach(action, columns.len() as i32 - 1, 0, 1, 1);

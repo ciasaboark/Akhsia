@@ -33,6 +33,8 @@ pub(crate) struct AppSettings {
     pub(crate) view: ViewSettings,
     /// Default formats for numbers, dates, times, durations, booleans, text and nulls.
     pub(crate) formats: FormatSettings,
+    /// Optional visual theme (the Windows-style themes are offered on Windows only).
+    pub(crate) appearance: AppearanceSettings,
     /// State recorded for optional desktop integration.
     pub(crate) desktop_integration: DesktopIntegrationSettings,
     /// Hidden file picker folder history.
@@ -53,11 +55,28 @@ impl Default for AppSettings {
             reports: ReportsSettings::default(),
             view: ViewSettings::default(),
             formats: FormatSettings::default(),
+            appearance: AppearanceSettings::default(),
             desktop_integration: DesktopIntegrationSettings::default(),
             files: FileSettings::default(),
             export_dialog: ExportDialogSettings::default(),
             colors: ColorSettings::default(),
             connection_profiles: Vec::new(),
+        }
+    }
+}
+
+/// Stores the selected visual theme by its stable identifier.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default)]
+pub(crate) struct AppearanceSettings {
+    /// Theme identifier: `default`, `windows11`, `windows10` or `windows98`.
+    pub(crate) theme: String,
+}
+
+impl Default for AppearanceSettings {
+    fn default() -> Self {
+        Self {
+            theme: String::from("default"),
         }
     }
 }
@@ -736,6 +755,7 @@ fn get_preference_value(settings: &AppSettings, key: &str) -> Option<PreferenceV
         "view.table_layout.alternate_body_background_enabled" => Some(PreferenceValue::Bool(
             settings.view.table_layout.alternate_body_background_enabled,
         )),
+        "appearance.theme" => Some(PreferenceValue::String(settings.appearance.theme.clone())),
         "formats.null_display" => Some(PreferenceValue::NullDisplay(settings.formats.null_display)),
         "formats.numbers" => Some(PreferenceValue::NumberFormat(settings.formats.numbers.clone())),
         "formats.dates" => Some(PreferenceValue::TemporalFormat(settings.formats.dates.clone())),
@@ -852,6 +872,10 @@ fn apply_preference_value(
             settings.view.table_layout.alternate_body_background_enabled = value;
             Ok(())
         }
+        ("appearance.theme", PreferenceValue::String(value)) => {
+            settings.appearance.theme = value;
+            Ok(())
+        }
         ("formats.null_display", PreferenceValue::NullDisplay(value)) => {
             settings.formats.null_display = value;
             Ok(())
@@ -951,6 +975,7 @@ fn is_known_preference_key(key: &str) -> bool {
             | "view.table_layout.minimap_show_diff"
             | "view.table_layout.minimap_diff_sensitivity"
             | "view.table_layout.alternate_body_background_enabled"
+            | "appearance.theme"
             | "formats.null_display"
             | "formats.numbers"
             | "formats.dates"
@@ -1081,6 +1106,7 @@ fn read_legacy_settings_file(path: &Path) -> Result<AppSettings, String> {
         reports: ReportsSettings::default(),
         view: ViewSettings::default(),
         formats: FormatSettings::default(),
+        appearance: AppearanceSettings::default(),
         desktop_integration: DesktopIntegrationSettings::default(),
         files: FileSettings::default(),
         export_dialog: ExportDialogSettings::default(),
@@ -1159,6 +1185,22 @@ mod tests {
         assert_eq!(super::get_preference_value(&settings, key), Some(super::PreferenceValue::String("list".to_string())));
         super::apply_preference_value(&mut settings, key, super::PreferenceValue::String("grid".to_string())).expect("set");
         assert_eq!(super::get_preference_value(&settings, key), Some(super::PreferenceValue::String("cards".to_string())));
+    }
+
+    /// The theme defaults to the standard look, is read and set by its key, and files saved
+    /// before the setting existed still load.
+    #[test]
+    fn the_theme_defaults_to_standard_and_round_trips_by_its_key() {
+        let mut settings = super::AppSettings::default();
+        assert_eq!(settings.appearance.theme, "default");
+        let key = "appearance.theme";
+        assert!(super::is_known_preference_key(key));
+        super::apply_preference_value(&mut settings, key, super::PreferenceValue::String("windows98".to_string())).expect("set");
+        assert_eq!(super::get_preference_value(&settings, key), Some(super::PreferenceValue::String("windows98".to_string())));
+        let json = serde_json::to_string(&settings).expect("serializes");
+        assert_eq!(super::parse_settings_json(&json).expect("loads").appearance.theme, "windows98");
+        // An older file with no appearance section keeps the default theme.
+        assert_eq!(super::parse_settings_json(r#"{"view":{}}"#).expect("loads").appearance.theme, "default");
     }
 
     /// A preferences file written when the page editor asked before deleting a widget still loads.

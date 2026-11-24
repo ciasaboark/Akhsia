@@ -59,6 +59,10 @@ pub(crate) fn show_preferences_window<F>(
     dialog.set_search_enabled(true);
     dialog.add(&build_reports_page(&settings, &on_change));
     dialog.add(&build_table_layout_page(&settings, &on_change));
+    // The Windows-style themes only make sense on Windows.
+    if cfg!(windows) {
+        dialog.add(&build_appearance_page(&settings, &on_change));
+    }
     dialog.add(&build_formats_page(&settings.formats, on_change.clone()));
     dialog.add(&build_scheduler_page(&settings, &on_change));
     dialog.add(&build_notifications_page(&settings, &on_change));
@@ -89,6 +93,149 @@ fn build_reports_page(settings: &AppSettings, on_change: &OnChange) -> adw::Pref
     ));
     page.add(&group);
     page
+}
+
+/// Builds the Appearance page: a theme dropdown followed by sample controls.
+fn build_appearance_page(_settings: &AppSettings, on_change: &OnChange) -> adw::PreferencesPage {
+    use crate::windows_theme::{THEMES, apply, theme_index};
+
+    let page = adw::PreferencesPage::builder()
+        .title("Appearance")
+        .icon_name("applications-graphics-symbolic")
+        .build();
+    let group = adw::PreferencesGroup::builder()
+        .title("Theme")
+        .description("Choose how Akhsia's controls look. The change applies immediately.")
+        .build();
+    let labels: Vec<&str> = THEMES.iter().map(|theme| theme.label).collect();
+    let row = adw::ComboRow::builder()
+        .title("Visual theme")
+        .model(&gtk::StringList::new(&labels))
+        .build();
+    // Show the theme actually in effect (an AKHSIA_THEME override can differ from the saved one).
+    row.set_selected(theme_index(&crate::windows_theme::current_id()) as u32);
+    let on_change = on_change.clone();
+    row.connect_selected_notify(move |row| {
+        let id = THEMES.get(row.selected() as usize).map_or("default", |theme| theme.id);
+        apply(id);
+        on_change(String::from("appearance.theme"), PreferenceValue::String(id.to_string()));
+    });
+    group.add(&row);
+    page.add(&group);
+    page.add(&build_theme_preview());
+    page
+}
+
+/// Builds a group of inert sample controls so the active theme can be judged at a glance.
+/// Builds an inert menu button, including a submenu, so themes can be checked on menus.
+fn build_preview_menu_button() -> gtk::MenuButton {
+    let sub = gtk::gio::Menu::new();
+    sub.append(Some("Accessories"), Some("preview.noop"));
+    sub.append(Some("Start-up"), Some("preview.noop"));
+    sub.append(Some("Windows Explorer"), Some("preview.noop"));
+    let section = gtk::gio::Menu::new();
+    section.append(Some("Arrange Icons"), Some("preview.noop"));
+    section.append(Some("Paste"), Some("preview.disabled"));
+    let menu = gtk::gio::Menu::new();
+    menu.append_section(None, &section);
+    menu.append_submenu(Some("New"), &sub);
+    menu.append(Some("Properties"), Some("preview.noop"));
+    let actions = gtk::gio::SimpleActionGroup::new();
+    actions.add_action(&gtk::gio::SimpleAction::new("noop", None));
+    let disabled = gtk::gio::SimpleAction::new("disabled", None);
+    disabled.set_enabled(false);
+    actions.add_action(&disabled);
+    let button = gtk::MenuButton::builder().label("Menu").menu_model(&menu).build();
+    button.insert_action_group("preview", Some(&actions));
+    button
+}
+
+fn build_theme_preview() -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::builder()
+        .title("Preview")
+        .description("These controls do nothing; they show how the selected theme draws each kind of widget.")
+        .build();
+    let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    body.set_widget_name("theme-preview");
+
+    // Buttons.
+    let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    buttons.append(&gtk::Button::with_label("Button"));
+    let default_button = gtk::Button::with_label("Default");
+    default_button.add_css_class("suggested-action");
+    buttons.append(&default_button);
+    let destructive = gtk::Button::with_label("Delete");
+    destructive.add_css_class("destructive-action");
+    buttons.append(&destructive);
+    let disabled = gtk::Button::with_label("Disabled");
+    disabled.set_sensitive(false);
+    buttons.append(&disabled);
+    let toggle = gtk::ToggleButton::with_label("Toggle");
+    toggle.set_active(true);
+    buttons.append(&toggle);
+    buttons.append(&build_preview_menu_button());
+    body.append(&buttons);
+
+    // Checks, radios and a switch.
+    let toggles = gtk::Box::new(gtk::Orientation::Horizontal, 16);
+    let checked = gtk::CheckButton::with_label("Checked");
+    checked.set_active(true);
+    toggles.append(&checked);
+    toggles.append(&gtk::CheckButton::with_label("Unchecked"));
+    let radio_on = gtk::CheckButton::with_label("Selected");
+    let radio_off = gtk::CheckButton::with_label("Option");
+    radio_off.set_group(Some(&radio_on));
+    radio_on.set_active(true);
+    toggles.append(&radio_on);
+    toggles.append(&radio_off);
+    let switch = gtk::Switch::new();
+    switch.set_active(true);
+    switch.set_valign(gtk::Align::Center);
+    toggles.append(&switch);
+    body.append(&toggles);
+
+    // Text entry, spin button and dropdown.
+    let inputs = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let entry = gtk::Entry::new();
+    entry.set_text("Text entry");
+    entry.set_hexpand(true);
+    inputs.append(&entry);
+    let spin = gtk::SpinButton::with_range(0.0, 100.0, 1.0);
+    spin.set_value(42.0);
+    inputs.append(&spin);
+    inputs.append(&gtk::DropDown::from_strings(&["First choice", "Second choice", "Third choice"]));
+    body.append(&inputs);
+
+    // Slider and progress.
+    let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 100.0, 1.0);
+    scale.set_value(60.0);
+    scale.set_draw_value(false);
+    body.append(&scale);
+    let progress = gtk::ProgressBar::new();
+    progress.set_fraction(0.45);
+    body.append(&progress);
+
+    // A list and a multi-line text area.
+    let list = gtk::ListBox::new();
+    list.set_selection_mode(gtk::SelectionMode::Single);
+    for name in ["Sales by Region", "Monthly Summary", "Customer List"] {
+        list.append(&gtk::Label::builder().label(name).xalign(0.0).margin_top(4).margin_bottom(4).margin_start(6).build());
+    }
+    list.select_row(list.row_at_index(1).as_ref());
+    let list_frame = gtk::Frame::new(None);
+    list_frame.set_child(Some(&list));
+    body.append(&list_frame);
+
+    let text = gtk::TextView::new();
+    text.buffer().set_text("SELECT region, SUM(amount)\nFROM sales\nGROUP BY region;");
+    text.set_top_margin(4);
+    text.set_left_margin(6);
+    let scrolled = gtk::ScrolledWindow::builder().min_content_height(72).child(&text).build();
+    scrolled.add_css_class("frame");
+    body.append(&scrolled);
+
+    group.add(&body);
+    group
 }
 
 /// Builds the Table Layout preferences page.

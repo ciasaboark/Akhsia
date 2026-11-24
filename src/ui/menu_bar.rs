@@ -113,6 +113,9 @@ pub(crate) struct MenuBarComponent {
     view_menu: gio::Menu,
     window_menu: gio::Menu,
     edit_menu: gio::Menu,
+    /// What the menu models were last built from. They are only rebuilt when it changes,
+    /// because replacing a menu model closes any menu or submenu the user has open.
+    menu_signature: std::cell::RefCell<String>,
 }
 
 /// Defines the messages consumed by the menu bar component itself.
@@ -542,6 +545,7 @@ impl SimpleComponent for MenuBarComponent {
             view_menu,
             window_menu,
             edit_menu,
+            menu_signature: std::cell::RefCell::new(String::new()),
         };
         let widgets = view_output!();
         model.refresh_stateful_actions();
@@ -673,6 +677,17 @@ impl MenuBarComponent {
         self.no_reports_open_action.set_enabled(false);
         self.activate_window_action
             .set_enabled(self.state.has_loaded_report);
+        // Every shell state sync lands here, including ones that change nothing the menus
+        // show. Rebuilding then would close the menu the user is looking at.
+        let is_page_layout = matches!(self.state.active_report_layout, Some(ReportLayout::Page));
+        let signature = format!(
+            "{:?}|{}|{:?}|{:?}",
+            self.state.active_view_capabilities, is_page_layout, self.state.open_reports, self.state.active_report_id
+        );
+        if *self.menu_signature.borrow() == signature {
+            return;
+        }
+        *self.menu_signature.borrow_mut() = signature;
         rebuild_file_menu(&self.file_menu, self.state.active_view_capabilities);
         rebuild_view_menu(
             &self.view_menu,

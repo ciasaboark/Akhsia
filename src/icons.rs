@@ -27,4 +27,10 @@ pub(crate) fn register() {
         return;
     };
     gtk::IconTheme::for_display(&display).add_resource_path(ICON_RESOURCE_PATH);
+    // Every window without an icon of its own (title bar, taskbar, Alt+Tab) shows the
+    // application icon instead of the generic GTK one.
+    gtk::Window::set_default_icon_name(APP_ICON_NAME);
 }
+
+/// Name of the application icon bundled at several sizes under `icons/<size>/apps/`.
+const APP_ICON_NAME: &str = "com.akhsia.desktop";

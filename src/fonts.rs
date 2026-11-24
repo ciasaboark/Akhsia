@@ -10,7 +10,31 @@ pub(crate) fn initialize() -> Result<(), String> {
     let directory =
         crate::platform::resource_directory("fonts", Path::new(env!("AKHSIA_BUNDLED_FONT_DIR")))
             .ok_or_else(|| String::from("Bundled font directory is missing."))?;
-    load_directory(&pangocairo::FontMap::default(), &directory)
+    let map = pangocairo::FontMap::default();
+    load_directory(&map, &directory)
+}
+
+/// Windows-only stopgap: Pango's DirectWrite backend rebuilds its whole font
+/// collection (and leaks memory) on every `add_font_file` call, so registering all
+/// ~170 bundled files takes minutes and several GB. Until that is resolved, only
+/// these files are registered on Windows. Set `AKHSIA_LOAD_ALL_FONTS=1` to load
+/// everything for testing.
+#[cfg(windows)]
+const WINDOWS_FONT_ALLOWLIST: &[&str] = &["Montserrat-VariableFont_wght.ttf", "Caudex-Regular.ttf"];
+
+/// Reports whether a font file should be registered on this platform.
+fn should_load(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        if std::env::var_os("AKHSIA_LOAD_ALL_FONTS").is_none() {
+            return path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| WINDOWS_FONT_ALLOWLIST.contains(&name));
+        }
+    }
+    let _ = path;
+    true
 }
 
 /// Visits font families recursively while ignoring license and documentation files.
@@ -33,6 +57,9 @@ fn load_directory(map: &pango::FontMap, directory: &Path) -> Result<(), String> 
                     .any(|supported| extension.eq_ignore_ascii_case(supported))
             })
         {
+            if !should_load(&path) {
+                continue;
+            }
             map.add_font_file(&path)
                 .map_err(|error| format!("Cannot load bundled font {}: {error}", path.display()))?;
         }

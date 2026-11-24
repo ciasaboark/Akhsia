@@ -41,11 +41,15 @@ rustup default stable
 rustup update
 ```
 
-Install packaging helpers:
+Install `cargo-about` and the packaging helper. `cargo-about` is required for
+**every** build, including a plain debug `cargo build`, because `build.rs`
+runs `cargo about generate` to produce the About credits. Cargo does not install
+subcommands on its own, so the build stops with `no such command: about` without it.
+`cargo-packager` is only needed to create release packages:
 
 ```bash
-cargo install cargo-packager
 cargo install cargo-about --features cli
+cargo install cargo-packager
 ```
 
 ### Distros
@@ -171,7 +175,8 @@ Install Rust and the Xcode command-line tools, then install the native GTK4,
 libadwaita, GtkSourceView 5, gettext, unixODBC, Pango >=1.56, Blueprint,
 pkg-config and Python 3 build requirements using your package manager.
 Use matching architectures throughout (arm64 on Apple Silicon, x86_64 on Intel).
-Install `cargo-about` as described above. Ensure gettext's tools and pkg-config
+Install `cargo-about` (`cargo install cargo-about --features cli`) before the
+first build; it is required for every build, not just releases. Ensure gettext's tools and pkg-config
 metadata are on PATH/PKG_CONFIG_PATH when your package manager keeps them separate.
 Verify `pkg-config --modversion gtk4 libadwaita-1 gtksourceview-5 pango`.
 
@@ -259,7 +264,12 @@ the chosen GTK distribution. DLL dependencies can be inspected with tools such
 as `dumpbin /DEPENDENTS`, `Dependencies.exe`, or `ntldd`, but GTK also requires
 non-DLL assets such as schemas, themes, icons, loaders, and modules.
 
-### Install Packaging Helpers
+### Install cargo-about
+
+`cargo-about` is required for **every** build, including a plain debug
+`cargo build`, because `build.rs` runs `cargo about generate` to produce the
+About credits. Cargo does not install subcommands on its own, so install it
+before the first build or the build stops with `no such command: about`:
 
 ```powershell
 cargo install cargo-about --features cli

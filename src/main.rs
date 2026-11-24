@@ -30,6 +30,8 @@ mod template_storage;
 #[cfg(test)]
 mod uat_data;
 mod ui;
+mod window_chrome;
+mod windows_theme;
 
 use app::AppModel;
 use relm4::RelmApp;
@@ -62,6 +64,7 @@ fn main() {
     let application = RelmApp::new("com.akhsia.desktop")
         .with_broker(&DOCUMENT_MESSAGES)
         .visible_on_activate(false);
+    window_chrome::install();
     if let Err(error) = fonts::initialize() {
         eprintln!("Unable to initialize report fonts: {error}");
         std::process::exit(1);
