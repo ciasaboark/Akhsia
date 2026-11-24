@@ -1,8 +1,8 @@
 //! The dialog an export or a print job shows over its window to say what it is doing, when that takes long enough to be
 //! worth it, and to give up on it.
 //!
-//! It is a libadwaita dialog. Its header is a spinner and a title on the left and, where the job can be stopped, a close
-//! button on the right; the lines below it say what is being done. It is shown only after a delay, since a quick job is
+//! It is a libadwaita dialog. Its header is a spinner and a title in the middle and, where the job can be stopped, a
+//! Cancel button on the left, as in the print dialogs; the lines below it say what is being done. It is shown only after a delay, since a quick job is
 //! over before anyone could read it.
 
 use std::cell::{Cell, RefCell};
@@ -35,7 +35,7 @@ pub(crate) struct ProgressDialog {
 }
 
 impl ProgressDialog {
-    /// Makes a dialog that is not shown yet. One that is `cancellable` has a close button, and Escape and clicking
+    /// Makes a dialog that is not shown yet. One that is `cancellable` has a Cancel button, and Escape and clicking
     /// outside it ask to give up too; one that is not can only be taken away by the job.
     pub(crate) fn new(title: &str, cancellable: bool) -> Self {
         let spinner = gtk::Spinner::new();
@@ -49,14 +49,10 @@ impl ProgressDialog {
         let header = adw::HeaderBar::new();
         header.set_show_start_title_buttons(false);
         header.set_show_end_title_buttons(false);
-        header.set_show_title(false);
-        header.pack_start(&title_box);
+        header.set_title_widget(Some(&title_box));
         let close = cancellable.then(|| {
-            let button = gtk::Button::from_icon_name("window-close-symbolic");
-            button.add_css_class("flat");
-            button.add_css_class("circular");
-            button.set_tooltip_text(Some("Cancel"));
-            header.pack_end(&button);
+            let button = gtk::Button::with_label("Cancel");
+            header.pack_start(&button);
             button
         });
 

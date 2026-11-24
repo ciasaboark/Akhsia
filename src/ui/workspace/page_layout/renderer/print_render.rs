@@ -167,7 +167,7 @@ pub(crate) struct PrintWaitDialog {
 impl PrintWaitDialog {
     /// Starts the wait for `render`, which shows the dialog after the delay unless it is closed first.
     pub(crate) fn start(parent: &gtk::ApplicationWindow, render: &PrintRender) -> Self {
-        let dialog = ProgressDialog::new("Preparing to print", true);
+        let dialog = ProgressDialog::new("Preparing pages", true);
         dialog.set_status(&render.status());
         {
             let dialog = dialog.clone();

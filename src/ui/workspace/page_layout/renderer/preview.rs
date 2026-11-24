@@ -114,7 +114,7 @@ fn saved_thumbnail_widget(thumbnail: &PageThumbnailV1) -> Option<gtk::Widget> {
 }
 
 /// A blank white page with a spinner in the middle, which stands in for a page being drawn.
-fn build_thumbnail_placeholder() -> gtk::Widget {
+pub(super) fn build_thumbnail_placeholder() -> gtk::Widget {
     let spinner = gtk::Spinner::new();
     spinner.set_spinning(true);
     spinner.set_size_request(24, 24);
