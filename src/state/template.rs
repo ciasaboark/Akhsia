@@ -695,8 +695,7 @@ mod tests {
     #[test]
     fn a_chart_in_a_template_keeps_its_type_and_look_but_not_its_series() {
         use crate::state::{ChartObjectV1, ChartSeriesV1, ChartTypeV1, QueryColumnSourceV1, ROLE_CATEGORIES};
-        let mut layout = PageLayoutV1::default();
-        layout.page_definitions = vec![PageDefinitionV1::new_default(String::from("set-a"), String::from("Sales"))];
+        let mut layout = PageLayoutV1 { page_definitions: vec![PageDefinitionV1::new_default(String::from("set-a"), String::from("Sales"))], ..PageLayoutV1::default() };
         let mut series = ChartSeriesV1 {
             id: "series-1".to_string(),
             query_id: "6f9619ff-8b86-d011-b42d-00cf4fc964ff".to_string(),

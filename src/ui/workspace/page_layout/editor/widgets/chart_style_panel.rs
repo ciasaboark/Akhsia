@@ -190,7 +190,6 @@ fn groups_for(
         };
         let chrome = stack.zip(resolved.as_ref()).map(|(stack, (resolution, back))| Chrome::new(option, resolution, back, stack));
         match option_row(option, current, style, on_change.clone(), look, chrome) {
-            OptionRow::Row(row) => group.add(&row),
             OptionRow::Widget(widget) => match widget.downcast_ref::<AkhResettableRow>() {
                 // Our own rows light up under the pointer and do something when they are clicked.
                 Some(row) => group.add(&resettable_card_row(row)),
@@ -272,11 +271,13 @@ pub(crate) fn collapsible_group(group: adw::PreferencesGroup, default_open: bool
 
 /// What an option is shown with.
 enum OptionRow {
-    /// A libadwaita row.
-    Row(gtk::Widget),
     /// Something that is not a row, such as the colour control, which is put in a card.
     Widget(gtk::Widget),
 }
+
+/// A function a row hands over once it is built, for the part of the panel that knows what to tell it.
+#[allow(clippy::type_complexity)]
+type Slot<F> = Rc<std::cell::RefCell<Option<Rc<F>>>>;
 
 /// The marker beside the title of a setting in a part of the chart that has a base, and the line that
 /// says where the value comes from.
@@ -290,11 +291,12 @@ struct Chrome {
     /// The line to show when the value is taken away, which is what the part goes back to.
     status_when_unset: Option<String>,
     /// Writes a line where the kind of row shows it.
-    show: Rc<std::cell::RefCell<Option<Rc<dyn Fn(Option<&str>)>>>>,
+    #[allow(clippy::type_complexity)]
+    show: Slot<dyn Fn(Option<&str>)>,
     /// Whether the part has a value of its own to begin with.
     own: bool,
     /// Tells a row that has its own marker whether there is a value to undo.
-    owned: Rc<std::cell::RefCell<Option<Rc<dyn Fn(bool)>>>>,
+    owned: Slot<dyn Fn(bool)>,
 }
 
 impl Chrome {
@@ -347,15 +349,6 @@ impl Chrome {
         if let Some(show) = show {
             show(self.status_when_own.as_deref());
         }
-    }
-}
-
-/// The hint of a setting with the line that says where its value comes from under it.
-fn with_status(hint: &str, status: Option<&str>) -> String {
-    match (hint.is_empty(), status) {
-        (_, None) => hint.to_string(),
-        (true, Some(status)) => status.to_string(),
-        (false, Some(status)) => format!("{hint}\n{status}"),
     }
 }
 
@@ -613,8 +606,7 @@ mod tests {
             for group in groups {
                 content.append(&group);
             }
-            let scroller = gtk::ScrolledWindow::builder().child(&content).hexpand(true).vexpand(true).build();
-            scroller
+            gtk::ScrolledWindow::builder().child(&content).hexpand(true).vexpand(true).build()
         };
         let axes = Stack::axis(&style, AxisLevel::Axes, vec!["X Axis", "Y Axis"], reset.clone());
         let x = Stack::axis(&style, AxisLevel::X, Vec::new(), reset.clone());

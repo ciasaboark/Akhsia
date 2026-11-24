@@ -199,11 +199,11 @@ pub(crate) fn limit_lines(lines: Vec<ChartLine>, limit: usize, rank: crate::stat
         return lines;
     }
     let score = |line: &ChartLine| -> Option<f64> {
-        let values = line.points.iter().filter_map(|point| point.value);
+        let mut values = line.points.iter().filter_map(|point| point.value);
         match rank {
             Rank::Highest => values.fold(None, |best: Option<f64>, value| Some(best.map_or(value, |best| best.max(value)))),
             Rank::Total => line.points.iter().any(|point| point.value.is_some()).then(|| values.sum()),
-            Rank::Latest => values.last(),
+            Rank::Latest => values.next_back(),
         }
     };
     let mut order: Vec<usize> = (0..lines.len()).collect();
@@ -579,7 +579,7 @@ pub(crate) fn series_problem<'a>(
             return Some(problem);
         }
     }
-    if let Some(problem) = series.columns(crate::state::ROLE_SPLIT_BY).iter().find_map(|source| missing(source)) {
+    if let Some(problem) = series.columns(crate::state::ROLE_SPLIT_BY).iter().find_map(missing) {
         return Some(problem);
     }
     // Rows can only be counted when the values are not numbers.
@@ -687,6 +687,7 @@ pub(crate) fn column_formatter(
 /// appear across all the lines, and a category that appears more than once in a line takes one slot
 /// for each time, so lines of different queries meet on the same categories. A line has a gap
 /// where it has no value. Returns `None` when nothing is left to draw.
+#[cfg(test)]
 pub(crate) fn axis_input<'a>(
     chart: &crate::state::ChartObjectV1,
     result_of: &dyn Fn(&str) -> Option<&'a QueryResult>,
@@ -813,16 +814,13 @@ fn axis_input_with_entries<'a>(
 
     // The order of the categories, when the user chose one. A category that repeats within a line
     // keeps its repeats in the order they came.
-    match chart.style.get(crate::chart_style::ID_X_SORT).and_then(serde_json::Value::as_str) {
-        Some(direction @ ("asc" | "desc")) => {
-            let descending = direction == "desc";
-            slots.sort_by(|(a, repeat_a), (b, repeat_b)| {
-                let order = compare_categories(category_kind, a, b);
-                (if descending { order.reverse() } else { order }).then(repeat_a.cmp(repeat_b))
-            });
-            slot_of = slots.iter().enumerate().map(|(position, slot)| (slot.clone(), position)).collect();
-        }
-        _ => {}
+    if let Some(direction @ ("asc" | "desc")) = chart.style.get(crate::chart_style::ID_X_SORT).and_then(serde_json::Value::as_str) {
+        let descending = direction == "desc";
+        slots.sort_by(|(a, repeat_a), (b, repeat_b)| {
+            let order = compare_categories(category_kind, a, b);
+            (if descending { order.reverse() } else { order }).then(repeat_a.cmp(repeat_b))
+        });
+        slot_of = slots.iter().enumerate().map(|(position, slot)| (slot.clone(), position)).collect();
     }
 
     // Colours: an entry's own colour is its colour. A series' own colour, from before entries had
@@ -1534,7 +1532,7 @@ mod tests {
     #[test]
     fn a_histogram_is_a_sample_for_each_group_of_the_values_and_has_no_categories() {
         use crate::chart_render::{AxisKind, Stacking};
-        use crate::state::{ChartEntryV1, ChartTypeV1, QueryColumnSourceV1, ROLE_VALUES};
+        use crate::state::{ChartEntryV1, ChartTypeV1, QueryColumnSourceV1};
         let data = sales();
         let mut series = series_of_query("a", QUERY_A, "Month", "Sales", &["Region"], None);
         series.roles.remove(ROLE_CATEGORIES);

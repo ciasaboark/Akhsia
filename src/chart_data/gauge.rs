@@ -4,7 +4,7 @@
 //! series says (added up unless it says otherwise). With several series the dial has several
 //! pointers, or a ring for each.
 
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::chart_render::{ChartInput, DialValue, GaugeChartInput};
 use crate::state::{ChartSeriesV1, ChartSummaryV1, QueryResult, ROLE_VALUES};
@@ -91,6 +91,7 @@ pub(crate) fn gauge_input_with_entries<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use crate::formatting::DataKind;
     use crate::state::{ChartEntryV1, ChartObjectV1, ChartTypeV1, QueryColumnSourceV1, ResultCell, ResultColumn, ResultRow};
 

@@ -31,12 +31,10 @@ pub(crate) fn present(parent: &gtk::Window, column_name: &str, kind: RuleKind, r
     header.pack_start(&clear);
 
     let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    for margin in [body.clone().upcast::<gtk::Widget>()] {
-        margin.set_margin_top(14);
-        margin.set_margin_bottom(14);
-        margin.set_margin_start(16);
-        margin.set_margin_end(16);
-    }
+    body.set_margin_top(14);
+    body.set_margin_bottom(14);
+    body.set_margin_start(16);
+    body.set_margin_end(16);
     let match_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     match_row.append(&gtk::Label::new(Some("Show rows that match")));
     let combine = gtk::DropDown::from_strings(&["all", "any"]);

@@ -403,7 +403,7 @@ impl AkhColorSettingRow {
         let imp = self.imp();
         let parent = self.root().and_downcast::<gtk::Window>();
         // A cleared row starts the dialog from the default, when there is one.
-        let start = self.rgba().or_else(|| imp.default_color.borrow().clone());
+        let start = self.rgba().or_else(|| *imp.default_color.borrow());
         let weak = self.downgrade();
         crate::ui::color_picker::choose_color(
             parent.as_ref(),

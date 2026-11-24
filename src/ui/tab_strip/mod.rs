@@ -51,6 +51,7 @@ const AUTOSCROLL_EDGE_PX: f64 = 40.0;
 /// a strip whose tabs can be moved cannot also be scrolled by dragging. Scrolling with the wheel, a
 /// trackpad or a finger works whichever is chosen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)] // The query tabs only pan; the other modes are for strips that need them.
 pub(crate) enum TabDrag {
     /// Dragging does nothing.
     None,
@@ -305,27 +306,25 @@ impl TabStrip {
         self.root.upcast_ref()
     }
 
-    /// The widget to put in a window, as the box it is.
-    pub(crate) fn root_box(&self) -> gtk::Box {
-        self.root.clone().upcast()
-    }
-
     /// Called with the index of a tab the user chose.
     pub(crate) fn connect_select(&self, callback: impl Fn(usize) + 'static) {
         self.callbacks.borrow_mut().select = Some(Rc::new(callback));
     }
 
     /// Called when the user moved a tab: from where, and to where. The strip has already moved it.
+    #[allow(dead_code)] // Options of the strip that the query tabs do not use.
     pub(crate) fn connect_reorder(&self, callback: impl Fn(usize, usize) + 'static) {
         self.callbacks.borrow_mut().reorder = Some(Rc::new(callback));
     }
 
     /// Called with the index of a tab that was dragged away from the strip and let go of where nothing took it.
+    #[allow(dead_code)] // Options of the strip that the query tabs do not use.
     pub(crate) fn connect_detach(&self, callback: impl Fn(usize) + 'static) {
         self.callbacks.borrow_mut().detach = Some(Rc::new(callback));
     }
 
     /// Called with the index of a tab the user asked to close. The tab stays until the host removes it.
+    #[allow(dead_code)] // Options of the strip that the query tabs do not use.
     pub(crate) fn connect_close_request(&self, callback: impl Fn(usize) + 'static) {
         self.callbacks.borrow_mut().close = Some(Rc::new(callback));
     }
@@ -335,25 +334,14 @@ impl TabStrip {
         self.entries.borrow().len()
     }
 
-    /// How opaque a tab is, for tests.
-    #[cfg(test)]
-    pub(crate) fn tab_opacity(&self, index: usize) -> f64 {
-        self.entries.borrow()[index].tab.opacity()
-    }
-
-    /// The middle of a tab as seen in the strip, for tests.
-    #[cfg(test)]
-    pub(crate) fn tab_centre(&self, index: usize) -> f64 {
-        let bounds = self.entries.borrow()[index].child.compute_bounds(&self.tabbox).unwrap();
-        f64::from(bounds.x() + bounds.width() / 2.0) - self.scroller.hadjustment().value()
-    }
-
     /// The index of the selected tab.
+    #[allow(dead_code)] // Options of the strip that the query tabs do not use.
     pub(crate) fn selected(&self) -> usize {
         self.selected.get()
     }
 
     /// What the tabs show, in order.
+    #[allow(dead_code)] // Options of the strip that the query tabs do not use.
     pub(crate) fn items(&self) -> Vec<TabItem> {
         self.entries.borrow().iter().map(|entry| entry.item.clone()).collect()
     }
@@ -371,6 +359,7 @@ impl TabStrip {
     }
 
     /// Adds a tab at the end.
+    #[allow(dead_code)] // Options of the strip that the query tabs do not use.
     pub(crate) fn append(self: &Rc<Self>, item: &TabItem) {
         let entry = self.build_entry(item);
         self.entries.borrow_mut().push(entry);
@@ -379,6 +368,7 @@ impl TabStrip {
     }
 
     /// Takes a tab away. The selection stays on the same tab, or moves to the one that took its place.
+    #[allow(dead_code)] // Options of the strip that the query tabs do not use.
     pub(crate) fn remove(self: &Rc<Self>, index: usize) {
         if index >= self.len() {
             return;
@@ -394,6 +384,7 @@ impl TabStrip {
     }
 
     /// Changes what a tab says.
+    #[allow(dead_code)] // Options of the strip that the query tabs do not use.
     pub(crate) fn set_title(&self, index: usize, title: &str) {
         if let Some(entry) = self.entries.borrow_mut().get_mut(index) {
             entry.item.title = title.to_string();
@@ -577,7 +568,8 @@ impl TabStrip {
                     let strip = weak.upgrade()?;
                     let index = strip.index_of(&tab)?;
                     // Where in the tab it was taken hold of, for the drag icon.
-                    let (tab_x, tab_y) = source.widget().and_then(|child| child.translate_coordinates(&tab, x, y)).unwrap_or((x, y));
+                    let (tab_x, tab_y) = source.widget().and_then(|child| child.compute_point(&tab, &gtk::graphene::Point::new(x as f32, y as f32)))
+                        .map_or((x, y), |point| (f64::from(point.x()), f64::from(point.y())));
                     strip.grab.set((tab_x, tab_y));
                     Some(gdk::ContentProvider::for_value(&(index as u32).to_value()))
                 });
@@ -990,7 +982,7 @@ impl TabStrip {
                 let (weak, start) = (weak.clone(), start.clone());
                 drag.connect_drag_update(move |gesture, dx, _| {
                     let Some(strip) = weak.upgrade() else { return };
-                    let by_mouse = !gesture.current_event_device().is_some_and(|device| device.source() == gdk::InputSource::Touchscreen);
+                    let by_mouse = gesture.current_event_device().is_none_or(|device| device.source() != gdk::InputSource::Touchscreen);
                     if !by_mouse {
                         return;
                     }

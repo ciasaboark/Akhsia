@@ -57,6 +57,7 @@ impl ThumbnailSlot {
     }
 
     /// Returns a slot of its own with the same picture, which later pictures do not reach the original through.
+    #[cfg(test)]
     pub(crate) fn detached(&self) -> Self {
         let slot = Self::default();
         if let Some(thumbnail) = self.get() {

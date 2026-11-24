@@ -549,6 +549,7 @@ impl ChartTypeV1 {
     }
 
     /// Finds one of this type's roles by id.
+    #[cfg(test)]
     pub(crate) fn role(self, id: &str) -> Option<&'static ChartRoleV1> {
         self.roles().iter().find(|role| role.id == id)
     }
@@ -1036,6 +1037,7 @@ impl ChartSeriesV1 {
     }
 
     /// Binds a role to one column, or clears it with `None`.
+    #[cfg(test)]
     pub(crate) fn set_column(&mut self, role: &str, column: Option<QueryColumnSourceV1>) {
         match column {
             Some(column) => {
@@ -1106,6 +1108,7 @@ impl ChartObjectV1 {
     }
 
     /// Sets a text style option. Empty text clears it, so only what differs from the default is saved.
+    #[cfg(test)]
     pub(crate) fn set_style_text(&mut self, option: &str, text: &str) {
         if text.is_empty() {
             self.style.remove(option);
@@ -1115,6 +1118,7 @@ impl ChartObjectV1 {
     }
 
     /// Whether the chart has nothing bound to a query, which is how a template's chart is.
+    #[cfg(test)]
     pub(crate) fn is_unbound(&self) -> bool {
         self.series.is_empty()
     }
@@ -1493,7 +1497,7 @@ mod tests {
         assert_eq!((chart.style_text(STYLE_Y_PREFIX).as_str(), chart.style_text(STYLE_Y_SUFFIX).as_str()), ("$", " k"));
         assert_eq!(serde_json::to_value(&chart).unwrap()["style"]["y_axis.prefix"], "$");
         chart.set_style_text(STYLE_Y_PREFIX, "");
-        assert!(chart.style.get(STYLE_Y_PREFIX).is_none() && chart.style.contains_key(STYLE_Y_SUFFIX));
+        assert!(!chart.style.contains_key(STYLE_Y_PREFIX) && chart.style.contains_key(STYLE_Y_SUFFIX));
     }
 
     #[test]
@@ -1503,7 +1507,7 @@ mod tests {
         assert_eq!(one.columns(ROLE_SPLIT_BY), [field("Division"), field("Site")]);
         assert_eq!(one.column(ROLE_SPLIT_BY), Some(&field("Division")));
         one.set_columns(ROLE_SPLIT_BY, vec![]);
-        assert!(one.columns(ROLE_SPLIT_BY).is_empty() && one.roles.get(ROLE_SPLIT_BY).is_none());
+        assert!(one.columns(ROLE_SPLIT_BY).is_empty() && !one.roles.contains_key(ROLE_SPLIT_BY));
         assert!(ChartTypeV1::Line.role(ROLE_SPLIT_BY).is_some_and(|role| role.multiple && role.label == "Group by"));
         assert!(ChartTypeV1::Line.role(ROLE_VALUES).is_some_and(|role| !role.multiple));
     }

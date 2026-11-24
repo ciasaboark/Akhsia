@@ -160,7 +160,7 @@ mod imp {
         pub warning_slot: gtk::Revealer,
         pub control: RefCell<Option<gtk::Widget>>,
         pub placement: Cell<ControlPlacement>,
-        pub indicator: RefCell<Option<StyleIndicator>>,
+        pub(crate) indicator: RefCell<Option<StyleIndicator>>,
         pub reserve_marker_space: Cell<bool>,
         pub owned: Cell<bool>,
         /// What a click on the row, anywhere but on a control, does: the control gets focus, the switch turns,
@@ -353,7 +353,7 @@ impl AkhResettableRow {
     }
 
     /// Puts a marker in front of the title. `set_owned` tells it whether there is a value to undo.
-    pub fn set_indicator(&self, indicator: &StyleIndicator) {
+    pub(crate) fn set_indicator(&self, indicator: &StyleIndicator) {
         let imp = self.imp();
         imp.marker_slot.set_child(Some(indicator.widget()));
         indicator.watch(self);
@@ -422,13 +422,13 @@ impl AkhResettableRow {
         if imp.subtitle.parent().is_some() {
             imp.subtitle.unparent();
         }
-        if let Some(control) = imp.control.borrow().as_ref() {
-            if control.parent().is_some() {
-                grid.remove(control);
-            }
+        if let Some(control) = imp.control.borrow().as_ref()
+            && control.parent().is_some()
+        {
+            grid.remove(control);
         }
         let control = imp.control.borrow().clone();
-        let mut line = 0;
+        let line;
         // On the title line the control may grow to the left as far as it needs, and keeps this much room between
         // itself and the title. Beside the title and subtitle the space is what libadwaita leaves.
         grid.set_column_spacing(if imp.placement.get() == ControlPlacement::TitleLine { 12 } else { 6 });
@@ -458,12 +458,11 @@ impl AkhResettableRow {
             ControlPlacement::Below => {
                 imp.left.append(&imp.subtitle);
                 grid.attach(&imp.left, 0, 0, 2, 1);
-                line = 1;
+                line = if control.is_some() { 2 } else { 1 };
                 if let Some(control) = &control {
                     control.set_hexpand(true);
                     control.set_halign(gtk::Align::Fill);
                     grid.attach(control, 0, 1, 2, 1);
-                    line = 2;
                 }
             }
         }
@@ -562,11 +561,13 @@ impl ResettableSpinRow {
     }
 
     /// The number in the control.
+    #[cfg(test)]
     pub fn value(&self) -> f64 {
         self.spin.value()
     }
 
     /// Shows a number without reporting it as a change.
+    #[cfg(test)]
     pub fn set_value(&self, value: f64) {
         self.silent.set(true);
         self.spin.set_value(value);
@@ -584,6 +585,7 @@ impl ResettableSpinRow {
     }
 
     /// The spin button, for focus and key handling.
+    #[cfg(test)]
     pub fn spin_button(&self) -> gtk::SpinButton {
         self.spin.clone()
     }

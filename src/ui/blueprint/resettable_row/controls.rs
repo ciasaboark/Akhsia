@@ -5,7 +5,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use relm4::gtk::{self, gdk, pango, prelude::*};
+use relm4::gtk::{self, gdk, prelude::*};
 
 use super::{AkhResettableRow, CONTROL_HEIGHT, ControlPlacement, grow_with_text};
 use crate::ui::blueprint::color_setting_row::draw_swatch;
@@ -45,11 +45,13 @@ impl ResettableSwitchRow {
         Self { row, switch, silent: Rc::new(Cell::new(false)) }
     }
 
+    #[cfg(test)]
     pub fn is_active(&self) -> bool {
         self.switch.is_active()
     }
 
     /// Shows a state without reporting it as a change.
+    #[cfg(test)]
     pub fn set_active(&self, active: bool) {
         self.silent.set(true);
         self.switch.set_active(active);
@@ -66,6 +68,7 @@ impl ResettableSwitchRow {
         });
     }
 
+    #[cfg(test)]
     pub fn switch(&self) -> gtk::Switch {
         self.switch.clone()
     }
@@ -113,11 +116,8 @@ impl ResettableDropDownRow {
         Self { row, drop_down, silent: Rc::new(Cell::new(false)) }
     }
 
-    pub fn selected(&self) -> u32 {
-        self.drop_down.selected()
-    }
-
     /// Shows a choice without reporting it as a change.
+    #[cfg(test)]
     pub fn set_selected(&self, index: u32) {
         self.silent.set(true);
         self.drop_down.set_selected(index);
@@ -134,6 +134,7 @@ impl ResettableDropDownRow {
         });
     }
 
+    #[cfg(test)]
     pub fn drop_down(&self) -> gtk::DropDown {
         self.drop_down.clone()
     }
@@ -141,6 +142,9 @@ impl ResettableDropDownRow {
 
 /// A row with a colour: a swatch that opens the colour dialog. A setting with no colour of its own shows its
 /// default, which is not reported; the marker takes a colour away.
+/// The functions told when the colour is chosen, with its text.
+type ColorListeners = Rc<RefCell<Vec<Rc<dyn Fn(String)>>>>;
+
 #[derive(Clone)]
 pub struct ResettableColorRow {
     row: AkhResettableRow,
@@ -149,7 +153,7 @@ pub struct ResettableColorRow {
     color: Rc<RefCell<Option<gdk::RGBA>>>,
     default_color: Rc<RefCell<Option<gdk::RGBA>>>,
     allow_alpha: bool,
-    listeners: Rc<RefCell<Vec<Rc<dyn Fn(String)>>>>,
+    listeners: ColorListeners,
 }
 
 impl std::ops::Deref for ResettableColorRow {
@@ -183,7 +187,7 @@ impl ResettableColorRow {
         };
         let (color, default_color) = (this.color.clone(), this.default_color.clone());
         this.area.set_draw_func(move |_, cr, width, height| {
-            let shown = color.borrow().clone().or_else(|| default_color.borrow().clone());
+            let shown = (*color.borrow()).or_else(|| *default_color.borrow());
             draw_swatch(cr, f64::from(width), f64::from(height), shown.as_ref());
         });
         let weak = this.clone();
@@ -218,7 +222,7 @@ impl ResettableColorRow {
     /// Opens the colour dialog, from the colour shown.
     fn choose(&self) {
         let parent = self.button.root().and_downcast::<gtk::Window>();
-        let start = self.color.borrow().clone().or_else(|| self.default_color.borrow().clone());
+        let start = (*self.color.borrow()).or_else(|| *self.default_color.borrow());
         let this = self.clone();
         crate::ui::color_picker::choose_color(parent.as_ref(), &self.row.title_label().label(), start.as_ref(), self.allow_alpha, move |color| {
             this.pick(&color);
@@ -227,7 +231,7 @@ impl ResettableColorRow {
 
     /// Takes a colour the user chose, and reports it.
     fn pick(&self, color: &gdk::RGBA) {
-        let color = if self.allow_alpha { color.clone() } else { gdk::RGBA::new(color.red(), color.green(), color.blue(), 1.0) };
+        let color = if self.allow_alpha { *color } else { gdk::RGBA::new(color.red(), color.green(), color.blue(), 1.0) };
         *self.color.borrow_mut() = Some(color);
         self.area.queue_draw();
         if let Some(hex) = self.hex() {
@@ -236,10 +240,6 @@ impl ResettableColorRow {
                 listener(hex.clone());
             }
         }
-    }
-
-    pub fn swatch_button(&self) -> gtk::Button {
-        self.button.clone()
     }
 
     /// Chooses a colour as the user would, for tests.
@@ -293,10 +293,6 @@ impl ResettableTextRow {
         Self { row, entry, silent: Rc::new(Cell::new(false)) }
     }
 
-    pub fn text(&self) -> String {
-        self.entry.text().to_string()
-    }
-
     /// Shows a text without reporting it as a change.
     pub fn set_text(&self, text: &str) {
         self.silent.set(true);
@@ -304,12 +300,8 @@ impl ResettableTextRow {
         self.silent.set(false);
     }
 
-    /// Shows what the field is for while it is empty.
-    pub fn set_placeholder(&self, placeholder: &str) {
-        self.entry.set_placeholder_text((!placeholder.is_empty()).then_some(placeholder));
-    }
-
     /// Whether the text is something the setting cannot use, which the field shows.
+    #[cfg(test)]
     pub fn set_invalid(&self, invalid: bool) {
         if invalid {
             self.entry.add_css_class("error");
@@ -343,6 +335,7 @@ impl ResettableTextRow {
         });
     }
 
+    #[cfg(test)]
     pub fn entry(&self) -> gtk::Entry {
         self.entry.clone()
     }
@@ -377,7 +370,7 @@ mod tests {
         let width = row.drop_down().size_request().0;
         row.set_selected(2);
         assert_eq!(row.drop_down().size_request().0, width, "it does not change with the choice");
-        assert!(width >= 60 && width <= 200, "wide enough for the longest and no wider than the most: {width}");
+        assert!((60..=200).contains(&width), "wide enough for the longest and no wider than the most: {width}");
         let seen = Rc::new(RefCell::new(Vec::new()));
         let sink = seen.clone();
         row.connect_selected_changed(move |index| sink.borrow_mut().push(index));

@@ -9,21 +9,28 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use relm4::gtk::{self, glib, prelude::*};
+use relm4::gtk::{self, glib};
 
 use crate::export::progress::{ExportCancel, ExportEvent, ExportStatus, ProgressSink};
 use crate::ui::blueprint::export_dialog::progress_dialog::{ProgressDialog, SHOW_AFTER_MS};
 use crate::ui::workspace::page_layout::renderer::pdf_parallel::render_plan_pages_to_pdf_parallel;
 use crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPlanV1;
 
+/// The finished document, or why there is none.
+type Printed = Result<Rc<Vec<u8>>, String>;
+/// What is told when the pages being drawn make progress.
+type StatusListener = Box<dyn Fn(&ExportStatus)>;
+/// Where the worker leaves the finished document, or why there is none.
+type Finished = Arc<Mutex<Option<Result<Vec<u8>, String>>>>;
+
 /// How often the window looks at what the worker has said, in milliseconds.
 const POLL_MS: u64 = 50;
 
-type Ready = Box<dyn FnOnce(Result<Rc<Vec<u8>>, String>)>;
+type Ready = Box<dyn FnOnce(Printed)>;
 
 enum State {
     Rendering(Vec<Ready>),
-    Done(Result<Rc<Vec<u8>>, String>),
+    Done(Printed),
 }
 
 struct Shared {
@@ -33,7 +40,7 @@ struct Shared {
     cancel: ExportCancel,
     state: RefCell<State>,
     status: RefCell<ExportStatus>,
-    on_status: RefCell<Option<Box<dyn Fn(&ExportStatus)>>>,
+    on_status: RefCell<Option<StatusListener>>,
 }
 
 /// A print job being drawn.
@@ -58,7 +65,7 @@ impl PrintRender {
             on_status: RefCell::new(None),
         });
         let (sender, receiver) = std::sync::mpsc::channel();
-        let finished: Arc<Mutex<Option<Result<Vec<u8>, String>>>> = Arc::new(Mutex::new(None));
+        let finished: Finished = Arc::new(Mutex::new(None));
         {
             let (plan, finished) = (plan.clone(), finished.clone());
             std::thread::spawn(move || {
@@ -108,7 +115,7 @@ impl PrintRender {
         Self { shared }
     }
 
-    fn finish(&self, result: Result<Rc<Vec<u8>>, String>) {
+    fn finish(&self, result: Printed) {
         let waiting = match std::mem::replace(&mut *self.shared.state.borrow_mut(), State::Done(result.clone())) {
             State::Rendering(waiting) => waiting,
             State::Done(_) => Vec::new(),
@@ -145,7 +152,7 @@ impl PrintRender {
 
     /// Calls `ready` with the whole document when it is finished: at once if it is. The document is not changed by
     /// anyone, so it can be asked for again.
-    pub(crate) fn when_ready(&self, ready: impl FnOnce(Result<Rc<Vec<u8>>, String>) + 'static) {
+    pub(crate) fn when_ready(&self, ready: impl FnOnce(Printed) + 'static) {
         let done = match &mut *self.shared.state.borrow_mut() {
             State::Rendering(waiting) => {
                 waiting.push(Box::new(ready));
@@ -230,7 +237,7 @@ mod tests {
     fn the_pages_are_drawn_while_waiting_and_the_whole_document_is_there_for_any_choice_of_pages() {
         let plan = test_plan(5);
         let render = PrintRender::start(&plan, vec![0, 1, 2, 3, 4]);
-        let result: Rc<RefCell<Vec<Result<Rc<Vec<u8>>, String>>>> = Rc::new(RefCell::new(Vec::new()));
+        let result: Rc<RefCell<Vec<Printed>>> = Rc::new(RefCell::new(Vec::new()));
         {
             let result = result.clone();
             render.when_ready(move |bytes| result.borrow_mut().push(bytes));
@@ -243,7 +250,7 @@ mod tests {
         // Asking again, even after pages have been taken out for a choice, gives all of them: another choice can be made.
         let first_choice = keep_pages(&all, &[0, 1]).unwrap();
         assert_eq!(Document::load_mem(&first_choice).unwrap().get_pages().len(), 2);
-        let later: Rc<RefCell<Option<Result<Rc<Vec<u8>>, String>>>> = Rc::new(RefCell::new(None));
+        let later: Rc<RefCell<Option<Printed>>> = Rc::new(RefCell::new(None));
         {
             let later = later.clone();
             render.when_ready(move |bytes| *later.borrow_mut() = Some(bytes));
@@ -256,7 +263,7 @@ mod tests {
     #[relm4::gtk::test]
     fn a_waiter_is_answered_even_when_everyone_who_held_the_job_has_let_go_of_it() {
         let plan = test_plan(3);
-        let answered: Rc<RefCell<Option<Result<Rc<Vec<u8>>, String>>>> = Rc::new(RefCell::new(None));
+        let answered: Rc<RefCell<Option<Printed>>> = Rc::new(RefCell::new(None));
         {
             let render = PrintRender::start(&plan, vec![0, 1, 2]);
             let answered = answered.clone();
@@ -273,7 +280,7 @@ mod tests {
         let plan = test_plan(2);
         // Pages that are not in the plan: nothing to draw.
         let render = PrintRender::start(&plan, vec![50]);
-        let outcome: Rc<RefCell<Option<Result<Rc<Vec<u8>>, String>>>> = Rc::new(RefCell::new(None));
+        let outcome: Rc<RefCell<Option<Printed>>> = Rc::new(RefCell::new(None));
         {
             let outcome = outcome.clone();
             render.when_ready(move |result| *outcome.borrow_mut() = Some(result));
@@ -303,7 +310,7 @@ mod tests {
         let cancel = ExportCancel::new();
         cancel.cancel();
         let render = PrintRender::start_with(&plan, vec![0, 1, 2], cancel);
-        let outcome: Rc<RefCell<Option<Result<Rc<Vec<u8>>, String>>>> = Rc::new(RefCell::new(None));
+        let outcome: Rc<RefCell<Option<Printed>>> = Rc::new(RefCell::new(None));
         {
             let outcome = outcome.clone();
             render.when_ready(move |result| *outcome.borrow_mut() = Some(result));

@@ -20,6 +20,9 @@ pub(crate) const SHOW_AFTER_MS: u64 = 700;
 /// The width of the dialog, in pixels.
 const WIDTH_PX: i32 = 440;
 
+/// What the dialog calls when the user gives up, once someone has said what that is.
+type CancelHandler = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
+
 /// A progress dialog. Clones are the same dialog.
 #[derive(Clone)]
 pub(crate) struct ProgressDialog {
@@ -27,7 +30,7 @@ pub(crate) struct ProgressDialog {
     title: gtk::Label,
     lines: gtk::Box,
     close: Option<gtk::Button>,
-    on_cancel: Rc<RefCell<Option<Rc<dyn Fn()>>>>,
+    on_cancel: CancelHandler,
     /// Whether the dialog is on screen.
     presented: Rc<Cell<bool>>,
     /// Counts the times it was asked to be shown or taken away, so that a timer for an earlier ask does nothing.
@@ -159,6 +162,7 @@ impl ProgressDialog {
     }
 
     /// Whether the dialog is on screen.
+    #[cfg(test)]
     pub(crate) fn is_presented(&self) -> bool {
         self.presented.get()
     }

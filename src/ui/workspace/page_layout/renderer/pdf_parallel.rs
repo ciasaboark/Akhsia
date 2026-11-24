@@ -16,6 +16,9 @@ use crate::ui::workspace::page_layout::renderer::cairo_draw::{PdfPageEvent, rend
 use crate::ui::workspace::page_layout::renderer::pdf::PdfExportError;
 use crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPlanV1;
 
+/// The document a worker made of its pages, or why it could not.
+type PartResult = Result<Vec<u8>, PdfExportError>;
+
 /// The most threads that draw pages at once, so that an export leaves the rest of the machine to the user.
 const MAX_WORKERS: usize = 8;
 
@@ -157,7 +160,7 @@ fn render_with(
     }
 
     let next = AtomicUsize::new(0);
-    let finished: Mutex<Vec<Option<Result<Vec<u8>, PdfExportError>>>> = Mutex::new((0..parts.len()).map(|_| None).collect());
+    let finished: Mutex<Vec<Option<PartResult>>> = Mutex::new((0..parts.len()).map(|_| None).collect());
     std::thread::scope(|scope| {
         for _ in 0..workers.min(parts.len()) {
             scope.spawn(|| {
@@ -317,8 +320,7 @@ mod tests {
 
     /// A plan of `sets` page sets, a page each, with the name of the set written on the page.
     pub(crate) fn plan_of(sets: usize) -> PageRenderPlanV1 {
-        let mut layout = PageLayoutV1::default();
-        layout.page_setup = PageSetupV1::default_letter_portrait();
+        let mut layout = PageLayoutV1 { page_setup: PageSetupV1::default_letter_portrait(), ..PageLayoutV1::default() };
         for n in 1..=sets {
             let id = format!("set-{n}");
             let mut page = PageDefinitionV1::new_default(id.clone(), format!("Set {n}"));
@@ -471,7 +473,7 @@ mod tests {
         let plan = plan_of(5);
         let all = render_with(&plan, None, 3, Some(1), &ProgressSink::none()).unwrap();
         let text_of = |bytes: &[u8]| {
-            let mut document = Document::load_mem(bytes).unwrap();
+            let document = Document::load_mem(bytes).unwrap();
             document.get_pages().keys().map(|number| document.extract_text(&[*number]).unwrap_or_default().trim().to_string()).collect::<Vec<_>>()
         };
         let before = text_of(&all);

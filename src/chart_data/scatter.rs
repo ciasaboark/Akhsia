@@ -263,17 +263,17 @@ mod tests {
             (axis["axis_min"].as_f64().unwrap(), axis["axis_max"].as_f64().unwrap())
         };
         let (low, high) = fitted(&[152.0, 171.0, 188.0], &[]);
-        assert!(low <= 152.0 && low >= 140.0 && high >= 188.0 && high <= 215.0, "{low} to {high}");
+        assert!((140.0..=152.0).contains(&low) && (188.0..=215.0).contains(&high), "{low} to {high}");
         assert_eq!(((high - low) / 6.0) % 0.5, 0.0, "six equal parts of a round size: {low} to {high}");
         // A value the user set stays, and the other end still fits.
         let (low, high) = fitted(&[152.0, 188.0], &[("axis_min", 0.0)]);
         assert_eq!(low, 0.0);
-        assert!(high >= 188.0 && high <= 215.0);
+        assert!((188.0..=215.0).contains(&high));
         // Points that are all the same still make a scale with a width; small numbers and negative ones fit too.
         let (low, high) = fitted(&[7.0, 7.0], &[]);
         assert!(low < 7.0 && high > 7.0, "{low} to {high}");
         let (low, high) = fitted(&[-0.4, 0.3, 0.9], &[]);
-        assert!(low <= -0.4 && low > -1.0 && high >= 0.9 && high < 2.0, "{low} to {high}");
+        assert!(low <= -0.4 && low > -1.0 && (0.9..2.0).contains(&high), "{low} to {high}");
     }
 
     #[test]

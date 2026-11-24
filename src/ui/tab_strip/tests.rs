@@ -1,7 +1,5 @@
 use super::*;
 
-use relm4::gtk::prelude::*;
-
 fn items(count: usize) -> Vec<TabItem> {
     (1..=count).map(|n| TabItem::new(&format!("Tab {n}"), &format!("Tab number {n}"))).collect()
 }
@@ -449,7 +447,7 @@ fn real_mouse_drag_scrolls_steadily() {
 fn shot_strip() {
     adw::init().unwrap();
     let provider = gtk::CssProvider::new();
-    provider.load_from_data("box.akh-tab-fade { opacity: 0; } box.akh-tab-fade.shown { opacity: 1; } box.akh-tab-fade.left { background-image: linear-gradient(to right, alpha(@theme_fg_color, 0.18), alpha(@theme_fg_color, 0)); } box.akh-tab-fade.right { background-image: linear-gradient(to left, alpha(@theme_fg_color, 0.18), alpha(@theme_fg_color, 0)); }");
+    provider.load_from_string("box.akh-tab-fade { opacity: 0; } box.akh-tab-fade.shown { opacity: 1; } box.akh-tab-fade.left { background-image: linear-gradient(to right, alpha(@theme_fg_color, 0.18), alpha(@theme_fg_color, 0)); } box.akh-tab-fade.right { background-image: linear-gradient(to left, alpha(@theme_fg_color, 0.18), alpha(@theme_fg_color, 0)); }");
     gtk::style_context_add_provider_for_display(&gtk::gdk::Display::default().unwrap(), &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
     for (count, file) in [(3usize, "strip-few"), (30usize, "strip-many")] {
         let strip = TabStrip::new(TabStripConfig::default());

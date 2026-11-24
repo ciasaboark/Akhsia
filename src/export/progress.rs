@@ -62,6 +62,7 @@ pub(crate) struct ProgressSink(Option<Sender<ExportEvent>>, ExportCancel);
 
 impl ProgressSink {
     /// A sink that reports to the window through `sender`.
+    #[cfg(test)]
     pub(crate) fn new(sender: Sender<ExportEvent>) -> Self {
         Self(Some(sender), ExportCancel::new())
     }

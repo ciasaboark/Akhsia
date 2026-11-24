@@ -26,7 +26,7 @@ use crate::chart_data::{
 use crate::formatting::DataKind;
 use crate::state::{
     ChartFilterV1, ChartRoleV1, ChartSeriesV1, ChartSummaryV1, ChartTypeV1, FilterModeV1, QueryResult, ROLE_CATEGORIES, ROLE_LABELS,
-    ROLE_SIZE, ROLE_SPLIT_BY, ROLE_VALUES,
+    ROLE_SPLIT_BY, ROLE_VALUES,
 };
 use crate::ui::workspace::page_layout::common::layout_adapter::AvailableQuery;
 
@@ -361,9 +361,7 @@ pub(crate) fn describe_series(chart_type: ChartTypeV1, queries: &[AvailableQuery
         && series.has_entry_rows(chart_type)
     {
         let entries = crate::chart_data::entry_keys(series, chart_type, result).len();
-        let (one, many) = match chart_type.family() {
-            _ => chart_type.entry_noun(),
-        };
+        let (one, many) = chart_type.entry_noun();
         text.push_str(&format!(" · {entries} {}", if entries == 1 { one } else { many }));
     }
     text
@@ -530,7 +528,7 @@ fn install_styles() {
     INSTALLED.call_once(|| {
         if let Some(display) = gtk::gdk::Display::default() {
             let provider = gtk::CssProvider::new();
-            provider.load_from_data(
+            provider.load_from_string(
                 ".chart-bucket { padding: 12px; } \
                  .chart-bucket.drop-hover { outline: 2px solid @accent_bg_color; outline-offset: -2px; } \
                  .chart-chip { background-color: alpha(@accent_bg_color, 0.14); border-radius: 8px; padding: 4px 4px 4px 10px; } \
@@ -548,7 +546,6 @@ struct SeriesDialog {
     chart_type: ChartTypeV1,
     queries: Rc<Vec<AvailableQuery>>,
     base: ChartSeriesV1,
-    editing: bool,
     on_done: Rc<dyn Fn(ChartSeriesV1)>,
     draft: RefCell<Draft>,
     /// Set while the dialog changes widgets itself, so that is not mistaken for the user.
@@ -674,7 +671,6 @@ pub(crate) fn show(
         chart_type,
         queries,
         base,
-        editing,
         on_done: Rc::new(on_done),
         draft: RefCell::new(draft),
         syncing: Cell::new(false),
@@ -1752,7 +1748,7 @@ pub(crate) fn install_escape_closes(window: &gtk::Window) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::{QueryColumnSourceV1, ResultCell, ResultColumn, ResultRow};
+    use crate::state::{QueryColumnSourceV1, ROLE_SIZE, ResultCell, ResultColumn, ResultRow};
     use uuid::Uuid;
 
     fn query(name: &str, columns: &[(&str, DataKind)], rows: &[&[&str]]) -> AvailableQuery {

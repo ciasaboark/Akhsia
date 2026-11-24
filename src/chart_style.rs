@@ -177,11 +177,6 @@ pub(crate) struct StyleOption {
 }
 
 impl StyleOption {
-    /// The same option, offered only by charts of one family.
-    const fn only(self, family: crate::state::ChartFamilyV1) -> Self {
-        Self { family: Some(family), ..self }
-    }
-
     /// The same option, offered only by some chart types.
     const fn for_types(self, types: &'static [ChartTypeV1]) -> Self {
         Self { types, ..self }
@@ -830,11 +825,6 @@ pub(crate) fn theme_of(style: &BTreeMap<String, Value>) -> &str {
     style.get("chart.theme").and_then(Value::as_str).filter(|name| THEMES.iter().any(|(known, _)| known == name)).unwrap_or("light")
 }
 
-/// Returns the options of a series, in the order they are shown.
-pub(crate) fn series_options() -> impl Iterator<Item = &'static StyleOption> {
-    SERIES_OPTIONS.iter()
-}
-
 /// Returns the options both axes have, as pairs of the X axis' and the Y axis'. Texts are left
 /// out: a title written once for both axes would be the same on each.
 pub(crate) fn shared_axis_options() -> Vec<(&'static StyleOption, &'static StyleOption)> {
@@ -1020,6 +1010,7 @@ pub(crate) fn with_axes_inherited(style: &BTreeMap<String, Value>) -> BTreeMap<S
 }
 
 /// Returns the id of the Y axis option that goes with an X axis option both axes have.
+#[cfg(test)]
 pub(crate) fn y_axis_twin(x_id: &str) -> Option<&'static str> {
     shared_axis_options().into_iter().find(|(x, _)| x.id == x_id).map(|(_, y)| y.id)
 }
@@ -1041,6 +1032,7 @@ pub(crate) fn right_axis_options() -> impl Iterator<Item = &'static StyleOption>
 }
 
 /// Saves a setting of the right axis, taking it out when it is the default.
+#[cfg(test)]
 pub(crate) fn set_right(style: &mut BTreeMap<String, Value>, left_id: &str, value: Option<Value>) {
     let key = right_id(left_id);
     match (option(left_id), value) {
@@ -1064,6 +1056,7 @@ pub(crate) fn x_value_id(left_id: &str) -> String {
 }
 
 /// Saves a setting of the scale along the bottom of a scatter chart, taking it out when it is the default.
+#[cfg(test)]
 pub(crate) fn set_x_value(style: &mut BTreeMap<String, Value>, left_id: &str, value: Option<Value>) {
     let key = x_value_id(left_id);
     match (option(left_id), value) {
@@ -1078,12 +1071,14 @@ pub(crate) fn set_x_value(style: &mut BTreeMap<String, Value>, left_id: &str, va
 
 /// Returns the saved values of the scale along the bottom of a scatter chart under the ids of the
 /// value axis' ones, for the panel that shows them.
+#[cfg(test)]
 pub(crate) fn x_value_values(style: &BTreeMap<String, Value>) -> BTreeMap<String, Value> {
     right_axis_options().filter_map(|option| style.get(&x_value_id(option.id)).map(|value| (option.id.to_string(), value.clone()))).collect()
 }
 
 /// Returns the saved values of the right axis under the ids of the left ones, for the panel that
 /// shows them.
+#[cfg(test)]
 pub(crate) fn right_values(style: &BTreeMap<String, Value>) -> BTreeMap<String, Value> {
     right_axis_options().filter_map(|option| style.get(&right_id(option.id)).map(|value| (option.id.to_string(), value.clone()))).collect()
 }
@@ -1231,6 +1226,7 @@ pub(crate) fn option(id: &str) -> Option<&'static StyleOption> {
 }
 
 /// Returns the saved value of an option, or `None` when it is the default.
+#[cfg(test)]
 pub(crate) fn is_default(option: &StyleOption, value: &Value) -> bool {
     match (option.kind, value) {
         (K::Toggle { default }, Value::Bool(value)) => *value == default,
@@ -1250,6 +1246,7 @@ fn number(value: f64, digits: u32) -> Value {
 
 /// Saves a value of an option in a chart's style, or takes it out when there is none or it is the
 /// default, so only what differs from the default is kept.
+#[cfg(test)]
 pub(crate) fn set(style: &mut BTreeMap<String, Value>, id: &str, value: Option<Value>) {
     match (option(id), value) {
         (Some(option), Some(value)) if !is_default(option, &value) => {

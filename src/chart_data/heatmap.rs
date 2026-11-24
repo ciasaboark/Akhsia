@@ -69,7 +69,6 @@ pub(crate) fn heatmap_input_with_entries<'a>(
         title: String::new(),
         style: crate::chart_style::apply(chart_type, &chart.style),
         background: chart.background_color.clone(),
-        ..Default::default()
     };
     Some((ChartInput::Heatmap(input), Vec::new()))
 }

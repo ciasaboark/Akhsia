@@ -220,7 +220,6 @@ fn new_start(last: Option<f64>, scale: Scale) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use relm4::gtk::prelude::*;
 
     #[test]
     fn a_threshold_at_or_beyond_an_end_of_the_scale_is_not_drawn() {

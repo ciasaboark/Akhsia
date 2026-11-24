@@ -95,6 +95,7 @@ pub(crate) fn draw_placeholder(cr: &cairo::Context, x: f64, y: f64, width: f64, 
 
 /// Draws a placeholder like [`draw_placeholder`], with a second line that says what is wrong. Only the
 /// page editor passes one, since the person editing is the one who can fix it.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_placeholder_with_detail(
     cr: &cairo::Context,
     x: f64,

@@ -155,7 +155,7 @@ fn prepare<'a>(chart: &ChartObjectV1, results: &dyn Fn(&str) -> Option<&'a Query
     for series in &chart.series {
         match results(&series.query_key()) {
             Some(result) => key.push_str(&result_signature(result)),
-            None => key.push_str("-"),
+            None => key.push('-'),
         }
     }
     if let Some(found) = PREPARED.with(|cache| cache.borrow().iter().find(|(known, _)| *known == key).map(|(_, prepared)| prepared.clone())) {

@@ -28,10 +28,15 @@ use crate::ui::workspace::page_layout::editor::{
 /// The label of the row that asks for no chart type.
 const NO_CHART_TYPE: &str = "Choose a chart type";
 
+/// Something told when a chart's style is edited without the panel being built again.
+type StyleWatcher = Rc<dyn Fn(&ChartObjectV1)>;
+type StyleWatchers = Rc<RefCell<Vec<StyleWatcher>>>;
+
 /// Builds the inspector controls for a chart page object.
 ///
 /// `component` is the part of the chart selected in the page components list, if one is; the
 /// panel then belongs to that part and not to the whole chart.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn build_chart_inspector(
     host: &gtk::Box,
     state: Rc<RefCell<EditorViewportState>>,
@@ -71,11 +76,11 @@ pub(crate) fn build_chart_inspector(
         host.append(&group_panel(group, &chart, &context));
         return;
     }
-    if let Some((series_id, key)) = entry {
-        if let Some(series) = chart.series.iter().find(|series| series.id == series_id) {
-            host.append(&entry_panel(&chart, series, &key, &context));
-            return;
-        }
+    if let Some((series_id, key)) = entry
+        && let Some(series) = chart.series.iter().find(|series| series.id == series_id)
+    {
+        host.append(&entry_panel(&chart, series, &key, &context));
+        return;
     }
     if let Some(series) = series_id.and_then(|id| chart.series.iter().find(|series| series.id == id)) {
         host.append(&series_panel(&chart, series, &context));
@@ -241,7 +246,7 @@ struct SeriesContext {
     /// What the panel wants told when the chart's style is edited without the panel being built
     /// again, such as the Reset style button, which is only there to press when it would change
     /// something.
-    style_watchers: Rc<RefCell<Vec<Rc<dyn Fn(&ChartObjectV1)>>>>,
+    style_watchers: StyleWatchers,
 }
 
 impl SeriesContext {
@@ -292,7 +297,7 @@ impl SeriesContext {
             _ => None,
         });
         if let Some(chart) = chart {
-            let watchers: Vec<Rc<dyn Fn(&ChartObjectV1)>> = self.style_watchers.borrow().clone();
+            let watchers: Vec<StyleWatcher> = self.style_watchers.borrow().clone();
             for watcher in watchers {
                 watcher(&chart);
             }
@@ -524,10 +529,10 @@ fn entry_color_row(chart: &ChartObjectV1, series: &ChartSeriesV1, key: &str, con
     // What the entry would be drawn in with no colour of its own.
     let automatic = {
         let mut without = chart.clone();
-        if let Some(entry) = without.series.iter_mut().find(|known| known.id == series.id) {
-            if let Some(entry) = entry.entries.get_mut(key) {
-                entry.color = None;
-            }
+        if let Some(entry) = without.series.iter_mut().find(|known| known.id == series.id)
+            && let Some(entry) = entry.entries.get_mut(key)
+        {
+            entry.color = None;
         }
         context.drawn_colors(&without).get(&(series.id.clone(), key.to_string())).cloned()
     };
@@ -844,10 +849,10 @@ fn entry_panel(chart: &ChartObjectV1, series: &ChartSeriesV1, key: &str, context
             let (context, series_id, key) = (context.clone(), series.id.clone(), key.to_string());
             Rc::new(move |option| {
                 context.change(|chart| {
-                    if let Some(series) = chart.series.iter_mut().find(|series| series.id == series_id) {
-                        if let Some(entry) = series.entries.get_mut(&key) {
-                            crate::chart_style::set_series_override(&mut entry.style, option, None);
-                        }
+                    if let Some(series) = chart.series.iter_mut().find(|series| series.id == series_id)
+                        && let Some(entry) = series.entries.get_mut(&key)
+                    {
+                        crate::chart_style::set_series_override(&mut entry.style, option, None);
                     }
                 })
             })

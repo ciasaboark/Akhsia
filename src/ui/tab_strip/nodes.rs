@@ -2,7 +2,7 @@
 //! tab strip: `tabbar`, `tabbox`, `tabboxchild` and `tab`. A widget can only take another
 //! node name by being a class of its own, which is all these are.
 
-use relm4::gtk::{self, glib, prelude::*, subclass::prelude::*};
+use relm4::gtk::{self, glib, subclass::prelude::*};
 
 macro_rules! node_box {
     ($module:ident, $name:ident, $gtype:literal, $css:literal) => {

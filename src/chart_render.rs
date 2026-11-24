@@ -566,6 +566,7 @@ pub(crate) fn sample_histogram_chart() -> AxisChartInput {
 
 /// Returns the data a chart shows before it has columns of its own, so a new chart is something to
 /// look at, and so a template (which has no query) has a chart to place.
+#[cfg(test)]
 pub(crate) fn sample_axis_chart() -> AxisChartInput {
     AxisChartInput {
         categories: ["Jan", "Feb", "Mar", "Apr", "May", "Jun"].map(String::from).to_vec(),
