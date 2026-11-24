@@ -408,12 +408,7 @@ fn build_analytics_page(settings: &AppSettings, on_change: &OnChange) -> adw::Pr
         .build();
     let group = adw::PreferencesGroup::builder()
         .title("Analytics")
-        .description(
-            "When Akhsia crashes or hits an unexpected error, a report can be sent to the developers so that it can be \
-             fixed. A report has the version, the operating system and where in the program it happened. Your name, \
-             the name of this computer and the folders under your home folder are taken out first. Reports, queries, \
-             connections and files are never sent. Nothing is sent unless this is turned on.",
-        )
+        .description("Send crash reports to the developers so they can be fixed. Your name, computer name and files are never included.")
         .build();
     group.add(&switch_row("Send analytics", "analytics.enabled", settings.analytics.enabled, on_change));
     group.add(&analytics_id_row(&settings.analytics.tracking_id, on_change));
