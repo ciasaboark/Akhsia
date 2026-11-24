@@ -5,7 +5,7 @@ use crate::locale_format::format_count;
 use crate::state::QueryResult;
 
 use super::super::ExportValues;
-use super::super::progress::{ProgressSink, rows_between_reports};
+use super::super::progress::{CANCELLED_MESSAGE, ProgressSink, rows_between_reports};
 use super::options::CsvExportOptions;
 
 /// Writes one query result as CSV to the supplied path.
@@ -33,11 +33,19 @@ pub(crate) fn export_query_result_to_csv_with_progress(
         .map_err(|error| format!("Unable to create CSV export {}: {error}", path.display()))?;
 
     let values = if options.raw_values { ExportValues::Raw } else { ExportValues::Formatted(formats) };
-    write_query_result_csv(&mut writer, query_result, options, values, progress)?;
-    progress.report_line("Finishing the file…");
-    writer
-        .flush()
-        .map_err(|error| format!("Unable to finish CSV export {}: {error}", path.display()))
+    let written = write_query_result_csv(&mut writer, query_result, options, values, progress).and_then(|()| {
+        progress.report_line("Finishing the file…");
+        writer
+            .flush()
+            .map_err(|error| format!("Unable to finish CSV export {}: {error}", path.display()))
+    });
+    // An export that was given up on leaves no half-written file behind.
+    if progress.is_cancelled() {
+        drop(writer);
+        let _ = std::fs::remove_file(path);
+        return Err(CANCELLED_MESSAGE.to_string());
+    }
+    written
 }
 
 /// Writes one query result as CSV to any writer.
@@ -63,6 +71,9 @@ fn write_query_result_csv<W: std::io::Write>(
     let total = query_result.rows.len();
     let between_reports = rows_between_reports(total);
     for (index, row) in query_result.rows.iter().enumerate() {
+        if index % between_reports == 0 && progress.is_cancelled() {
+            return Err(CANCELLED_MESSAGE.to_string());
+        }
         if index % between_reports == 0 && progress.is_listening() {
             progress.report_line(format!("Writing row {} of {}…", format_count(index + 1), format_count(total)));
         }
@@ -137,6 +148,18 @@ mod tests {
                 .expect("System clock should be after UNIX epoch for temp filenames.")
                 .as_nanos()
         ))
+    }
+
+    #[test]
+    fn a_csv_export_that_is_given_up_on_leaves_no_file() {
+        use crate::export::progress::{CANCELLED_MESSAGE, ExportCancel, ProgressSink};
+        let path = std::env::temp_dir().join(format!("akhsia-csv-cancel-{}.csv", uuid::Uuid::new_v4()));
+        let cancel = ExportCancel::new();
+        cancel.cancel();
+        let (sender, _receiver) = std::sync::mpsc::channel();
+        let outcome = super::export_query_result_to_csv_with_progress(&path, &sample_query_result(), &CsvExportOptions::default(), &Default::default(), &ProgressSink::with_cancel(sender, cancel));
+        assert_eq!(outcome, Err(CANCELLED_MESSAGE.to_string()));
+        assert!(!path.exists());
     }
 
     #[test]

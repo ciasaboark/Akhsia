@@ -718,6 +718,13 @@ impl AkhExportDialog {
         }
     }
 
+    /// Takes the progress dialog away, for an export that is over and whose window is about to close.
+    pub(crate) fn dismiss_progress(&self) {
+        if let Some(progress) = self.progress.borrow_mut().take() {
+            progress.dismiss();
+        }
+    }
+
     /// Lets the export that is about to begin be stopped from its progress dialog.
     pub(crate) fn set_export_cancel(&self, cancel: Option<crate::export::progress::ExportCancel>) {
         *self.export_cancel.borrow_mut() = cancel;

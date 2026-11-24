@@ -190,9 +190,9 @@ fn build_export_continuation(
                 }
             });
 
-            // A PDF export can be stopped from its progress dialog, and the others are over too quickly to need it.
+            // Any export can be stopped from its progress dialog.
             let cancel = ExportCancel::new();
-            export_dialog.set_export_cancel((request.format() == ExportFormat::Pdf).then(|| cancel.clone()));
+            export_dialog.set_export_cancel(Some(cancel.clone()));
             export_dialog.set_export_busy_state(true);
             on_accept(path, request, export_settings, result_sender, cancel);
         },
@@ -284,6 +284,8 @@ fn handle_export_result<W: IsA<gtk::Window>>(
 ) {
     match result {
         Ok(()) => {
+            // The progress dialog is a window of its own, so it does not go with the export window.
+            dialog.dismiss_progress();
             dialog.window().close();
             if reveal_requested {
                 reveal_path(target_path);
@@ -467,6 +469,28 @@ mod tests {
             revealed_paths.borrow().is_empty(),
             "The export result handler should not reveal the file when the checkbox is unchecked."
         );
+    }
+
+    /// The progress dialog is a window of its own, so a finished export has to take it away with the export window.
+    #[gtk::test]
+    fn a_finished_export_takes_its_progress_dialog_away() {
+        let parent = gtk::Window::builder().build();
+        let dialog = AkhExportDialog::new();
+        dialog.show_modal(&parent);
+        dialog.set_export_busy_state(true);
+        let progress = dialog.progress_dialog().unwrap();
+        let context = glib::MainContext::default();
+        for _ in 0..100 {
+            while context.iteration(false) {}
+            if progress.is_presented() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(progress.is_presented(), "a slow export shows it");
+
+        handle_export_result(&dialog, &parent, Path::new("/tmp/akhsia-export-report.xlsx"), false, Ok(()), |_| {});
+        assert!(!progress.is_presented(), "and it goes when the export is over");
     }
 
     /// Verifies successful exports reveal the file when the option is enabled.

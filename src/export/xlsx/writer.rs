@@ -4,7 +4,7 @@ use crate::locale_format::format_count;
 use crate::state::QueryResult;
 
 use super::super::ExportValues;
-use super::super::progress::{ProgressSink, rows_between_reports};
+use super::super::progress::{CANCELLED_MESSAGE, ProgressSink, rows_between_reports};
 
 /// Describes one worksheet that should be written into an XLSX workbook.
 pub(crate) struct XlsxWorksheetExport<'a> {
@@ -61,6 +61,9 @@ pub(crate) fn export_query_results_to_xlsx_with_progress(
         let total = worksheet_export.query_result.rows.len();
         let between_reports = rows_between_reports(total);
         for (row_index, row) in worksheet_export.query_result.rows.iter().enumerate() {
+            if row_index % between_reports == 0 && progress.is_cancelled() {
+                return Err(CANCELLED_MESSAGE.to_string());
+            }
             if row_index % between_reports == 0 && progress.is_listening() {
                 progress.report_line(format!("Writing {sheet_name}, row {} of {}…", format_count(row_index + 1), format_count(total)));
             }
@@ -73,10 +76,19 @@ pub(crate) fn export_query_results_to_xlsx_with_progress(
         }
     }
 
+    if progress.is_cancelled() {
+        return Err(CANCELLED_MESSAGE.to_string());
+    }
     progress.report_line("Saving the workbook…");
-    workbook
+    let saved = workbook
         .save(path)
-        .map_err(|error| format!("Unable to write XLSX export {}: {error}", path.display()))
+        .map_err(|error| format!("Unable to write XLSX export {}: {error}", path.display()));
+    // Saving cannot be interrupted, so an export given up on meanwhile is taken back afterwards.
+    if progress.is_cancelled() {
+        let _ = std::fs::remove_file(path);
+        return Err(CANCELLED_MESSAGE.to_string());
+    }
+    saved
 }
 
 /// Returns a unique Excel-safe sheet name for one worksheet.
@@ -191,6 +203,21 @@ mod tests {
         assert!(lines.iter().any(|line| line == "Writing Returns, row 1 of 2…"));
         assert_eq!(lines.last().unwrap(), "Saving the workbook…");
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn an_xlsx_export_that_is_given_up_on_leaves_no_file() {
+        use crate::export::ExportValues;
+        use crate::export::progress::{CANCELLED_MESSAGE, ExportCancel, ProgressSink};
+        let result = sample_query_result();
+        let worksheets = [XlsxWorksheetExport { name: String::from("Sales"), query_result: &result }];
+        let path = std::env::temp_dir().join(format!("akhsia-xlsx-cancel-{}.xlsx", uuid::Uuid::new_v4()));
+        let cancel = ExportCancel::new();
+        cancel.cancel();
+        let (sender, _receiver) = std::sync::mpsc::channel();
+        let outcome = super::export_query_results_to_xlsx_with_progress(&path, &worksheets, ExportValues::Raw, &ProgressSink::with_cancel(sender, cancel));
+        assert_eq!(outcome, Err(CANCELLED_MESSAGE.to_string()));
+        assert!(!path.exists());
     }
 
     #[test]
