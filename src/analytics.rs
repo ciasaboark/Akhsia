@@ -3,7 +3,7 @@
 //! Nothing is sent unless the user turned on "Send analytics" in the preferences. Events say only that something
 //! happened (for now, that the program started) with the version and operating system. They carry the analytics ID,
 //! a random number that says nothing about the user and that the user can replace. The address of the computer is
-//! not used to guess a location. Builds made for development send nothing, like crash reports.
+//! neither kept nor used to guess a location. Builds made for development send nothing, like crash reports.
 
 use std::sync::Mutex;
 
@@ -13,6 +13,9 @@ use crate::app_settings::AnalyticsSettings;
 
 /// Identifies the project. It only lets a program send to the project, not read from it, so it is not a secret.
 const PROJECT_KEY: &str = "phc_ojXRQvqE7sBi67Vz5MmrkRnT2vFAeyhCgBRwVFqYoN4k";
+
+/// Sent as the address of every event, in place of the real one.
+const NO_ADDRESS: &str = "0.0.0.0";
 
 /// Analytics while it is on: the client, and the analytics ID its events carry.
 struct Running {
@@ -41,11 +44,19 @@ pub(crate) fn apply(settings: &AnalyticsSettings) {
         return;
     }
     let Some(client) = new_client() else { return };
-    let mut event = Event::new("app_started", settings.tracking_id.as_str());
+    client.capture(event("app_started", &settings.tracking_id));
+    *running = Some(Running { client, tracking_id: settings.tracking_id.clone() });
+}
+
+/// Makes an event that carries the analytics ID, the version and the operating system, and no address.
+fn event(name: &str, tracking_id: &str) -> Event {
+    let mut event = Event::new(name, tracking_id);
+    // PostHog takes the address of the sender for the event unless the event brings one, so it brings one that
+    // names no one. Turning off the GeoIP lookup alone would still keep the real address.
+    let _ = event.insert_prop("$ip", NO_ADDRESS);
     let _ = event.insert_prop("version", env!("CARGO_PKG_VERSION"));
     let _ = event.insert_prop("os", std::env::consts::OS);
-    client.capture(event);
-    *running = Some(Running { client, tracking_id: settings.tracking_id.clone() });
+    event
 }
 
 /// Sends what is still waiting. Called when the program ends, so the last events are not lost.
@@ -72,6 +83,12 @@ fn new_client() -> Option<posthog::Client> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn events_replace_the_address_of_the_sender() {
+        let event = event("app_started", "7b0f4a56-1f0a-4a47-9d52-2a3f6f5c8b11");
+        assert_eq!(event.properties().get("$ip"), Some(&serde_json::json!(NO_ADDRESS)));
+    }
 
     #[test]
     fn tests_never_send_analytics() {
