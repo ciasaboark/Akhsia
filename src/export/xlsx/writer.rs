@@ -4,7 +4,7 @@ use crate::locale_format::format_count;
 use crate::state::QueryResult;
 
 use super::super::ExportValues;
-use super::super::progress::{CANCELLED_MESSAGE, ProgressSink, rows_between_reports};
+use super::super::progress::{CANCELLED_MESSAGE, ExportStatus, ProgressSink, rows_between_reports};
 
 /// Describes one worksheet that should be written into an XLSX workbook.
 pub(crate) struct XlsxWorksheetExport<'a> {
@@ -65,7 +65,12 @@ pub(crate) fn export_query_results_to_xlsx_with_progress(
                 return Err(CANCELLED_MESSAGE.to_string());
             }
             if row_index % between_reports == 0 && progress.is_listening() {
-                progress.report_line(format!("Writing {sheet_name}, row {} of {}…", format_count(row_index + 1), format_count(total)));
+                progress.report(ExportStatus {
+                    lines: vec![
+                        sheets_done_line(index, worksheets.len()),
+                        format!("Writing {sheet_name}, row {} of {}…", format_count(row_index + 1), format_count(total)),
+                    ],
+                });
             }
             let worksheet_row = (row_index + 1) as u32;
             for (column_index, value) in row.values.iter().enumerate() {
@@ -79,7 +84,7 @@ pub(crate) fn export_query_results_to_xlsx_with_progress(
     if progress.is_cancelled() {
         return Err(CANCELLED_MESSAGE.to_string());
     }
-    progress.report_line("Saving the workbook…");
+    progress.report(ExportStatus { lines: vec![sheets_done_line(worksheets.len(), worksheets.len()), String::from("Saving the workbook…")] });
     let saved = workbook
         .save(path)
         .map_err(|error| format!("Unable to write XLSX export {}: {error}", path.display()));
@@ -89,6 +94,11 @@ pub(crate) fn export_query_results_to_xlsx_with_progress(
         return Err(CANCELLED_MESSAGE.to_string());
     }
     saved
+}
+
+/// The headline of the progress: how many of the sheets are written.
+fn sheets_done_line(done: usize, total: usize) -> String {
+    format!("Total progress: {} of {} {}", format_count(done), format_count(total), if total == 1 { "sheet" } else { "sheets" })
 }
 
 /// Returns a unique Excel-safe sheet name for one worksheet.
@@ -198,10 +208,10 @@ mod tests {
         let path = std::env::temp_dir().join(format!("akhsia-xlsx-progress-{}.xlsx", uuid::Uuid::new_v4()));
         let (sender, receiver) = std::sync::mpsc::channel();
         super::export_query_results_to_xlsx_with_progress(&path, &worksheets, ExportValues::Raw, &ProgressSink::new(sender)).unwrap();
-        let lines: Vec<String> = receiver.try_iter().filter_map(|event| if let ExportEvent::Progress(status) = event { status.lines.into_iter().next() } else { None }).collect();
-        assert_eq!(lines.first().unwrap(), "Writing Sales, row 1 of 2…");
-        assert!(lines.iter().any(|line| line == "Writing Returns, row 1 of 2…"));
-        assert_eq!(lines.last().unwrap(), "Saving the workbook…");
+        let statuses: Vec<Vec<String>> = receiver.try_iter().filter_map(|event| if let ExportEvent::Progress(status) = event { Some(status.lines) } else { None }).collect();
+        assert_eq!(statuses.first().unwrap(), &["Total progress: 0 of 2 sheets", "Writing Sales, row 1 of 2…"]);
+        assert!(statuses.iter().any(|lines| lines == &["Total progress: 1 of 2 sheets", "Writing Returns, row 1 of 2…"]));
+        assert_eq!(statuses.last().unwrap(), &["Total progress: 2 of 2 sheets", "Saving the workbook…"]);
         let _ = std::fs::remove_file(&path);
     }
 
