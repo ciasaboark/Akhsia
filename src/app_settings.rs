@@ -41,8 +41,18 @@ pub(crate) struct AppSettings {
     pub(crate) export_dialog: ExportDialogSettings,
     /// The colors the user saved or used, and where the color picker was left.
     pub(crate) colors: ColorSettings,
+    /// What the user allows to be sent off this machine.
+    pub(crate) privacy: PrivacySettings,
     /// Stores the saved DSN-less connection definitions.
     pub(crate) connection_profiles: Vec<ConnectionProfile>,
+}
+
+/// What the user has allowed to leave this machine. Nothing is sent until they say so.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub(crate) struct PrivacySettings {
+    /// Whether crashes and unexpected errors may be reported to the developers.
+    pub(crate) crash_reports: bool,
 }
 
 impl Default for AppSettings {
@@ -57,6 +67,7 @@ impl Default for AppSettings {
             files: FileSettings::default(),
             export_dialog: ExportDialogSettings::default(),
             colors: ColorSettings::default(),
+            privacy: PrivacySettings::default(),
             connection_profiles: Vec::new(),
         }
     }
@@ -685,6 +696,7 @@ fn get_preference_value(settings: &AppSettings, key: &str) -> Option<PreferenceV
         "scheduler.start_at_login" => {
             Some(PreferenceValue::Bool(settings.scheduler.start_at_login))
         }
+        "privacy.crash_reports" => Some(PreferenceValue::Bool(settings.privacy.crash_reports)),
         "notifications.job_started" => {
             Some(PreferenceValue::Bool(settings.notifications.job_started))
         }
@@ -781,6 +793,10 @@ fn apply_preference_value(
         }
         ("scheduler.start_at_login", PreferenceValue::Bool(value)) => {
             settings.scheduler.start_at_login = value;
+            Ok(())
+        }
+        ("privacy.crash_reports", PreferenceValue::Bool(value)) => {
+            settings.privacy.crash_reports = value;
             Ok(())
         }
         ("notifications.job_started", PreferenceValue::Bool(value)) => {
@@ -934,6 +950,7 @@ fn is_known_preference_key(key: &str) -> bool {
         "scheduler.enabled"
             | "scheduler.tray_enabled"
             | "scheduler.start_at_login"
+            | "privacy.crash_reports"
             | "notifications.job_started"
             | "notifications.job_completed"
             | "notifications.job_failed"
@@ -1085,6 +1102,7 @@ fn read_legacy_settings_file(path: &Path) -> Result<AppSettings, String> {
         files: FileSettings::default(),
         export_dialog: ExportDialogSettings::default(),
         colors: ColorSettings::default(),
+        privacy: PrivacySettings::default(),
         connection_profiles: settings.connection_profiles,
     })
 }
@@ -1125,6 +1143,22 @@ mod tests {
         assert!(store.settings().scheduler.enabled);
         assert!(!store.settings().notifications.job_failed);
         assert_eq!(store.settings().formats.strings,strings);
+        fs::remove_file(path).unwrap();
+    }
+
+    /// Nothing is sent off the machine until the user has said so, and what they said is kept.
+    #[test]
+    fn crash_reports_are_off_until_the_user_turns_them_on() {
+        assert!(!super::AppSettings::default().privacy.crash_reports);
+        assert!(!super::parse_settings_json("{}").expect("loads").privacy.crash_reports);
+        assert!(!super::parse_settings_json(r#"{"privacy":{"crash_reports":"yes"}}"#).map_or(false, |settings| settings.privacy.crash_reports));
+        let path = std::env::temp_dir().join(format!("akhsia-privacy-{}.json", uuid::Uuid::new_v4()));
+        let mut store = PreferenceStore::open_at(path.clone()).unwrap();
+        assert!(store.has("privacy.crash_reports"));
+        assert_eq!(store.get("privacy.crash_reports"), Some(PreferenceValue::Bool(false)));
+        store.set("privacy.crash_reports", PreferenceValue::Bool(true)).unwrap();
+        let store = PreferenceStore::open_at(path.clone()).unwrap();
+        assert!(store.settings().privacy.crash_reports);
         fs::remove_file(path).unwrap();
     }
 

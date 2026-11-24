@@ -62,6 +62,7 @@ pub(crate) fn show_preferences_window<F>(
     dialog.add(&build_formats_page(&settings.formats, on_change.clone()));
     dialog.add(&build_scheduler_page(&settings, &on_change));
     dialog.add(&build_notifications_page(&settings, &on_change));
+    dialog.add(&build_privacy_page(&settings, &on_change));
     if is_appimage_build() {
         dialog.add(&build_desktop_integration_page(&settings, Rc::new(on_install_desktop_integration), Rc::new(on_set_default_desktop_application)));
     }
@@ -399,8 +400,67 @@ fn build_notifications_page(settings: &AppSettings, on_change: &OnChange) -> adw
     page
 }
 
+/// Builds the Privacy page: what may be sent off this machine, which is nothing until the user allows it.
+fn build_privacy_page(settings: &AppSettings, on_change: &OnChange) -> adw::PreferencesPage {
+    let page = adw::PreferencesPage::builder()
+        .title("Privacy")
+        .icon_name("preferences-system-privacy-symbolic")
+        .build();
+    let group = adw::PreferencesGroup::builder()
+        .title("Crash Reports")
+        .description(
+            "When Akhsia crashes or hits an unexpected error, a report can be sent to the developers so that it can be \
+             fixed. A report has the version, the operating system and where in the program it happened. Your name, \
+             the name of this computer and the folders under your home folder are taken out first. Reports, queries, \
+             connections and files are never sent. Nothing is sent unless this is turned on.",
+        )
+        .build();
+    group.add(&switch_row("Send crash reports", "privacy.crash_reports", settings.privacy.crash_reports, on_change));
+    page.add(&group);
+    page
+}
+
 /// Warns only for an enabled tray preference, using the same host check as tray creation.
 fn update_tray_warning(icon:&gtk::Image,enabled:bool){
     let error=enabled.then(crate::system_tray::support_error).flatten();
     icon.set_tooltip_text(error.as_deref());icon.set_visible(error.is_some());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Finds the first switch row below a widget.
+    fn first_switch(widget: &gtk::Widget) -> Option<adw::SwitchRow> {
+        if let Ok(row) = widget.clone().downcast::<adw::SwitchRow>() {
+            return Some(row);
+        }
+        let mut child = widget.first_child();
+        while let Some(next) = child {
+            if let Some(found) = first_switch(&next) {
+                return Some(found);
+            }
+            child = next.next_sibling();
+        }
+        None
+    }
+
+    #[gtk::test]
+    fn crash_reports_start_off_and_turning_them_on_is_passed_on() {
+        let asked: Rc<RefCell<Vec<(String, PreferenceValue)>>> = Rc::default();
+        let on_change: OnChange = {
+            let asked = asked.clone();
+            Rc::new(move |key, value| asked.borrow_mut().push((key, value)))
+        };
+        let page = build_privacy_page(&AppSettings::default(), &on_change);
+        let row = first_switch(page.upcast_ref()).expect("a switch");
+        assert_eq!(row.title(), "Send crash reports");
+        assert!(!row.is_active(), "nothing is sent until the user says so");
+        row.set_active(true);
+        assert_eq!(*asked.borrow(), vec![("privacy.crash_reports".to_string(), PreferenceValue::Bool(true))]);
+        let mut allowed = AppSettings::default();
+        allowed.privacy.crash_reports = true;
+        let page = build_privacy_page(&allowed, &on_change);
+        assert!(first_switch(page.upcast_ref()).expect("a switch").is_active(), "and it shows what was chosen");
+    }
 }
