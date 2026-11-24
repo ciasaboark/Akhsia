@@ -54,10 +54,44 @@ pub(crate) struct PreparedRun {
     configuration: JobConfiguration,
     snapshot_path: PathBuf,
     filename: String,
+    /// How long preparing the run took, for analytics.
+    prepare_duration: std::time::Duration,
 }
 
 /// Resolves prompts and checks all queries against both saved and actual backend dialects.
 pub(crate) fn prepare(
+    snapshot_path: &Path,
+    configuration: JobConfiguration,
+    scheduled_at: i64,
+    profiles: &[ConnectionProfile],
+) -> Result<PreparedRun, String> {
+    let started = std::time::Instant::now();
+    let prepared = prepare_run(snapshot_path, configuration, scheduled_at, profiles);
+    let duration = started.elapsed();
+    match prepared {
+        Ok(mut prepared) => {
+            prepared.prepare_duration = duration;
+            Ok(prepared)
+        }
+        Err(error) => {
+            // A run that fails here never gets to `execute`, so it is told of here.
+            crate::analytics::track(
+                "schedule_run_finished",
+                serde_json::json!({
+                    "source": "scheduled",
+                    "result": "failed",
+                    "stage": "prepare",
+                    "duration_ms": crate::analytics::millis(duration),
+                    "prepare_ms": crate::analytics::millis(duration),
+                }),
+            );
+            Err(error)
+        }
+    }
+}
+
+/// Does the work of [`prepare`].
+fn prepare_run(
     snapshot_path: &Path,
     configuration: JobConfiguration,
     scheduled_at: i64,
@@ -120,6 +154,7 @@ pub(crate) fn prepare(
         configuration,
         snapshot_path: snapshot_path.to_path_buf(),
         filename,
+        prepare_duration: std::time::Duration::ZERO,
     })
 }
 
@@ -172,25 +207,58 @@ impl Drop for JobConnections {
 pub(crate) fn execute(prepared: PreparedRun, control: RunControl) -> Result<Vec<PathBuf>, String> {
     let started = std::time::Instant::now();
     let query_count = prepared.queries.len();
-    let result = execute_prepared(prepared, control);
+    let prepare = prepared.prepare_duration;
+    let mut steps = RunSteps::default();
+    let result = execute_prepared(prepared, control, &mut steps);
     crate::analytics::track(
         "schedule_run_finished",
         serde_json::json!({
+            "source": "scheduled",
             "result": match &result {
                 Ok(_) => "ok",
                 Err(message) if message == "Run cancelled." => "cancelled",
                 Err(_) => "failed",
             },
-            "duration_ms": crate::analytics::millis(started.elapsed()),
+            "duration_ms": crate::analytics::millis(started.elapsed() + prepare),
+            "prepare_ms": crate::analytics::millis(prepare),
+            "queries_ms": crate::analytics::millis(steps.queries.iter().map(|query| query.duration).sum()),
+            "query_durations_ms": steps.queries.iter().map(|query| crate::analytics::millis(query.duration)).collect::<Vec<_>>(),
+            "query_row_counts": steps.queries.iter().map(|query| query.rows).collect::<Vec<_>>(),
+            "output_ms": steps.output.map(crate::analytics::millis),
             "query_count": query_count,
             "file_count": result.as_ref().map_or(0, Vec::len),
+            "stage": if result.is_ok() { "done" } else { steps.stage() },
         }),
     );
     result
 }
 
+/// How long each step of a run took, as far as the run got.
+#[derive(Default)]
+struct RunSteps {
+    /// Each query that was run to its end.
+    queries: Vec<QueryStep>,
+    /// Writing the output files, if the run got that far.
+    output: Option<std::time::Duration>,
+    /// All queries were run.
+    queries_done: bool,
+}
+
+/// One query of a run.
+struct QueryStep {
+    duration: std::time::Duration,
+    rows: usize,
+}
+
+impl RunSteps {
+    /// Where a run that failed was when it did.
+    fn stage(&self) -> &'static str {
+        if self.queries_done { "output" } else { "queries" }
+    }
+}
+
 /// Does the work of [`execute`].
-fn execute_prepared(prepared: PreparedRun, control: RunControl) -> Result<Vec<PathBuf>, String> {
+fn execute_prepared(prepared: PreparedRun, control: RunControl, steps: &mut RunSteps) -> Result<Vec<PathBuf>, String> {
     let PreparedRun {
         report,
         values: _,
@@ -198,11 +266,13 @@ fn execute_prepared(prepared: PreparedRun, control: RunControl) -> Result<Vec<Pa
         configuration,
         snapshot_path,
         filename,
+        prepare_duration: _,
     } = prepared;
     let connections = JobConnections(ConnectionManager::default());
     let profiles: Vec<_> = queries.iter().map(|query| query.profile.clone()).collect();
     let mut results: Vec<Option<Arc<QueryResult>>> = vec![None; report.queries.len()];
     for prepared in queries {
+        let query_started = std::time::Instant::now();
         if control.is_cancelled() {
             return Err("Run cancelled.".into());
         }
@@ -251,18 +321,23 @@ fn execute_prepared(prepared: PreparedRun, control: RunControl) -> Result<Vec<Pa
                 _ => (),
             }
         }
+        steps.queries.push(QueryStep { duration: query_started.elapsed(), rows: result.row_count });
         results[prepared.index] = Some(Arc::new(result.finish()));
         *control.query.lock().expect("Run cancellation mutex") = None;
     }
     if control.is_cancelled() {
         return Err("Run cancelled.".into());
     }
-    configuration.output.execute(
+    steps.queries_done = true;
+    let output_started = std::time::Instant::now();
+    let written = configuration.output.execute(
         &filename,
         &report,
         &profiles,
         &results,
         &snapshot_path,
         &control,
-    )
+    );
+    steps.output = Some(output_started.elapsed());
+    written
 }

@@ -55,6 +55,19 @@ impl ApplicationServices {
                     let _ = startup_services
                         .database
                         .set(Arc::new(Mutex::new(database)));
+                    // How many scheduled jobs there are, for analytics; nothing about what they are.
+                    let counted = startup_services.database();
+                    startup_services.runtime.spawn(async move {
+                        if let Ok(jobs) = counted.lock().await.jobs().await {
+                            crate::analytics::track(
+                                "scheduled_jobs",
+                                serde_json::json!({
+                                    "job_count": jobs.len(),
+                                    "enabled_job_count": jobs.iter().filter(|job| job.enabled).count(),
+                                }),
+                            );
+                        }
+                    });
                     if let Ok(directory) = directory {
                         install_template_catalog(&startup_services, directory.join("templates"));
                     }

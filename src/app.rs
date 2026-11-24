@@ -4783,6 +4783,7 @@ impl AppModel {
                 crate::analytics::track(
                     "query_finished",
                     serde_json::json!({
+                        "source": "interactive",
                         "result": "ok",
                         "driver": driver,
                         "duration_ms": duration_ms,
@@ -4860,6 +4861,7 @@ impl AppModel {
                 crate::analytics::track(
                     "query_finished",
                     serde_json::json!({
+                        "source": "interactive",
                         "result": "failed",
                         "driver": driver,
                         "cause": kind.map_or("other", |kind| match kind {
@@ -4930,7 +4932,7 @@ impl AppModel {
             ReportExecutionUpdate::QueryCancelled => {
                 crate::analytics::track(
                     "query_finished",
-                    serde_json::json!({ "result": "cancelled", "driver": driver }),
+                    serde_json::json!({ "source": "interactive", "result": "cancelled", "driver": driver }),
                 );
                 self.inflight_results.remove(&result_key);
                 self.inflight_query_indices.remove(&event_key);
