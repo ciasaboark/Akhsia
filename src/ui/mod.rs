@@ -18,6 +18,7 @@ pub(crate) mod format_preferences;
 mod font_style_widget;
 pub(crate) mod icon_dialog;
 mod main_toolbar;
+pub(crate) mod toolbar_dividers;
 mod manage_connections;
 mod manage_prompts;
 mod menu_bar;

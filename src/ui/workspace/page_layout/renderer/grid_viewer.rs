@@ -1485,6 +1485,7 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
     toolbar.append(&selector);
     toolbar.append(&gtk::Separator::new(gtk::Orientation::Vertical));
     toolbar.append(zoom_bar.widget());
+    crate::ui::toolbar_dividers::keep_dividers_single(&toolbar);
     root.append(&toolbar);
     root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
 
