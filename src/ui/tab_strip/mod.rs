@@ -862,13 +862,15 @@ impl TabStrip {
         wheel.set_propagation_phase(gtk::PropagationPhase::Capture);
         {
             let weak = weak.clone();
-            wheel.connect_scroll(move |_, dx, dy| {
+            wheel.connect_scroll(move |controller, dx, dy| {
                 let Some(strip) = weak.upgrade() else { return glib::Propagation::Proceed };
                 let delta = if dx.abs() > dy.abs() { dx } else { dy };
                 strip.stop_animation();
                 let adjustment = strip.scroller.hadjustment();
                 let max = (adjustment.upper() - adjustment.page_size()).max(0.0);
-                adjustment.set_value((adjustment.value() + delta * WHEEL_STEP_PX).clamp(0.0, max));
+                // A wheel reports clicks; a trackpad reports the pixels its fingers moved.
+                let distance = if controller.unit() == gdk::ScrollUnit::Wheel { delta * WHEEL_STEP_PX } else { delta };
+                adjustment.set_value((adjustment.value() + distance).clamp(0.0, max));
                 glib::Propagation::Stop
             });
         }
