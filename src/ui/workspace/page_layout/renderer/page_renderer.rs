@@ -189,6 +189,7 @@ mod tests {
         // Create a plan with multiple widgets
         let plan = PageRenderPlanV1 {
             report_title: "Test".to_string(),
+            document_info: Default::default(),
             assets: crate::state::ReportAssetsV1::default(),
             attachments: crate::state::ReportAttachmentsV1::default(),
             report_file_path: None,
@@ -285,6 +286,7 @@ page_set_name: String::new(),
         // Create a plan with multiple slices
         let plan = PageRenderPlanV1 {
             report_title: "Test".to_string(),
+            document_info: Default::default(),
             assets: crate::state::ReportAssetsV1::default(),
             attachments: crate::state::ReportAttachmentsV1::default(),
             report_file_path: None,
@@ -369,6 +371,7 @@ page_set_name: String::new(),
     fn shared_page_renderer_returns_error_for_invalid_page_targets() {
         let plan = PageRenderPlanV1 {
             report_title: "Test".to_string(),
+            document_info: Default::default(),
             assets: crate::state::ReportAssetsV1::default(),
             attachments: crate::state::ReportAttachmentsV1::default(),
             report_file_path: None,
@@ -405,6 +408,7 @@ page_set_name: String::new(),
     fn resolve_page_render_target_returns_the_matching_derived_page() {
         let plan = PageRenderPlanV1 {
             report_title: "Test".to_string(),
+            document_info: Default::default(),
             assets: crate::state::ReportAssetsV1::default(),
             attachments: crate::state::ReportAttachmentsV1::default(),
             report_file_path: None,
@@ -457,6 +461,7 @@ page_set_name: String::new(),
     fn resolve_page_render_target_rejects_missing_targets() {
         let plan = PageRenderPlanV1 {
             report_title: "Test".to_string(),
+            document_info: Default::default(),
             assets: crate::state::ReportAssetsV1::default(),
             attachments: crate::state::ReportAttachmentsV1::default(),
             report_file_path: None,
@@ -581,6 +586,7 @@ page_set_name: String::new(),
         // Create a plan with widgets that emit operations in a specific order
         let plan = PageRenderPlanV1 {
             report_title: "Test".to_string(),
+            document_info: Default::default(),
             assets: crate::state::ReportAssetsV1::default(),
             attachments: crate::state::ReportAttachmentsV1::default(),
             report_file_path: None,
@@ -649,6 +655,7 @@ page_set_name: String::new(),
         // Create a plan with a single widget
         let plan = PageRenderPlanV1 {
             report_title: "Test".to_string(),
+            document_info: Default::default(),
             assets: crate::state::ReportAssetsV1::default(),
             attachments: crate::state::ReportAttachmentsV1::default(),
             report_file_path: None,
@@ -703,6 +710,7 @@ page_set_name: String::new(),
         // Create a plan with multiple widgets
         let plan = PageRenderPlanV1 {
             report_title: "Test".to_string(),
+            document_info: Default::default(),
             assets: crate::state::ReportAssetsV1::default(),
             attachments: crate::state::ReportAttachmentsV1::default(),
             report_file_path: None,

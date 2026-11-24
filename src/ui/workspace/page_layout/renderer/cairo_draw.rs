@@ -1109,6 +1109,15 @@ pub(crate) fn render_plan_pages_to_pdf_observed(
     .map_err(export_error)?;
     // PDF 1.4 keeps page dictionaries readable and works with every viewer and printer driver.
     let _ = surface.restrict(cairo::PdfVersion::_1_4);
+    if !plan.report_title.trim().is_empty() {
+        let _ = surface.set_metadata(cairo::PdfMetadata::Title, plan.report_title.trim());
+    }
+    if let Some(author) = plan.document_info.author.as_deref().filter(|text| !text.trim().is_empty()) {
+        let _ = surface.set_metadata(cairo::PdfMetadata::Author, author.trim());
+    }
+    if let Some(subject) = plan.document_info.subject.as_deref().filter(|text| !text.trim().is_empty()) {
+        let _ = surface.set_metadata(cairo::PdfMetadata::Subject, subject.trim());
+    }
     {
         let cr = cairo::Context::new(&surface).map_err(export_error)?;
         for (index, page) in selected {
@@ -1274,6 +1283,7 @@ mod tests {
     fn pdf_export_rejects_an_empty_page_selection() {
         let plan = PageRenderPlanV1 {
             report_title: "Empty".to_string(),
+            document_info: Default::default(),
             assets: Default::default(),
             attachments: Default::default(),
             report_file_path: None,

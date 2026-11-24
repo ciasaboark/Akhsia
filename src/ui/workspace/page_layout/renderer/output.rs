@@ -56,6 +56,13 @@ pub(crate) fn plan_for_report(state: &crate::state::AppState, report: &OpenRepor
         &result_refs,
     )
     .ok()
+    .map(|mut plan| {
+        plan.document_info = super::render_plan::PdfDocumentInfo {
+            author: report.report.author.clone(),
+            subject: report.report.description.clone(),
+        };
+        plan
+    })
 }
 
 /// Tells the user why an output action could not start.

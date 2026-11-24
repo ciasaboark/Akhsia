@@ -184,11 +184,11 @@ fn render_with(
         documents.push(part.ok_or_else(|| error("a part was not drawn"))??);
     }
     sink.report_line("Merging documents…");
-    join_pdfs(documents)
+    join_pdfs(documents, plan)
 }
 
 /// Joins PDF documents, one after another, into one.
-pub(crate) fn join_pdfs(documents: Vec<Vec<u8>>) -> Result<Vec<u8>, PdfExportError> {
+pub(crate) fn join_pdfs(documents: Vec<Vec<u8>>, plan: &PageRenderPlanV1) -> Result<Vec<u8>, PdfExportError> {
     let mut next_id = 1u32;
     let mut pages: Vec<(ObjectId, Object)> = Vec::new();
     let mut objects: BTreeMap<ObjectId, Object> = BTreeMap::new();
@@ -243,9 +243,40 @@ pub(crate) fn join_pdfs(documents: Vec<Vec<u8>>) -> Result<Vec<u8>, PdfExportErr
     merged.objects.extend(objects);
     merged.trailer.set("Root", catalog_id);
     merged.max_id = next_id;
+    // What the pieces said about themselves went with their trailers; the document says it once.
+    let info = document_info_dictionary(plan);
+    if !info.is_empty() {
+        let info_id = merged.add_object(info);
+        merged.trailer.set("Info", info_id);
+    }
     let mut out = Vec::new();
     merged.save_to(&mut out).map_err(error)?;
     Ok(out)
+}
+
+/// The title, author and subject of the document, as the entries of its information dictionary.
+fn document_info_dictionary(plan: &PageRenderPlanV1) -> lopdf::Dictionary {
+    let mut info = lopdf::Dictionary::new();
+    let entries = [
+        ("Title", Some(plan.report_title.as_str())),
+        ("Author", plan.document_info.author.as_deref()),
+        ("Subject", plan.document_info.subject.as_deref()),
+    ];
+    for (key, value) in entries {
+        if let Some(text) = value.map(str::trim).filter(|text| !text.is_empty()) {
+            info.set(key, pdf_text_string(text));
+        }
+    }
+    info
+}
+
+/// A PDF text string: UTF-16 with a byte order mark, which any text can be written in.
+fn pdf_text_string(text: &str) -> Object {
+    let mut bytes = vec![0xFE, 0xFF];
+    for unit in text.encode_utf16() {
+        bytes.extend_from_slice(&unit.to_be_bytes());
+    }
+    Object::String(bytes, lopdf::StringFormat::Hexadecimal)
 }
 
 /// Takes the pages that are not wanted out of a finished PDF, keeping the pages at the zero-based positions in
@@ -306,6 +337,41 @@ mod tests {
 
     fn page_count(bytes: &[u8]) -> usize {
         Document::load_mem(bytes).expect("a valid PDF").get_pages().len()
+    }
+
+    /// The text of an entry of a PDF's information dictionary, decoded from UTF-16.
+    fn info_text(bytes: &[u8], key: &str) -> Option<String> {
+        let document = Document::load_mem(bytes).unwrap();
+        let info = document.trailer.get(b"Info").ok()?.as_reference().ok()?;
+        let Object::String(raw, _) = document.get_dictionary(info).ok()?.get(key.as_bytes()).ok()? else { return None };
+        let units: Vec<u16> = raw[2..].chunks_exact(2).map(|pair| u16::from_be_bytes([pair[0], pair[1]])).collect();
+        String::from_utf16(&units).ok()
+    }
+
+    #[test]
+    fn the_pdf_says_what_the_report_is_called_who_wrote_it_and_what_it_is_about() {
+        let mut plan = plan_of(3);
+        plan.report_title = "Quarterly sales \u{2013} r\u{e9}sum\u{e9}".to_string();
+        plan.document_info.author = Some("Jo Writer".to_string());
+        plan.document_info.subject = Some("Sales by region, for the board".to_string());
+        let bytes = render_plan_pages_to_pdf_parallel(&plan, None, &ProgressSink::none()).unwrap();
+        assert_eq!(info_text(&bytes, "Title").as_deref(), Some("Quarterly sales \u{2013} r\u{e9}sum\u{e9}"));
+        assert_eq!(info_text(&bytes, "Author").as_deref(), Some("Jo Writer"));
+        assert_eq!(info_text(&bytes, "Subject").as_deref(), Some("Sales by region, for the board"));
+        // Taking pages out for a print job keeps them.
+        let kept = keep_pages(&bytes, &[0, 2]).unwrap();
+        assert_eq!(info_text(&kept, "Title").as_deref(), Some("Quarterly sales \u{2013} r\u{e9}sum\u{e9}"));
+        assert_eq!(info_text(&kept, "Author").as_deref(), Some("Jo Writer"));
+    }
+
+    #[test]
+    fn a_report_without_an_author_or_description_has_neither_in_its_pdf() {
+        let mut plan = plan_of(2);
+        plan.report_title = "Plain".to_string();
+        let bytes = render_plan_pages_to_pdf_parallel(&plan, None, &ProgressSink::none()).unwrap();
+        assert_eq!(info_text(&bytes, "Title").as_deref(), Some("Plain"));
+        assert_eq!(info_text(&bytes, "Author"), None);
+        assert_eq!(info_text(&bytes, "Subject"), None);
     }
 
     #[test]

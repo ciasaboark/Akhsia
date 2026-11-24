@@ -156,6 +156,7 @@ mod tests {
     fn page_render_context_copies_plan_level_data_for_the_requested_page() {
         let mut plan = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPlanV1 {
             report_title: "Test Report".to_string(),
+            document_info: Default::default(),
             assets: ReportAssetsV1::default(),
             attachments: ReportAttachmentsV1::default(),
             report_file_path: Some(std::path::PathBuf::from("/test/report.pdf")),
@@ -190,6 +191,7 @@ page_set_name: String::new(),
     fn page_render_context_uses_the_page_setup_to_compute_page_bounds() {
         let plan = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPlanV1 {
             report_title: "Test".to_string(),
+            document_info: Default::default(),
             assets: ReportAssetsV1::default(),
             attachments: ReportAttachmentsV1::default(),
             report_file_path: None,
@@ -236,6 +238,7 @@ page_set_name: String::new(),
     fn page_render_context_is_constructible_without_backend_specific_dependencies() {
         let plan = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPlanV1 {
             report_title: "Test".to_string(),
+            document_info: Default::default(),
             assets: ReportAssetsV1::default(),
             attachments: ReportAttachmentsV1::default(),
             report_file_path: None,
@@ -277,6 +280,7 @@ page_set_name: String::new(),
     fn page_render_context_display_label_and_role_accessors_return_the_requested_page_data() {
         let plan = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPlanV1 {
             report_title: "Test".to_string(),
+            document_info: Default::default(),
             assets: ReportAssetsV1::default(),
             attachments: ReportAttachmentsV1::default(),
             report_file_path: None,
@@ -320,6 +324,7 @@ page_set_name: String::new(),
 
         let plan = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPlanV1 {
             report_title: "Test Report".to_string(),
+            document_info: Default::default(),
             assets: ReportAssetsV1::default(),
             attachments: ReportAttachmentsV1::default(),
             report_file_path: Some(std::path::PathBuf::from("/test/report.pdf")),
@@ -372,6 +377,7 @@ page_set_name: String::new(),
 
         let plan = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPlanV1 {
             report_title: "Test".to_string(),
+            document_info: Default::default(),
             assets: ReportAssetsV1::default(),
             attachments: ReportAttachmentsV1::default(),
             report_file_path: None,
@@ -411,6 +417,7 @@ page_set_name: String::new(),
     fn page_render_context_exposes_assets_and_attachments() {
         let plan = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPlanV1 {
             report_title: "Test".to_string(),
+            document_info: Default::default(),
             assets: ReportAssetsV1::default(),
             attachments: ReportAttachmentsV1::default(),
             report_file_path: None,
