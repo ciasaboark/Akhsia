@@ -2287,8 +2287,8 @@ impl SimpleComponent for AppModel {
                     eprintln!("{error}");
                 } else {
                     self.state.settings = self.preference_store.settings().clone();
-                    if key == "privacy.crash_reports" {
-                        crate::crash_reporting::apply(self.state.settings.privacy.crash_reports);
+                    if key.starts_with("analytics.") {
+                        crate::crash_reporting::apply(&self.state.settings.analytics);
                     }
                     crate::formatting::set_app_formats(self.state.settings.formats.clone());
                     self.sync_shell_state();

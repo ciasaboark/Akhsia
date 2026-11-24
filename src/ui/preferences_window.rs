@@ -62,7 +62,7 @@ pub(crate) fn show_preferences_window<F>(
     dialog.add(&build_formats_page(&settings.formats, on_change.clone()));
     dialog.add(&build_scheduler_page(&settings, &on_change));
     dialog.add(&build_notifications_page(&settings, &on_change));
-    dialog.add(&build_privacy_page(&settings, &on_change));
+    dialog.add(&build_analytics_page(&settings, &on_change));
     if is_appimage_build() {
         dialog.add(&build_desktop_integration_page(&settings, Rc::new(on_install_desktop_integration), Rc::new(on_set_default_desktop_application)));
     }
@@ -400,14 +400,14 @@ fn build_notifications_page(settings: &AppSettings, on_change: &OnChange) -> adw
     page
 }
 
-/// Builds the Privacy page: what may be sent off this machine, which is nothing until the user allows it.
-fn build_privacy_page(settings: &AppSettings, on_change: &OnChange) -> adw::PreferencesPage {
+/// Builds the Analytics page: what may be sent to the developers, which is nothing until the user allows it.
+fn build_analytics_page(settings: &AppSettings, on_change: &OnChange) -> adw::PreferencesPage {
     let page = adw::PreferencesPage::builder()
-        .title("Privacy")
+        .title("Analytics")
         .icon_name("preferences-system-privacy-symbolic")
         .build();
     let group = adw::PreferencesGroup::builder()
-        .title("Crash Reports")
+        .title("Analytics")
         .description(
             "When Akhsia crashes or hits an unexpected error, a report can be sent to the developers so that it can be \
              fixed. A report has the version, the operating system and where in the program it happened. Your name, \
@@ -415,9 +415,48 @@ fn build_privacy_page(settings: &AppSettings, on_change: &OnChange) -> adw::Pref
              connections and files are never sent. Nothing is sent unless this is turned on.",
         )
         .build();
-    group.add(&switch_row("Send crash reports", "privacy.crash_reports", settings.privacy.crash_reports, on_change));
+    group.add(&switch_row("Send analytics", "analytics.enabled", settings.analytics.enabled, on_change));
+    group.add(&analytics_id_row(&settings.analytics.tracking_id, on_change));
     page.add(&group);
     page
+}
+
+/// Builds the row that shows the analytics ID and has the button that makes a new one.
+fn analytics_id_row(tracking_id: &str, on_change: &OnChange) -> adw::ActionRow {
+    let row = adw::ActionRow::builder()
+        .title("Analytics ID")
+        .subtitle(tracking_id)
+        .subtitle_selectable(true)
+        .build();
+    row.add_css_class("property");
+    let button = gtk::Button::builder().label("Generate new Analytics ID").valign(gtk::Align::Center).build();
+    button.set_tooltip_text(Some("Reports sent before cannot be linked to the new ID"));
+    {
+        let (row, on_change) = (row.clone(), on_change.clone());
+        button.connect_clicked(move |button| {
+            let parent = button.root().and_then(|root| root.downcast::<gtk::Window>().ok());
+            let (row, on_change) = (row.clone(), on_change.clone());
+            let dialog = crate::ui::confirmation_dialog::build_confirmation(
+                parent.as_ref(),
+                "Generate a new Analytics ID?",
+                "Reports sent from now on cannot be linked to the ones sent with the old ID.",
+                "Generate",
+                false,
+                move || use_new_analytics_id(&row, &on_change),
+                || {},
+            );
+            dialog.window.present();
+        });
+    }
+    row.add_suffix(&button);
+    row
+}
+
+/// Makes a new analytics ID, shows it and passes it on.
+fn use_new_analytics_id(row: &adw::ActionRow, on_change: &OnChange) {
+    let id = crate::app_settings::AnalyticsSettings::new_tracking_id();
+    row.set_subtitle(&id);
+    on_change("analytics.tracking_id".to_string(), PreferenceValue::String(id));
 }
 
 /// Warns only for an enabled tray preference, using the same host check as tray creation.
@@ -446,21 +485,39 @@ mod tests {
     }
 
     #[gtk::test]
-    fn crash_reports_start_off_and_turning_them_on_is_passed_on() {
+    fn analytics_start_off_and_turning_them_on_is_passed_on() {
         let asked: Rc<RefCell<Vec<(String, PreferenceValue)>>> = Rc::default();
         let on_change: OnChange = {
             let asked = asked.clone();
             Rc::new(move |key, value| asked.borrow_mut().push((key, value)))
         };
-        let page = build_privacy_page(&AppSettings::default(), &on_change);
+        let page = build_analytics_page(&AppSettings::default(), &on_change);
         let row = first_switch(page.upcast_ref()).expect("a switch");
-        assert_eq!(row.title(), "Send crash reports");
+        assert_eq!(row.title(), "Send analytics");
         assert!(!row.is_active(), "nothing is sent until the user says so");
         row.set_active(true);
-        assert_eq!(*asked.borrow(), vec![("privacy.crash_reports".to_string(), PreferenceValue::Bool(true))]);
+        assert_eq!(*asked.borrow(), vec![("analytics.enabled".to_string(), PreferenceValue::Bool(true))]);
         let mut allowed = AppSettings::default();
-        allowed.privacy.crash_reports = true;
-        let page = build_privacy_page(&allowed, &on_change);
+        allowed.analytics.enabled = true;
+        let page = build_analytics_page(&allowed, &on_change);
         assert!(first_switch(page.upcast_ref()).expect("a switch").is_active(), "and it shows what was chosen");
+    }
+
+    #[gtk::test]
+    fn the_analytics_id_is_shown_and_a_new_one_is_shown_and_passed_on() {
+        let asked: Rc<RefCell<Vec<(String, PreferenceValue)>>> = Rc::default();
+        let on_change: OnChange = {
+            let asked = asked.clone();
+            Rc::new(move |key, value| asked.borrow_mut().push((key, value)))
+        };
+        let old = "5b0c9a52-0d5e-4d1e-9a3f-0a7b1c2d3e4f";
+        let row = analytics_id_row(old, &on_change);
+        assert_eq!(row.title(), "Analytics ID");
+        assert_eq!(row.subtitle().as_deref(), Some(old));
+        use_new_analytics_id(&row, &on_change);
+        let shown = row.subtitle().unwrap().to_string();
+        assert_ne!(shown, old);
+        assert!(uuid::Uuid::parse_str(&shown).is_ok());
+        assert_eq!(*asked.borrow(), vec![("analytics.tracking_id".to_string(), PreferenceValue::String(shown))]);
     }
 }

@@ -47,7 +47,7 @@ static DOCUMENT_MESSAGES: relm4::MessageBroker<app::AppInput> = relm4::MessageBr
 /// Starts the Akhsia desktop application using the Relm4 component tree.
 fn main() {
     // Reporting starts first, if the user allowed it, so that a crash while starting is reported too.
-    crash_reporting::apply(app_settings::PreferenceStore::open_or_default().settings().privacy.crash_reports);
+    crash_reporting::apply(&app_settings::PreferenceStore::open_or_default().settings().analytics);
     if let Err(error) = platform::initialize_runtime() {
         eprintln!("Unable to initialize bundled runtime: {error}");
         std::process::exit(1);

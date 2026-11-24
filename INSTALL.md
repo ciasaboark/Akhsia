@@ -328,8 +328,9 @@ Release packaging regenerates `src/generated/about_credits.json` automatically.
 
 ## Crash Reporting
 
-Akhsia can report crashes to Sentry. It is off until the user turns on **Send crash
-reports** under Preferences > Privacy. Development builds (debug builds) never send, so
+Akhsia can report crashes to Sentry, as part of its analytics. It is off until the user turns on
+**Send analytics** under Preferences > Analytics, which also shows the random Analytics ID that
+reports carry and has a button to generate a new one. Development builds (debug builds) never send, so
 that testing the program does not fill the project with crashes that are being worked on.
 To try reporting from a development build, turn the preference on and start the program
 with `AKHSIA_SENTRY=1`. The crate is built with the `ureq` transport and `rustls`, so it

@@ -1,16 +1,19 @@
 //! Reporting crashes to the developers, when the user has allowed it.
 //!
-//! Nothing is sent unless the user turned on "Send crash reports" in the preferences. What is sent is a crash or an
+//! Nothing is sent unless the user turned on "Send analytics" in the preferences. What is sent is a crash or an
 //! unexpected error, the version, the operating system and where in the program it happened. The user's name, the
 //! name of the computer and the folders under the user's home are taken out of it first, and no reports, queries,
-//! connections or files are ever attached.
+//! connections or files are ever attached. Each report carries the analytics ID, a random number that says nothing
+//! about the user and that the user can replace.
 //!
 //! Builds made for development send nothing, whatever the preference says, unless `AKHSIA_SENTRY=1` is set to try it.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use sentry::protocol::{DebugImage, Event, Frame, Stacktrace};
+use sentry::protocol::{DebugImage, Event, Frame, Stacktrace, User};
+
+use crate::app_settings::AnalyticsSettings;
 
 /// Where reports go. The address only lets a program send to the project, not read from it, so it is not a secret.
 const DSN: &str = "https://c135aedd7c543e1afee6ef68d0e2a690@o4504640048398336.ingest.us.sentry.io/4512487845462016";
@@ -29,17 +32,51 @@ const USER_PLACEHOLDER: &str = "<user>";
 /// A name shorter than this is too likely to be part of other words to be taken out of a text.
 const MIN_USER_NAME_CHARS: usize = 3;
 
-/// Keeps the connection to Sentry open while reporting is on.
-static CLIENT: Mutex<Option<sentry::ClientInitGuard>> = Mutex::new(None);
+/// Reporting while it is on: the connection to Sentry, kept open, and the analytics ID the reports carry.
+struct Running {
+    _guard: sentry::ClientInitGuard,
+    tracking_id: String,
+}
 
-/// Turns reporting on or off to match what the user allows. Calling it again with the same answer does nothing.
-pub(crate) fn apply(allowed: bool) {
+static CLIENT: Mutex<Option<Running>> = Mutex::new(None);
+
+/// What has to be done to make reporting match the settings.
+#[derive(Debug, PartialEq, Eq)]
+enum Change {
+    /// Reporting is as it should be.
+    Keep,
+    /// Reporting is to be turned off.
+    Stop,
+    /// Reporting is to be started, or started again with another ID.
+    Start,
+}
+
+/// Compares what is running, if anything, and the ID it reports with, to what the user allows.
+fn change_needed(running: Option<&str>, allowed: bool, tracking_id: &str) -> Change {
+    match (running, allowed) {
+        (None, false) => Change::Keep,
+        (Some(_), false) => Change::Stop,
+        (Some(running), true) if running == tracking_id => Change::Keep,
+        (_, true) => Change::Start,
+    }
+}
+
+/// Turns reporting on or off, or changes its ID, to match what the user allows. Calling it again with the same
+/// settings does nothing.
+pub(crate) fn apply(settings: &AnalyticsSettings) {
     let Ok(mut client) = CLIENT.lock() else { return };
-    if allowed && client.is_none() && sends_from_this_build() {
-        *client = Some(sentry::init((DSN, options(Scrubber::current()))));
-    } else if !allowed && let Some(guard) = client.take() {
-        // Letting go of the guard sends what is waiting and stops reporting.
-        drop(guard);
+    let allowed = settings.enabled && sends_from_this_build();
+    match change_needed(client.as_ref().map(|running| running.tracking_id.as_str()), allowed, &settings.tracking_id) {
+        Change::Keep => {}
+        Change::Stop => {
+            // Letting go of the guard sends what is waiting and stops reporting.
+            drop(client.take());
+        }
+        Change::Start => {
+            drop(client.take());
+            let guard = sentry::init((DSN, options(Scrubber::current(Some(&settings.tracking_id)))));
+            *client = Some(Running { _guard: guard, tracking_id: settings.tracking_id.clone() });
+        }
     }
 }
 
@@ -76,14 +113,16 @@ struct Scrubber {
     homes: Vec<String>,
     /// The user's name.
     user: Option<String>,
+    /// The analytics ID, which is all that a report says about who it is from.
+    tracking_id: Option<String>,
 }
 
 impl Scrubber {
-    /// Scrubs for the user who is running the program.
-    fn current() -> Self {
+    /// Scrubs for the user who is running the program, and puts the analytics ID on what is sent.
+    fn current(tracking_id: Option<&str>) -> Self {
         let home = directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_string_lossy().into_owned());
         let user = std::env::var("USER").or_else(|_| std::env::var("USERNAME")).ok();
-        Self::new(home.as_deref(), user.as_deref())
+        Self { tracking_id: tracking_id.map(str::to_string), ..Self::new(home.as_deref(), user.as_deref()) }
     }
 
     /// Scrubs the given home folder and user name. The home folder is also taken out when it is written with the
@@ -100,7 +139,7 @@ impl Scrubber {
             homes.sort_by_key(|form| std::cmp::Reverse(form.len()));
         }
         let user = user.map(str::trim).filter(|user| user.chars().count() >= MIN_USER_NAME_CHARS).map(str::to_string);
-        Self { homes, user }
+        Self { homes, user, tracking_id: None }
     }
 
     /// A text without the home folder or the user's name.
@@ -128,7 +167,8 @@ impl Scrubber {
     }
 
     fn frame(&self, frame: &mut Frame) {
-        for path in [&mut frame.filename, &mut frame.abs_path] {
+        // The package of a frame from native code is the library it was in, which is a path.
+        for path in [&mut frame.filename, &mut frame.abs_path, &mut frame.package] {
             if let Some(text) = path {
                 *text = self.text(text);
             }
@@ -149,8 +189,10 @@ impl Scrubber {
     /// An event as it may leave the machine: no user, no computer name, no home folder or user name in any path or
     /// text, and nothing that was attached by hand.
     fn event(&self, mut event: Event<'static>) -> Event<'static> {
-        event.user = None;
+        // Nothing about who the user is, only the random ID that tells one installation from another.
+        event.user = self.tracking_id.as_ref().map(|id| User { id: Some(id.clone()), ..Default::default() });
         event.server_name = None;
+        event.tags.clear();
         event.request = None;
         event.breadcrumbs = Default::default();
         event.extra.clear();
@@ -170,6 +212,9 @@ impl Scrubber {
             }
         }
         for thread in &mut event.threads.values {
+            if let Some(name) = &mut thread.name {
+                *name = self.text(name);
+            }
             if let Some(stacktrace) = &mut thread.stacktrace {
                 self.stacktrace(stacktrace);
             }
@@ -190,7 +235,7 @@ impl Scrubber {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sentry::protocol::{Exception, User, Values};
+    use sentry::protocol::{Exception, Thread, Values};
 
     #[test]
     fn the_home_folder_and_the_users_name_are_taken_out_of_a_text() {
@@ -230,6 +275,7 @@ mod tests {
         let frame = Frame {
             filename: Some("/home/jordan/.cargo/registry/src/x/lib.rs".into()),
             abs_path: Some("/home/jordan/Projects/Akhsia/src/app.rs".into()),
+            package: Some("/home/jordan/Projects/Akhsia/target/debug/libx.so".into()),
             context_line: Some("let secret = query;".into()),
             ..Default::default()
         };
@@ -237,6 +283,8 @@ mod tests {
             user: Some(User { username: Some("jordan".into()), ..Default::default() }),
             server_name: Some("jordans-laptop".into()),
             message: Some("failed in /home/jordan/report.akh".into()),
+            tags: [("who".to_string(), "jordan".to_string())].into_iter().collect(),
+            threads: Values::from(vec![Thread { name: Some("worker for jordan".into()), ..Default::default() }]),
             exception: Values::from(vec![Exception {
                 ty: "panic".into(),
                 value: Some("could not open /home/jordan/Documents/sales.akh".into()),
@@ -248,13 +296,38 @@ mod tests {
         let sent = scrubber.event(event);
         assert!(sent.user.is_none());
         assert!(sent.server_name.is_none());
+        assert!(sent.tags.is_empty(), "no tags");
+        assert_eq!(sent.threads.values[0].name.as_deref(), Some("worker for <user>"));
         assert_eq!(sent.message.as_deref(), Some("failed in ~/report.akh"));
         let exception = &sent.exception.values[0];
         assert_eq!(exception.value.as_deref(), Some("could not open ~/Documents/sales.akh"));
         let frame = &exception.stacktrace.as_ref().unwrap().frames[0];
         assert_eq!(frame.filename.as_deref(), Some("~/.cargo/registry/src/x/lib.rs"));
         assert_eq!(frame.abs_path.as_deref(), Some("~/Projects/Akhsia/src/app.rs"));
+        assert_eq!(frame.package.as_deref(), Some("~/Projects/Akhsia/target/debug/libx.so"), "the library a frame was in");
         assert!(frame.context_line.is_none(), "no lines of source go with it");
+    }
+
+    #[test]
+    fn a_report_carries_the_analytics_id_and_nothing_else_about_the_user() {
+        let mut scrubber = Scrubber::new(Some("/home/jordan"), Some("jordan"));
+        scrubber.tracking_id = Some("5b0c9a52-0d5e-4d1e-9a3f-0a7b1c2d3e4f".to_string());
+        let event = Event {
+            user: Some(User { username: Some("jordan".into()), email: Some("jordan@example.com".into()), ip_address: Some("10.0.0.2".parse().unwrap()), ..Default::default() }),
+            ..Default::default()
+        };
+        let user = scrubber.event(event).user.expect("the ID");
+        assert_eq!(user.id.as_deref(), Some("5b0c9a52-0d5e-4d1e-9a3f-0a7b1c2d3e4f"));
+        assert!(user.username.is_none() && user.email.is_none() && user.ip_address.is_none());
+    }
+
+    #[test]
+    fn reporting_is_started_stopped_or_restarted_to_match_what_the_user_allows() {
+        assert_eq!(change_needed(None, false, "a"), Change::Keep);
+        assert_eq!(change_needed(None, true, "a"), Change::Start);
+        assert_eq!(change_needed(Some("a"), true, "a"), Change::Keep);
+        assert_eq!(change_needed(Some("a"), true, "b"), Change::Start, "a new ID is a new start");
+        assert_eq!(change_needed(Some("a"), false, "a"), Change::Stop);
     }
 
     #[test]
@@ -268,9 +341,11 @@ mod tests {
 
     #[test]
     fn nothing_is_sent_from_a_test_even_when_reporting_is_turned_on() {
-        apply(true);
+        let mut settings = AnalyticsSettings { enabled: true, tracking_id: AnalyticsSettings::new_tracking_id() };
+        apply(&settings);
         assert!(!is_running());
-        apply(false);
+        settings.enabled = false;
+        apply(&settings);
         assert!(!is_running());
     }
 }
