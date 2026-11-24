@@ -17,7 +17,7 @@ mod query_tabs;
 
 pub(crate) use canvas_view::{begin_report, build_toolbar, copy_selection, freeze_header, pinch_anchor, set_alternate_rows, set_freeze_header, set_show_row_numbers, show_row_numbers, zoom_with_wheel};
 pub(crate) use formats::CellFormats;
-pub(crate) use query_tabs::build_query_tab_bar;
+pub(crate) use query_tabs::{build_query_tab_bar, select_query_tab};
 
 /// Capability declaration owned by the digital-first table layout.
 pub(crate) const CAPABILITIES: ReportViewCapabilities = ReportViewCapabilities {

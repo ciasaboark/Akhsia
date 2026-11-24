@@ -934,6 +934,10 @@ pub(crate) fn draw_simple_object_for_editor(
             draw_line(cr, line);
             true
         }
+        PageObjectKindV1::Chart(chart) => {
+            super::chart_draw::draw_chart_for_editor(cr, &bounds, chart, super::chart_draw::ChartDrawQuality::Responsive);
+            true
+        }
         _ => false,
     };
     let _ = cr.restore();
@@ -1011,6 +1015,15 @@ pub(crate) fn draw_page(cr: &cairo::Context, plan: &PageRenderPlanV1, page: &Pag
             (PageRenderWidgetKindV1::Watermark, PageObjectKindV1::Watermark(watermark)) => {
                 draw_watermark(cr, &context, watermark, &widget.bounds);
             }
+            (PageRenderWidgetKindV1::Chart, PageObjectKindV1::Chart(chart)) => {
+                super::chart_draw::draw_chart(
+                    cr,
+                    &widget.bounds,
+                    chart,
+                    super::chart_draw::ChartDrawQuality::Exact,
+                    &|key| plan.query_results_by_query_id.get(key),
+                );
+            }
             (PageRenderWidgetKindV1::QueryTable, PageObjectKindV1::QueryTable(table)) => {
                 draw_query_table(
                     cr,
@@ -1048,6 +1061,15 @@ fn export_error(error: impl std::fmt::Display) -> PdfExportError {
     }
 }
 
+/// What happens to a page while a PDF is written, as it is reported to an observer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PdfPageEvent {
+    /// Drawing the page (by its index in the plan) has begun.
+    Started(usize),
+    /// The page has been drawn.
+    Finished(usize),
+}
+
 /// Renders the selected zero-based pages of a plan into PDF bytes.
 ///
 /// Passing `None` exports every page. Page indexes outside the plan are ignored.
@@ -1055,11 +1077,22 @@ pub(crate) fn render_plan_pages_to_pdf(
     plan: &PageRenderPlanV1,
     page_indexes: Option<&[usize]>,
 ) -> Result<Vec<u8>, PdfExportError> {
-    let selected: Vec<&PageRenderPageV1> = match page_indexes {
-        None => plan.pages.iter().collect(),
+    render_plan_pages_to_pdf_observed(plan, page_indexes, &|_| {}, &|| false)
+}
+
+/// Like [`render_plan_pages_to_pdf`], telling `observer` when each page begins and ends, and stopping with the
+/// cancelled message before the next page once `should_stop` says so.
+pub(crate) fn render_plan_pages_to_pdf_observed(
+    plan: &PageRenderPlanV1,
+    page_indexes: Option<&[usize]>,
+    observer: &dyn Fn(PdfPageEvent),
+    should_stop: &dyn Fn() -> bool,
+) -> Result<Vec<u8>, PdfExportError> {
+    let selected: Vec<(usize, &PageRenderPageV1)> = match page_indexes {
+        None => plan.pages.iter().enumerate().collect(),
         Some(indexes) => indexes
             .iter()
-            .filter_map(|index| plan.pages.get(*index))
+            .filter_map(|index| plan.pages.get(*index).map(|page| (*index, page)))
             .collect(),
     };
     if selected.is_empty() {
@@ -1067,7 +1100,7 @@ pub(crate) fn render_plan_pages_to_pdf(
     }
 
     let buffer = Rc::new(RefCell::new(Vec::new()));
-    let (first_width, first_height) = page_size_points(&selected[0].page_setup);
+    let (first_width, first_height) = page_size_points(&selected[0].1.page_setup);
     let surface = cairo::PdfSurface::for_stream(
         first_width,
         first_height,
@@ -1076,13 +1109,27 @@ pub(crate) fn render_plan_pages_to_pdf(
     .map_err(export_error)?;
     // PDF 1.4 keeps page dictionaries readable and works with every viewer and printer driver.
     let _ = surface.restrict(cairo::PdfVersion::_1_4);
+    if !plan.report_title.trim().is_empty() {
+        let _ = surface.set_metadata(cairo::PdfMetadata::Title, plan.report_title.trim());
+    }
+    if let Some(author) = plan.document_info.author.as_deref().filter(|text| !text.trim().is_empty()) {
+        let _ = surface.set_metadata(cairo::PdfMetadata::Author, author.trim());
+    }
+    if let Some(subject) = plan.document_info.subject.as_deref().filter(|text| !text.trim().is_empty()) {
+        let _ = surface.set_metadata(cairo::PdfMetadata::Subject, subject.trim());
+    }
     {
         let cr = cairo::Context::new(&surface).map_err(export_error)?;
-        for page in selected {
+        for (index, page) in selected {
+            if should_stop() {
+                return Err(export_error(crate::export::progress::CANCELLED_MESSAGE));
+            }
+            observer(PdfPageEvent::Started(index));
             let (width, height) = page_size_points(&page.page_setup);
             surface.set_size(width, height).map_err(export_error)?;
             draw_page(&cr, plan, page);
             cr.show_page().map_err(export_error)?;
+            observer(PdfPageEvent::Finished(index));
         }
     }
     surface.finish();
@@ -1236,6 +1283,7 @@ mod tests {
     fn pdf_export_rejects_an_empty_page_selection() {
         let plan = PageRenderPlanV1 {
             report_title: "Empty".to_string(),
+            document_info: Default::default(),
             assets: Default::default(),
             attachments: Default::default(),
             report_file_path: None,

@@ -10,7 +10,7 @@ fn resolve(app: &FormatSettings, overrides: Option<&ColumnDataFormatV1>, metadat
 
 fn number_app(mode: NumberMode, template: &str) -> FormatSettings {
     FormatSettings {
-        numbers: NumberFormat { mode, template: template.to_string(), currency: "USD".to_string() },
+        numbers: NumberFormat { mode, template: template.to_string(), currency: "USD".to_string(), ..NumberFormat::default() },
         ..settings()
     }
 }
@@ -49,7 +49,7 @@ fn application_defaults_apply_to_autodetected_columns() {
 fn a_local_override_beats_the_application_default() {
     let app = number_app(NumberMode::Currency, "#,##0.00");
     let local = ColumnDataFormatV1::Number {
-        format: Some(NumberFormat { mode: NumberMode::Percentage, template: "0.0%".into(), currency: "USD".into() }),
+        format: Some(NumberFormat { mode: NumberMode::Percentage, template: "0.0%".into(), currency: "USD".into(), ..NumberFormat::default() }),
     };
     let formatter = resolve(&app, Some(&local), DataKind::Unknown, &[]);
     assert_eq!(formatter.text(Some("0.256")), "25.6%");
@@ -67,7 +67,7 @@ fn default_means_inherit_the_application_format() {
 fn an_invalid_local_template_falls_back_to_the_application_format() {
     let app = number_app(NumberMode::Number, "0.0");
     let local = ColumnDataFormatV1::Number {
-        format: Some(NumberFormat { mode: NumberMode::Number, template: "oops".into(), currency: "USD".into() }),
+        format: Some(NumberFormat { mode: NumberMode::Number, template: "oops".into(), currency: "USD".into(), ..NumberFormat::default() }),
     };
     let formatter = resolve(&app, Some(&local), DataKind::Unknown, &[]);
     assert_eq!(formatter.text(Some("2")), "2.0");
@@ -77,7 +77,7 @@ fn an_invalid_local_template_falls_back_to_the_application_format() {
 fn invalid_local_and_application_templates_fall_back_to_the_built_in_default() {
     let app = number_app(NumberMode::Number, "also bad");
     let local = ColumnDataFormatV1::Number {
-        format: Some(NumberFormat { mode: NumberMode::Number, template: "oops".into(), currency: "USD".into() }),
+        format: Some(NumberFormat { mode: NumberMode::Number, template: "oops".into(), currency: "USD".into(), ..NumberFormat::default() }),
     };
     let formatter = resolve(&app, Some(&local), DataKind::Unknown, &[]);
     assert_eq!(formatter.text(Some("2.50")), "2.50");
@@ -206,7 +206,7 @@ fn column_overrides_round_trip_and_keep_default_distinct_from_a_local_format() {
 #[test]
 fn settings_round_trip_and_missing_fields_use_defaults() {
     let app = FormatSettings {
-        numbers: NumberFormat { mode: NumberMode::Currency, template: "#.##0,00".into(), currency: "EUR".into() },
+        numbers: NumberFormat { mode: NumberMode::Currency, template: "#.##0,00".into(), currency: "EUR".into(), ..NumberFormat::default() },
         dates: TemporalFormat::Preset { pattern: "YYYY-MM-DD".into() },
         null_display: NullDisplayMode::Blank,
         ..settings()
@@ -228,7 +228,7 @@ fn every_preset_and_default_template_is_valid() {
         assert!(TemporalFormat::Preset { pattern: pattern.to_string() }.validate(TemporalKind::DateTime).is_ok(), "{pattern}");
     }
     for mode in [NumberMode::Number, NumberMode::Currency, NumberMode::Percentage] {
-        let format = NumberFormat { mode, template: NumberFormat::default_template(mode, "USD"), currency: "USD".into() };
+        let format = NumberFormat { mode, template: NumberFormat::default_template(mode, "USD"), currency: "USD".into(), ..NumberFormat::default() };
         assert!(format.validate().is_ok(), "{mode:?}");
     }
     assert!(NumberFormat { mode: NumberMode::Currency, currency: "XXX".into(), ..NumberFormat::default() }.validate().is_err());
@@ -354,4 +354,76 @@ fn a_pattern_without_tokens_writes_its_own_text_with_its_spaces() {
     assert_eq!(time.text(Some("14:07:09")), "asdf");
     let date_time = resolve(&app, None, DataKind::DateTime, &[]);
     assert_eq!(date_time.text(Some("2024-03-05 14:07:09")), "at");
+}
+
+// --- Epoch values ---------------------------------------------------------------------------
+
+fn epoch(mode: NumberMode, timezone: &str, pattern: &str) -> NumberFormat {
+    NumberFormat { mode, timezone: timezone.to_string(), pattern: pattern.to_string(), ..NumberFormat::default() }
+}
+
+fn shown(format: &NumberFormat, text: &str) -> Option<String> {
+    format.compile().expect("the format is valid").apply(text)
+}
+
+#[test]
+fn an_epoch_in_seconds_is_shown_as_a_date_and_time_in_the_zone_chosen() {
+    let utc = epoch(NumberMode::EpochSeconds, "UTC", "YYYY-MM-DD HH:mm:ss");
+    assert_eq!(shown(&utc, "1765152000").as_deref(), Some("2025-12-08 00:00:00"));
+    assert_eq!(shown(&utc, "1765170061").as_deref(), Some("2025-12-08 05:01:01"));
+    let new_york = epoch(NumberMode::EpochSeconds, "America/New_York", "YYYY-MM-DD HH:mm");
+    assert_eq!(shown(&new_york, "1765152000").as_deref(), Some("2025-12-07 19:00"), "the same moment, five hours earlier on the wall clock");
+    let tokyo = epoch(NumberMode::EpochSeconds, "Asia/Tokyo", "MMM D, YYYY h:mm A");
+    assert_eq!(shown(&tokyo, "1765152000").as_deref(), Some("Dec 8, 2025 9:00 AM"));
+}
+
+#[test]
+fn an_epoch_in_milliseconds_is_the_same_moment_and_keeps_the_fraction() {
+    let seconds = epoch(NumberMode::EpochSeconds, "UTC", "YYYY-MM-DD HH:mm:ss.SSS");
+    let milliseconds = epoch(NumberMode::EpochMilliseconds, "UTC", "YYYY-MM-DD HH:mm:ss.SSS");
+    assert_eq!(shown(&seconds, "1765152000").as_deref(), Some("2025-12-08 00:00:00.000"));
+    assert_eq!(shown(&milliseconds, "1765152000000").as_deref(), Some("2025-12-08 00:00:00.000"));
+    assert_eq!(shown(&milliseconds, "1765152000123").as_deref(), Some("2025-12-08 00:00:00.123"));
+    assert_eq!(shown(&seconds, "1765152000.5").as_deref(), Some("2025-12-08 00:00:00.500"), "fractions of a second are kept");
+}
+
+#[test]
+fn a_moment_before_1970_is_shown_too() {
+    let utc = epoch(NumberMode::EpochSeconds, "UTC", "YYYY-MM-DD HH:mm:ss");
+    assert_eq!(shown(&utc, "-1").as_deref(), Some("1969-12-31 23:59:59"));
+}
+
+#[test]
+fn what_is_not_a_number_or_cannot_be_a_moment_is_left_as_it_is() {
+    let utc = epoch(NumberMode::EpochMilliseconds, "UTC", "YYYY-MM-DD");
+    assert_eq!(shown(&utc, "abc"), None);
+    assert_eq!(shown(&utc, ""), None);
+    assert_eq!(shown(&utc, "NaN"), None);
+    assert_eq!(shown(&utc, "9999999999999999999"), None, "far beyond any date");
+}
+
+#[test]
+fn an_epoch_format_with_a_bad_zone_or_pattern_says_why() {
+    assert!(epoch(NumberMode::EpochSeconds, "Mars/Olympus", "YYYY").validate().unwrap_err().contains("Mars/Olympus"));
+    assert!(epoch(NumberMode::EpochSeconds, "UTC", "YYYY [oops").validate().is_err());
+    assert!(epoch(NumberMode::EpochSeconds, "", "YYYY-MM-DD").validate().is_ok(), "no zone is the computer's own");
+    assert!(epoch(NumberMode::EpochSeconds, "UTC", "YYYY-MM-DD").validate().is_ok());
+}
+
+#[test]
+fn a_format_saved_before_epochs_existed_still_reads_and_a_new_one_round_trips() {
+    let old: NumberFormat = serde_json::from_str(r##"{"mode":"currency","template":"#,##0.00","currency":"EUR"}"##).unwrap();
+    assert_eq!((old.mode, old.timezone.as_str(), old.pattern.as_str()), (NumberMode::Currency, "", DEFAULT_EPOCH_PATTERN));
+    let format = epoch(NumberMode::EpochMilliseconds, "Europe/Paris", "DD/MM/YYYY");
+    let again: NumberFormat = serde_json::from_str(&serde_json::to_string(&format).unwrap()).unwrap();
+    assert_eq!(again, format);
+    assert!(NumberMode::EpochSeconds.is_epoch() && !NumberMode::Number.is_epoch());
+}
+
+#[test]
+fn a_column_shows_its_numbers_as_dates_when_asked() {
+    let column = ColumnDataFormatV1::Number { format: Some(epoch(NumberMode::EpochMilliseconds, "UTC", "YYYY-MM-DD")) };
+    let formatter = resolve(&settings(), Some(&column), DataKind::Number, &["1765152000000"]);
+    assert_eq!(formatter.text(Some("1765152000000")), "2025-12-08");
+    assert_eq!(formatter.text(Some("not a number")), "not a number");
 }

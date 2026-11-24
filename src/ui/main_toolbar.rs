@@ -174,6 +174,7 @@ impl SimpleComponent for MainToolbarComponent {
     ) -> ComponentParts<Self> {
         let model = MainToolbarComponent { state };
         let widgets = view_output!();
+        crate::ui::toolbar_dividers::keep_dividers_single(&_root);
         ComponentParts { model, widgets }
     }
 

@@ -20,7 +20,8 @@ use crate::app_settings::NullDisplayMode;
 use currency::find_currency;
 use duration::{DurationTemplate, DurationUnit, parse_duration};
 pub(crate) use moment::current_date_text;
-use moment::{MomentPattern, parse_temporal};
+pub(crate) use moment::parse_temporal;
+use moment::{DateTimeParts, MomentPattern};
 use number_template::{Decimal, NumberTemplate};
 
 /// What kind of values a column holds.
@@ -55,6 +56,17 @@ pub(crate) enum NumberMode {
     Currency,
     /// A fraction shown as a percentage (0.25 becomes 25%).
     Percentage,
+    /// Seconds since 1970-01-01 UTC, shown as a date and time.
+    EpochSeconds,
+    /// Milliseconds since 1970-01-01 UTC, shown as a date and time.
+    EpochMilliseconds,
+}
+
+impl NumberMode {
+    /// Whether the number is a point in time, which the pattern and the time zone decide how to show.
+    pub(crate) fn is_epoch(self) -> bool {
+        matches!(self, Self::EpochSeconds | Self::EpochMilliseconds)
+    }
 }
 
 /// Number formatting: a mode plus the template and currency it uses.
@@ -66,11 +78,76 @@ pub(crate) struct NumberFormat {
     pub(crate) template: String,
     /// ISO code of the currency used by [`NumberMode::Currency`].
     pub(crate) currency: String,
+    /// The time zone an epoch value is shown in, as its IANA name; empty is the computer's own.
+    pub(crate) timezone: String,
+    /// The Moment pattern an epoch value is written with.
+    pub(crate) pattern: String,
 }
 
 impl Default for NumberFormat {
     fn default() -> Self {
-        Self { mode: NumberMode::AsIs, template: "#,##0.00".to_string(), currency: "USD".to_string() }
+        Self {
+            mode: NumberMode::AsIs,
+            template: "#,##0.00".to_string(),
+            currency: "USD".to_string(),
+            timezone: String::new(),
+            pattern: DEFAULT_EPOCH_PATTERN.to_string(),
+        }
+    }
+}
+
+/// The pattern an epoch value starts out with.
+pub(crate) const DEFAULT_EPOCH_PATTERN: &str = "YYYY-MM-DD HH:mm:ss";
+
+/// A time zone an epoch value is shown in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum EpochZone {
+    Named(chrono_tz::Tz),
+    Fixed(i32),
+}
+
+impl EpochZone {
+    /// Reads a zone name; empty is the computer's own zone, looked up now.
+    fn parse(name: &str) -> Result<Self, String> {
+        use crate::scheduler::recurrence::ScheduleTimezone;
+        let zone = if name.trim().is_empty() { ScheduleTimezone::local() } else { ScheduleTimezone::parse(name.trim())? };
+        Ok(match zone {
+            ScheduleTimezone::Named(zone) => Self::Named(zone),
+            ScheduleTimezone::Fixed(offset) => Self::Fixed(offset),
+            // A zone the bundled rules do not know: its offset now is the best there is.
+            ScheduleTimezone::System(zone) => {
+                Self::Fixed(i32::try_from(relm4::gtk::glib::DateTime::now(&zone).map_or(0, |now| now.utc_offset().as_seconds())).unwrap_or(0))
+            }
+        })
+    }
+
+    /// Returns the date and time at a moment, as the pieces a pattern writes.
+    fn parts(&self, seconds: i64, millis: u32) -> Option<DateTimeParts> {
+        use chrono::{Datelike, Offset, TimeZone, Timelike};
+        let (offset, zone_name, local) = match self {
+            Self::Named(zone) => {
+                let moment = zone.timestamp_opt(seconds, 0).single()?;
+                (moment.offset().fix().local_minus_utc(), moment.format("%Z").to_string(), moment.naive_local())
+            }
+            Self::Fixed(offset) => {
+                let zone = chrono::FixedOffset::east_opt(*offset)?;
+                let moment = zone.timestamp_opt(seconds, 0).single()?;
+                (*offset, moment.format("%:z").to_string(), moment.naive_local())
+            }
+        };
+        Some(DateTimeParts {
+            year: local.year(),
+            month: local.month(),
+            day: local.day(),
+            hour: local.hour(),
+            minute: local.minute(),
+            second: local.second(),
+            millis,
+            offset_minutes: Some(offset / 60),
+            zone_name: Some(zone_name),
+            has_date: true,
+            has_time: true,
+        })
     }
 }
 
@@ -80,7 +157,7 @@ impl NumberFormat {
         match mode {
             NumberMode::Percentage => "0.00%".to_string(),
             NumberMode::Currency => find_currency(currency).map_or("#,##0.00", |currency| currency.template).to_string(),
-            NumberMode::AsIs | NumberMode::Number => "#,##0.00".to_string(),
+            NumberMode::AsIs | NumberMode::Number | NumberMode::EpochSeconds | NumberMode::EpochMilliseconds => "#,##0.00".to_string(),
         }
     }
 
@@ -92,6 +169,13 @@ impl NumberFormat {
     fn compile(&self) -> Result<CompiledNumber, String> {
         let (template, shift) = match self.mode {
             NumberMode::AsIs => return Ok(CompiledNumber::AsIs),
+            NumberMode::EpochSeconds | NumberMode::EpochMilliseconds => {
+                return Ok(CompiledNumber::Epoch {
+                    pattern: MomentPattern::parse(&self.pattern)?,
+                    zone: EpochZone::parse(&self.timezone)?,
+                    milliseconds: self.mode == NumberMode::EpochMilliseconds,
+                });
+            }
             NumberMode::Number => (NumberTemplate::parse(&self.template)?, 0),
             NumberMode::Percentage => (NumberTemplate::parse(&self.template)?, 2),
             NumberMode::Currency => {
@@ -108,6 +192,8 @@ enum CompiledNumber {
     #[default]
     AsIs,
     Template { template: NumberTemplate, shift: usize },
+    /// A number that is a moment in time.
+    Epoch { pattern: MomentPattern, zone: EpochZone, milliseconds: bool },
 }
 
 impl CompiledNumber {
@@ -117,6 +203,17 @@ impl CompiledNumber {
             Self::Template { template, shift } => {
                 let value = Decimal::parse(text)?;
                 Some(template.format(&value.shift_left_point(*shift)))
+            }
+            Self::Epoch { pattern, zone, milliseconds } => {
+                let value = text.trim().parse::<f64>().ok().filter(|value| value.is_finite())?;
+                // Whole seconds and the milliseconds left over, rounding toward the earlier moment.
+                let total_millis = if *milliseconds { value.floor() } else { (value * 1000.0).floor() };
+                let seconds = (total_millis / 1000.0).floor();
+                let millis = (total_millis - seconds * 1000.0) as u32;
+                if !(-62_135_596_800.0..=253_402_300_799.0).contains(&seconds) {
+                    return None;
+                }
+                pattern.format(&zone.parts(seconds as i64, millis)?)
             }
         }
     }

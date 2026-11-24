@@ -9,6 +9,7 @@ use crate::state::{
     EditHistory, PageFrameV1, PageObjectKindV1, PageObjectV1, ReportAssetsV1, ReportAttachmentsV1,
 };
 use crate::ui::workspace::page_layout::common::geometry::length_to_points;
+use crate::ui::workspace::page_layout::editor::widgets::chart::build_chart_inspector;
 use crate::ui::workspace::page_layout::editor::widgets::current_date::build_current_date_inspector;
 use crate::ui::workspace::page_layout::editor::widgets::image::build_image_frame_inspector;
 use crate::ui::workspace::page_layout::editor::widgets::line::build_line_inspector;
@@ -131,6 +132,37 @@ pub(crate) fn show_selected_object_inspector(
                 object.id,
                 object_frame,
                 text_frame,
+                canvas,
+            );
+        }
+        PageObjectKindV1::Chart(chart) => {
+            // A component chosen in the page components list has a panel of its own.
+            let (component, series_id, entry, group) = match &primary_target {
+                super::selection::SelectionTargetV1::SubComponent { component_id, .. } => (
+                    super::widget_tree::chart_component_of_row_id(component_id),
+                    super::widget_tree::chart_series_of_row_id(component_id)
+                        .or_else(|| super::widget_tree::chart_more_of_row_id(component_id))
+                        .map(str::to_string),
+                    super::widget_tree::chart_entry_of_row_id(component_id).map(|(series, key)| (series.to_string(), key.to_string())),
+                    super::widget_tree::chart_group_of_row_id(component_id),
+                ),
+                super::selection::SelectionTargetV1::Widget { .. } => (None, None, None, None),
+            };
+            build_chart_inspector(
+                host,
+                state,
+                objects,
+                selection_state,
+                history,
+                history_changed,
+                objects_changed,
+                object.id,
+                object_frame,
+                chart,
+                component,
+                series_id,
+                entry,
+                group,
                 canvas,
             );
         }

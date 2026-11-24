@@ -1054,6 +1054,10 @@ pub(crate) struct PageDefinitionV1 {
     pub(crate) width: f64,
     /// Page height in points for quick geometry validation and rendering.
     pub(crate) height: f64,
+    /// A saved picture of the first page, to show before the live one is drawn. It is a cache: it is
+    /// left out of comparisons and replacing it is not an edit.
+    #[serde(default, skip_serializing_if = "crate::state::page_thumbnail::ThumbnailSlot::is_empty")]
+    pub(crate) thumbnail: crate::state::page_thumbnail::ThumbnailSlot,
 }
 
 impl Default for PageDefinitionV1 {
@@ -1065,6 +1069,7 @@ impl Default for PageDefinitionV1 {
             name: String::new(),
             width: 612.0,
             height: 792.0,
+            thumbnail: Default::default(),
         }
     }
 }
@@ -1081,6 +1086,7 @@ impl PageDefinitionV1 {
             name,
             width: 612.0,
             height: 792.0,
+            thumbnail: Default::default(),
         }
     }
 }
@@ -2205,6 +2211,8 @@ pub(crate) enum PageObjectKindV1 {
     Line(LineObjectV1),
     /// Query table frame payload.
     QueryTable(QueryTableFrameObjectV1),
+    /// Chart payload.
+    Chart(super::chart::ChartObjectV1),
     /// A widget this build does not know. It is not drawn on pages, and it is saved unchanged.
     Unknown(UnknownWidgetV1),
 }

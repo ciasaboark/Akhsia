@@ -9,11 +9,22 @@ use crate::ui::workspace::page_layout::common::query_table::query_table_total_pa
 use crate::ui::workspace::page_layout::renderer::render_target::PageRenderTargetV1;
 use crate::ui::workspace::page_layout::renderer::widget_slice_context::PageRenderWidgetSliceContextV1;
 
+/// What a PDF made from a plan says about its document, besides the report's title.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct PdfDocumentInfo {
+    /// Who the report is by, when the report says.
+    pub(crate) author: Option<String>,
+    /// What the report is about, from its description, when it has one.
+    pub(crate) subject: Option<String>,
+}
+
 /// Shared print-oriented page composition used by preview and PDF export.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct PageRenderPlanV1 {
     /// Title of the report being rendered.
     pub(crate) report_title: String,
+    /// The author and description that go into the metadata of a PDF.
+    pub(crate) document_info: PdfDocumentInfo,
     /// Embedded image assets available to image widgets during rendering.
     pub(crate) assets: ReportAssetsV1,
     /// Embedded attachments available to image widgets during rendering.
@@ -94,6 +105,8 @@ pub(crate) enum PageRenderWidgetKindV1 {
     ImageFrame,
     /// Query table object.
     QueryTable,
+    /// Chart object.
+    Chart,
 }
 
 /// Human-readable error for render-plan derivation and validation failures.
@@ -344,6 +357,7 @@ pub(crate) fn derive_page_render_plan(
 
     Ok(PageRenderPlanV1 {
         report_title: report_title.to_string(),
+        document_info: PdfDocumentInfo::default(),
         assets: assets.clone(),
         attachments: attachments.clone(),
         report_file_path: report_file_path.map(PathBuf::from),
@@ -646,6 +660,7 @@ fn widget_kind_from_object(object: &PageObjectV1) -> PageRenderWidgetKindV1 {
         PageObjectKindV1::Line(_) => PageRenderWidgetKindV1::Line,
         PageObjectKindV1::ImageFrame(_) => PageRenderWidgetKindV1::ImageFrame,
         PageObjectKindV1::QueryTable(_) => PageRenderWidgetKindV1::QueryTable,
+        PageObjectKindV1::Chart(_) => PageRenderWidgetKindV1::Chart,
         // Unknown widgets are filtered out before a render widget is built.
         PageObjectKindV1::Unknown(_) => unreachable!("unknown widgets are not part of a render plan"),
     }
@@ -892,6 +907,7 @@ mod tests {
     fn render_plan_context_for_target_builds_context_for_primary_pages() {
         let plan = super::PageRenderPlanV1 {
             report_title: "Test".to_string(),
+            document_info: Default::default(),
             assets: ReportAssetsV1::default(),
             attachments: ReportAttachmentsV1::default(),
             report_file_path: None,
@@ -921,6 +937,7 @@ page_set_name: String::new(),
     fn render_plan_context_for_target_builds_context_for_continuation_pages() {
         let plan = super::PageRenderPlanV1 {
             report_title: "Test".to_string(),
+            document_info: Default::default(),
             assets: ReportAssetsV1::default(),
             attachments: ReportAttachmentsV1::default(),
             report_file_path: None,
@@ -962,6 +979,7 @@ page_set_name: String::new(),
     fn render_plan_contexts_in_render_order_match_the_derived_page_order() {
         let plan = super::PageRenderPlanV1 {
             report_title: "Test".to_string(),
+            document_info: Default::default(),
             assets: ReportAssetsV1::default(),
             attachments: ReportAttachmentsV1::default(),
             report_file_path: None,
@@ -1004,6 +1022,7 @@ page_set_name: String::new(),
     fn render_plan_context_for_target_rejects_invalid_page_targets() {
         let plan = super::PageRenderPlanV1 {
             report_title: "Test".to_string(),
+            document_info: Default::default(),
             assets: ReportAssetsV1::default(),
             attachments: ReportAttachmentsV1::default(),
             report_file_path: None,
@@ -1036,6 +1055,7 @@ page_set_name: String::new(),
     fn page_render_widget_slice_context_for_widget_uses_single_slices_for_simple_widgets() {
         let plan = super::PageRenderPlanV1 {
             report_title: "Test".to_string(),
+            document_info: Default::default(),
             assets: ReportAssetsV1::default(),
             attachments: ReportAttachmentsV1::default(),
             report_file_path: None,
@@ -1164,6 +1184,7 @@ page_set_name: String::new(),
     fn page_render_widget_slice_context_for_widget_rejects_out_of_range_widget_page_indexes() {
         let plan = super::PageRenderPlanV1 {
             report_title: "Test".to_string(),
+            document_info: Default::default(),
             assets: ReportAssetsV1::default(),
             attachments: ReportAttachmentsV1::default(),
             report_file_path: None,
@@ -1212,6 +1233,7 @@ page_set_name: String::new(),
     fn page_render_page_for_target_returns_the_matching_derived_page() {
         let plan = super::PageRenderPlanV1 {
             report_title: "Test".to_string(),
+            document_info: Default::default(),
             assets: ReportAssetsV1::default(),
             attachments: ReportAttachmentsV1::default(),
             report_file_path: None,
@@ -1261,6 +1283,7 @@ page_set_name: String::new(),
     fn page_render_page_for_target_rejects_invalid_targets() {
         let plan = super::PageRenderPlanV1 {
             report_title: "Test".to_string(),
+            document_info: Default::default(),
             assets: ReportAssetsV1::default(),
             attachments: ReportAttachmentsV1::default(),
             report_file_path: None,
@@ -1293,6 +1316,7 @@ page_set_name: String::new(),
     fn page_render_target_label_matches_the_display_label_for_primary_and_continuation_pages() {
         let plan = super::PageRenderPlanV1 {
             report_title: "Test".to_string(),
+            document_info: Default::default(),
             assets: ReportAssetsV1::default(),
             attachments: ReportAttachmentsV1::default(),
             report_file_path: None,
@@ -1338,6 +1362,7 @@ page_set_name: String::new(),
     fn page_render_target_label_rejects_invalid_targets() {
         let plan = super::PageRenderPlanV1 {
             report_title: "Test".to_string(),
+            document_info: Default::default(),
             assets: ReportAssetsV1::default(),
             attachments: ReportAttachmentsV1::default(),
             report_file_path: None,
@@ -1427,6 +1452,7 @@ mod row_numbering_tests {
     fn plan_with_rows(rows: &[(usize, &str)]) -> PageRenderPlanV1 {
         PageRenderPlanV1 {
             report_title: "t".to_string(),
+            document_info: Default::default(),
             assets: Default::default(),
             attachments: Default::default(),
             report_file_path: None,

@@ -1995,6 +1995,42 @@ mod tests {
         );
     }
 
+    /// Confirms a page set's saved picture is written with the report and read back, and that a file
+    /// without one, or with one that cannot be read, still opens.
+    #[test]
+    fn a_page_sets_picture_is_saved_with_the_report_and_read_back() {
+        use crate::state::page_thumbnail::PageThumbnailV1;
+        let path = std::env::temp_dir().join(format!("akhsia-page-thumbnail-test-{}.akh", uuid::Uuid::new_v4()));
+        let mut layout = PageLayoutV1::default();
+        let page = PageDefinitionV1::new_default(String::from("set-a"), String::from("Sales"));
+        page.thumbnail.set(PageThumbnailV1 { fingerprint: String::from("f"), width: 4, height: 6, webp: vec![9, 8, 7] });
+        layout.page_definitions = vec![page, PageDefinitionV1::new_default(String::from("set-b"), String::from("No picture"))];
+        let report = ReportDefinition {
+            title: String::from("Thumbnail Test"),
+            description: None,
+            author: None,
+            sql_variant: String::from("Generic"),
+            query_text: String::from("select 1"),
+            query_parts: QueryPart::from_query_text(String::from("select 1")),
+            safe_mode: true,
+            connection_name: None,
+            queries: Vec::new(),
+            selected_schema: None,
+            layout: ReportLayout::Page,
+            page_layout: Some(layout),
+            assets: ReportAssetsV1::default(),
+            attachments: ReportAttachmentsV1::default(),
+            zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
+            prompts: Vec::new(),
+        };
+        save_report(&path, &report, None).expect("the report is saved");
+        let reopened = super::import_report(&path).expect("the report opens");
+        let definitions = &reopened.page_layout.as_ref().unwrap().page_definitions;
+        assert_eq!(definitions[0].thumbnail.get().map(|t| (t.fingerprint, t.width, t.height, t.webp)), Some((String::from("f"), 4, 6, vec![9, 8, 7])));
+        assert!(definitions[1].thumbnail.is_empty(), "a page set without a picture stays without");
+        let _ = fs::remove_file(&path);
+    }
+
     /// Confirms saved reports include the optional embedded preview payload.
     #[test]
     fn saves_report_preview_when_available() {
@@ -2351,6 +2387,7 @@ mod tests {
                         name: String::from("Page 1"),
                         width: 612.0,
                         height: 792.0,
+                        thumbnail: Default::default(),
                     }],
                     objects: Vec::new(),
                 last_page_set_id: None,
@@ -3025,7 +3062,7 @@ mod tests {
             // Default (inherit) and a local format must stay different things in the file.
             ColumnDataFormatV1::Number { format: None },
             ColumnDataFormatV1::Number {
-                format: Some(NumberFormat { mode: NumberMode::Currency, template: "#.##0,00".into(), currency: "EUR".into() }),
+                format: Some(NumberFormat { mode: NumberMode::Currency, template: "#.##0,00".into(), currency: "EUR".into(), ..NumberFormat::default() }),
             },
             ColumnDataFormatV1::DateTime { format: Some(TemporalFormat::Custom { pattern: "YYYY-MM-DD Z".into() }) },
             ColumnDataFormatV1::Boolean { format: Some(BooleanFormat::YesNo) },
@@ -3043,7 +3080,7 @@ mod tests {
         use crate::formatting::{ColumnDataFormatV1, NumberFormat, NumberMode, StringCase, StringFormat};
         let path = temp_akh("unknown-column-formats");
         let known_number = ColumnDataFormatV1::Number {
-            format: Some(NumberFormat { mode: NumberMode::Percentage, template: "0.0%".into(), currency: "USD".into() }),
+            format: Some(NumberFormat { mode: NumberMode::Percentage, template: "0.0%".into(), currency: "USD".into(), ..NumberFormat::default() }),
         };
         save_report(
             &path,

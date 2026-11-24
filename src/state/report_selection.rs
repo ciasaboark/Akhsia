@@ -903,7 +903,7 @@ mod tests {
             row_count: 2,
         };
         let settings = FormatSettings {
-            numbers: NumberFormat { mode: NumberMode::Number, template: "0.00".into(), currency: "USD".into() },
+            numbers: NumberFormat { mode: NumberMode::Number, template: "0.00".into(), currency: "USD".into(), ..NumberFormat::default() },
             null_display: crate::app_settings::NullDisplayMode::Blank,
             ..FormatSettings::default()
         };

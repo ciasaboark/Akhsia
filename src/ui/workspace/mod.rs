@@ -1439,22 +1439,9 @@ fn build_table_query_tab_widget(
     }
 }
 
-/// Refreshes which tab button receives the active-tab CSS class.
+/// Refreshes which tab is shown as the selected one.
 fn refresh_query_tab_bar_active_state(tab_bar: &gtk::Box, active_query_index: usize) {
-    let mut child = tab_bar.first_child();
-    let mut index = 0usize;
-
-    while let Some(widget) = child {
-        child = widget.next_sibling();
-        if let Ok(button) = widget.downcast::<gtk::Button>() {
-            if index == active_query_index {
-                button.add_css_class("active-query-tab");
-            } else {
-                button.remove_css_class("active-query-tab");
-            }
-            index += 1;
-        }
-    }
+    table::select_query_tab(tab_bar, active_query_index);
 }
 
 /// The artwork for the Add Connection tile of the landing screen.
@@ -1595,20 +1582,27 @@ fn install_workspace_css(display: &gtk::gdk::Display) {
         }
 
         box.table-query-tab-bar {
-            padding: 4px 8px 0 8px;
+            padding: 0;
             border-top: 1px solid alpha(@theme_fg_color, 0.16);
             background-color: @theme_bg_color;
         }
 
-        button.table-query-tab {
-            border-radius: 0;
-            padding: 4px 12px;
+        /* Shading over the ends of a tab strip that has tabs beyond them. */
+        box.akh-tab-fade {
+            opacity: 0;
+            transition: opacity 150ms ease-out;
         }
 
-        button.table-query-tab.active-query-tab {
-            background-image: none;
-            background-color: alpha(@accent_color, 0.20);
-            box-shadow: inset 0 -2px @accent_color;
+        box.akh-tab-fade.shown {
+            opacity: 1;
+        }
+
+        box.akh-tab-fade.left {
+            background-image: linear-gradient(to right, alpha(@theme_fg_color, 0.18), alpha(@theme_fg_color, 0));
+        }
+
+        box.akh-tab-fade.right {
+            background-image: linear-gradient(to left, alpha(@theme_fg_color, 0.18), alpha(@theme_fg_color, 0));
         }
 
         box.page-layout-root,
@@ -1689,6 +1683,12 @@ fn install_workspace_css(display: &gtk::gdk::Display) {
 
         button.page-set-corner-action.destructive-action {
             color: @error_color;
+        }
+
+        box.page-set-thumbnail-placeholder {
+            background-color: white;
+            border: 1px solid alpha(black, 0.18);
+            box-shadow: 0 1px 3px alpha(black, 0.2);
         }
 
         drawingarea.page-layout-thumbnail {
