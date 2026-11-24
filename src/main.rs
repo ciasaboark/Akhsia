@@ -10,6 +10,7 @@ mod chart_render;
 mod chart_rules;
 mod chart_style;
 mod connection_storage;
+mod analytics;
 mod crash_reporting;
 mod export;
 mod fonts;
@@ -47,7 +48,9 @@ static DOCUMENT_MESSAGES: relm4::MessageBroker<app::AppInput> = relm4::MessageBr
 /// Starts the Akhsia desktop application using the Relm4 component tree.
 fn main() {
     // Reporting starts first, if the user allowed it, so that a crash while starting is reported too.
-    crash_reporting::apply(&app_settings::PreferenceStore::open_or_default().settings().analytics);
+    let analytics = app_settings::PreferenceStore::open_or_default().settings().analytics.clone();
+    crash_reporting::apply(&analytics);
+    analytics::apply(&analytics);
     if let Err(error) = platform::initialize_runtime() {
         eprintln!("Unable to initialize bundled runtime: {error}");
         std::process::exit(1);
@@ -127,5 +130,6 @@ fn main() {
     });
     icons::register();
     application.run::<AppModel>(services.clone());
+    analytics::finish();
     services.shutdown();
 }

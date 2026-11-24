@@ -88,7 +88,7 @@ pub(crate) fn is_running() -> bool {
 
 /// Development builds do not report unless asked to, so that testing the program does not fill the project with
 /// crashes that are being worked on. Tests never report.
-fn sends_from_this_build() -> bool {
+pub(crate) fn sends_from_this_build() -> bool {
     !cfg!(test) && (!cfg!(debug_assertions) || std::env::var_os("AKHSIA_SENTRY").is_some_and(|value| value == "1"))
 }
 
