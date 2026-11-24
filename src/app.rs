@@ -2293,6 +2293,7 @@ impl SimpleComponent for AppModel {
                         crate::analytics::apply(&self.state.settings.analytics);
                         if key == "analytics.enabled" {
                             crate::analytics::settings_snapshot(&self.state.settings);
+                            crate::analytics::environment_snapshot();
                         }
                     }
                     crate::formatting::set_app_formats(self.state.settings.formats.clone());
@@ -6223,6 +6224,24 @@ fn export_active_report_result(
     request: &ExportRequest,
     progress: &crate::export::progress::ProgressSink,
 ) -> Result<(), String> {
+    export_active_report_timed(state, path, request, progress, &mut None)
+}
+
+/// Where the time of a PDF export went: drawing and joining the pages, and writing the file.
+#[derive(Clone, Copy, Debug)]
+struct PdfPhases {
+    timings: crate::ui::workspace::page_layout::renderer::pdf_parallel::PdfTimings,
+    write: Duration,
+}
+
+/// The same, also saying where the time went when the export was a PDF.
+fn export_active_report_timed(
+    state: &AppState,
+    path: &Path,
+    request: &ExportRequest,
+    progress: &crate::export::progress::ProgressSink,
+    phases: &mut Option<PdfPhases>,
+) -> Result<(), String> {
     match request {
         ExportRequest::Csv { options } => {
             let Some(query_result) = state
@@ -6247,7 +6266,7 @@ fn export_active_report_result(
             .ok_or_else(|| String::from("This report has no page layout to export."))?;
             // Selected numbers are grid rows; each row prints all of its sheets (3A, 3B, ...).
             let sheet_indexes = pages.as_ref().map(|rows| plan.page_indexes_for_rows(rows));
-            let bytes = crate::ui::workspace::page_layout::renderer::pdf_parallel::render_plan_pages_to_pdf_parallel(
+            let (bytes, timings) = crate::ui::workspace::page_layout::renderer::pdf_parallel::render_plan_pages_to_pdf_timed(
                 &plan,
                 sheet_indexes.as_deref(),
                 progress,
@@ -6255,7 +6274,10 @@ fn export_active_report_result(
             // The message as it is, so that an export the user stopped can be told from one that failed.
             .map_err(|error| error.message)?;
             progress.report_line("Writing the file…");
-            std::fs::write(path, bytes).map_err(|error| error.to_string())
+            let write_started = std::time::Instant::now();
+            let written = std::fs::write(path, bytes).map_err(|error| error.to_string());
+            *phases = Some(PdfPhases { timings, write: write_started.elapsed() });
+            written
         }
         ExportRequest::Xlsx { raw_values } => {
             let Some(active_report) = state.active_report() else {
@@ -6335,6 +6357,7 @@ fn track_export(
     request: &ExportRequest,
     path: &Path,
     duration: Duration,
+    phases: Option<PdfPhases>,
     result: &Result<(), String>,
 ) {
     let result_word = match result {
@@ -6379,6 +6402,13 @@ fn track_export(
                     );
                     insert("page_count", count.into());
                 }
+                if let Some(phases) = phases {
+                    insert("render_ms", crate::analytics::millis(phases.timings.render).into());
+                    insert("merge_ms", crate::analytics::millis(phases.timings.merge).into());
+                    insert("write_ms", crate::analytics::millis(phases.write).into());
+                    insert("parts", phases.timings.parts.into());
+                    insert("workers", phases.timings.workers.into());
+                }
             }
         }
         if result.is_ok()
@@ -6403,11 +6433,12 @@ fn spawn_export_worker(
     thread::spawn(move || {
         let progress = ProgressSink::with_cancel(worker_sender.clone(), cancel);
         let started = std::time::Instant::now();
-        let result = export_active_report_result(&state, path.as_path(), &request, &progress);
+        let mut phases = None;
+        let result = export_active_report_timed(&state, path.as_path(), &request, &progress, &mut phases);
         let duration = started.elapsed();
         let _ = worker_sender.send(ExportEvent::Finished(result.clone()));
         // After the window was told, so that working out the sizes does not keep it waiting.
-        track_export(&state, &request, path.as_path(), duration, &result);
+        track_export(&state, &request, path.as_path(), duration, phases, &result);
     });
 
     worker_receiver

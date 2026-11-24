@@ -68,7 +68,7 @@ pub(crate) fn apply(settings: &AnalyticsSettings) {
     }
     let Some(client) = new_client() else { return };
     let tracking_id = settings.tracking_id.clone();
-    client.capture(event("app_started", &tracking_id, environment()));
+    client.capture(event("app_started", &tracking_id, json!({})));
     *running = Some(Running { client, tracking_id });
 }
 
@@ -80,7 +80,13 @@ pub(crate) fn track(name: &str, properties: Value) {
     }
 }
 
-/// What kind of computer the program runs on, in terms too coarse to tell one computer from another.
+/// Says what kind of computer the program runs on, in terms too coarse to tell one computer from another. It has to
+/// wait until GTK is started, because the versions of the libraries cannot be asked before that.
+pub(crate) fn environment_snapshot() {
+    track("environment", environment());
+}
+
+/// What the computer and the libraries are like.
 fn environment() -> Value {
     json!({
         "cpu_cores": std::thread::available_parallelism().map_or(0, std::num::NonZero::get),
@@ -135,6 +141,7 @@ pub(crate) fn settings_snapshot(settings: &AppSettings) {
 
 /// Says how long the program took to be ready for use.
 pub(crate) fn startup_ready() {
+    environment_snapshot();
     track("startup_ready", json!({ "duration_ms": millis(since_started()) }));
 }
 
