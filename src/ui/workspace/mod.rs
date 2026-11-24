@@ -1582,7 +1582,7 @@ fn install_workspace_css(display: &gtk::gdk::Display) {
         }
 
         box.table-query-tab-bar {
-            padding: 4px 8px 0 8px;
+            padding: 0;
             border-top: 1px solid alpha(@theme_fg_color, 0.16);
             background-color: @theme_bg_color;
         }
