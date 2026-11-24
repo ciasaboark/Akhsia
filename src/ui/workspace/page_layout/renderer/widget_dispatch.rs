@@ -193,6 +193,8 @@ pub fn render_page_widget_legacy(
         crate::state::PageObjectKindV1::QueryTable(query_table) => {
             render_legacy_query_table(query_table, context, widget, slice_context, draw_sink)
         }
+        // Charts are images; the page renderer draws them, so this text-oriented path has nothing to emit.
+        crate::state::PageObjectKindV1::Chart(_) => Ok(()),
     }
 }
 
@@ -569,6 +571,7 @@ mod tests {
     ) -> (PageRenderContextV1, PageRenderWidgetSliceContextV1) {
         let plan = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPlanV1 {
             report_title: "Test Report".to_string(),
+            document_info: Default::default(),
             assets: crate::state::ReportAssetsV1::default(),
             attachments: crate::state::ReportAttachmentsV1::default(),
             report_file_path: None,
@@ -629,6 +632,7 @@ page_set_name: String::new(),
         // Create a minimal context for testing
         let plan = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPlanV1 {
             report_title: "Test".to_string(),
+            document_info: Default::default(),
             assets: crate::state::ReportAssetsV1::default(),
             attachments: crate::state::ReportAttachmentsV1::default(),
             report_file_path: None,
@@ -708,6 +712,7 @@ page_set_name: String::new(),
         // Create a minimal context for testing
         let plan = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPlanV1 {
             report_title: "Test".to_string(),
+            document_info: Default::default(),
             assets: crate::state::ReportAssetsV1::default(),
             attachments: crate::state::ReportAttachmentsV1::default(),
             report_file_path: None,
@@ -849,6 +854,7 @@ format: Default::default(),
         // Create a minimal context for testing
         let plan = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPlanV1 {
             report_title: "Test".to_string(),
+            document_info: Default::default(),
             assets: crate::state::ReportAssetsV1::default(),
             attachments: crate::state::ReportAttachmentsV1::default(),
             report_file_path: None,
@@ -931,6 +937,7 @@ page_set_name: String::new(),
         // Create a minimal context for testing
         let plan = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPlanV1 {
             report_title: "Test".to_string(),
+            document_info: Default::default(),
             assets: crate::state::ReportAssetsV1::default(),
             attachments: crate::state::ReportAttachmentsV1::default(),
             report_file_path: None,
@@ -1013,6 +1020,7 @@ page_set_name: String::new(),
         // Same test as above but verifies PDF adapter compatibility
         let plan = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPlanV1 {
             report_title: "Test".to_string(),
+            document_info: Default::default(),
             assets: crate::state::ReportAssetsV1::default(),
             attachments: crate::state::ReportAttachmentsV1::default(),
             report_file_path: None,

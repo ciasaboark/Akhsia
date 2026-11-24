@@ -132,6 +132,12 @@ Build the desktop app:
 cargo build --bin akhsia
 ```
 
+Every build regenerates `src/generated/about_credits.json` by running
+`cargo about`, so `cargo-about` has to be installed first
+(`cargo install cargo-about --features cli`, as in the shared setup above).
+Cargo cannot install it for you, and the build fails with a message naming it
+when it is missing.
+
 Run the desktop app:
 
 ```bash

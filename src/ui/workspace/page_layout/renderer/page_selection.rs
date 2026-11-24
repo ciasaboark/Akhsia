@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use crate::locale_format::format_count;
-use crate::ui::workspace::page_layout::renderer::cairo_draw::draw_page;
+use crate::ui::workspace::page_layout::renderer::preview::{build_thumbnail_placeholder, thumbnail_bitmap_to_widget};
 use crate::ui::workspace::page_layout::renderer::pdf::page_size_points;
 use crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPlanV1;
 
@@ -53,8 +53,22 @@ impl PageSelectionPicker {
                 row
             })
             .collect();
-        Self::assemble(list.upcast(), rows, false)
+        // A report can have dozens of page sets, which would make the window taller than the screen, so
+        // the list scrolls inside whatever room it is given and asks for little.
+        list.set_margin_end(12);
+        let scroller = gtk::ScrolledWindow::new();
+        scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        scroller.set_propagate_natural_height(false);
+        scroller.set_min_content_height(Self::LIST_MIN_HEIGHT_PX);
+        scroller.set_vexpand(true);
+        scroller.set_child(Some(&list));
+        let picker = Self::assemble(scroller.upcast(), rows, false);
+        picker.widget.set_vexpand(true);
+        picker
     }
+
+    /// The least height the list of page sets is given, in pixels, however many there are.
+    const LIST_MIN_HEIGHT_PX: i32 = 160;
 
     /// Builds a picker that shows each page set as a card in a grid; clicking a card
     /// includes or excludes the set.
@@ -67,11 +81,13 @@ impl PageSelectionPicker {
         grid.set_row_spacing(14);
         grid.set_min_children_per_line(1);
         grid.set_max_children_per_line(12);
+        // One copy of the plan is shared by the threads that draw the previews.
+        let shared = std::sync::Arc::new((**plan).clone());
         let rows: Vec<SetRow> = sets
             .into_iter()
             .map(|set| {
                 let row = Self::build_row(set);
-                grid.append(&Self::card_widget(&row, plan));
+                grid.append(&Self::card_widget(&row, &shared));
                 row
             })
             .collect();
@@ -128,7 +144,7 @@ impl PageSelectionPicker {
     }
 
     /// Builds a card with the set's first page and its page entry below it.
-    fn card_widget(row: &SetRow, plan: &Rc<PageRenderPlanV1>) -> gtk::Box {
+    fn card_widget(row: &SetRow, plan: &std::sync::Arc<PageRenderPlanV1>) -> gtk::Box {
         const CARD_WIDTH_PX: i32 = 210;
         const CARD_HEIGHT_PX: i32 = 270;
         const PREVIEW_BOX: (f64, f64) = (160.0, 190.0);
@@ -144,7 +160,8 @@ impl PageSelectionPicker {
         name.set_single_line_mode(true);
         card.append(&name);
 
-        let preview = gtk::DrawingArea::new();
+        // A blank page of the right proportions with a spinner, until the page is drawn on a worker thread.
+        let preview = gtk::Box::new(gtk::Orientation::Vertical, 0);
         preview.set_halign(gtk::Align::Center);
         preview.set_valign(gtk::Align::Center);
         preview.set_vexpand(true);
@@ -152,17 +169,10 @@ impl PageSelectionPicker {
         if let Some(page) = plan.pages.get(row.set.first_sheet) {
             let (width, height) = page_size_points(&page.page_setup);
             let scale = (PREVIEW_BOX.0 / width).min(PREVIEW_BOX.1 / height);
-            preview.set_content_width((width * scale).ceil() as i32);
-            preview.set_content_height((height * scale).ceil() as i32);
-            let plan = plan.clone();
-            let sheet = row.set.first_sheet;
-            preview.set_draw_func(move |_, cr, _, _| {
-                let _mode = super::image_processing::enter_mode(super::image_processing::ImageRenderMode::Interactive);
-                cr.scale(scale, scale);
-                if let Some(page) = plan.pages.get(sheet) {
-                    draw_page(cr, &plan, page);
-                }
-            });
+            let (width, height) = ((width * scale).ceil() as i32, (height * scale).ceil() as i32);
+            preview.set_size_request(width, height);
+            preview.append(&build_thumbnail_placeholder());
+            sheet_previews::submit(plan.clone(), row.set.first_sheet, f64::from(width), preview.downgrade());
         }
         card.append(&preview);
 
@@ -426,9 +436,133 @@ pub(crate) fn show_print_selection_dialog(
     window.present();
 }
 
+/// Draws the first page of each page set on up to [`MAX_WORKERS`] threads at once, in the order they were asked
+/// for, and puts each in the card that asked.
+mod sheet_previews {
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+    use std::sync::Arc;
+
+    use relm4::gtk::{self, gio, glib, prelude::*};
+
+    use super::thumbnail_bitmap_to_widget;
+    use crate::ui::workspace::page_layout::renderer::cairo_draw::render_page_bitmap;
+    use crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPlanV1;
+
+    /// How many previews are drawn at the same time.
+    const MAX_WORKERS: usize = 3;
+    /// The previews are drawn at this many pixels for each one they are shown at, for sharp screens.
+    const RENDER_SCALE: f64 = 2.0;
+
+    struct Queued {
+        plan: Arc<PageRenderPlanV1>,
+        sheet: usize,
+        width: f64,
+        host: glib::WeakRef<gtk::Box>,
+    }
+
+    #[derive(Default)]
+    struct Pool {
+        queue: VecDeque<Queued>,
+        running: usize,
+    }
+
+    thread_local! {
+        static POOL: RefCell<Pool> = RefCell::new(Pool::default());
+    }
+
+    /// Queues the drawing of a page into `host`, which is `width` pixels wide. A card that is gone by the time
+    /// its turn comes is skipped.
+    pub(super) fn submit(plan: Arc<PageRenderPlanV1>, sheet: usize, width: f64, host: glib::WeakRef<gtk::Box>) {
+        POOL.with(|pool| pool.borrow_mut().queue.push_back(Queued { plan, sheet, width, host }));
+        pump();
+    }
+
+    fn pump() {
+        loop {
+            let next = POOL.with(|pool| {
+                let mut pool = pool.borrow_mut();
+                if pool.running >= MAX_WORKERS {
+                    return None;
+                }
+                while let Some(queued) = pool.queue.pop_front() {
+                    if queued.host.upgrade().is_some() {
+                        pool.running += 1;
+                        return Some(queued);
+                    }
+                }
+                None
+            });
+            let Some(Queued { plan, sheet, width, host }) = next else { return };
+            glib::spawn_future_local(async move {
+                let made = gio::spawn_blocking(move || render_page_bitmap(&plan, sheet, width * RENDER_SCALE)).await;
+                POOL.with(|pool| pool.borrow_mut().running -= 1);
+                // A page that could not be drawn stays blank rather than failing the dialog.
+                if let (Some(host), Ok(Ok(bitmap))) = (host.upgrade(), made) {
+                    while let Some(child) = host.first_child() {
+                        host.remove(&child);
+                    }
+                    host.append(&thumbnail_bitmap_to_widget(bitmap));
+                }
+                pump();
+            });
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::pages_text;
+    use super::{PageSelectionPicker, PageSetPages, pages_text};
+    use relm4::gtk::{self, prelude::*};
+
+    fn sets(count: usize) -> Vec<PageSetPages> {
+        (0..count).map(|n| PageSetPages { name: format!("Page set {}", n + 1), first_row: n + 1, first_sheet: n, row_sheets: vec![1] }).collect()
+    }
+
+    #[relm4::gtk::test]
+    fn a_long_list_of_page_sets_scrolls_instead_of_making_the_window_taller() {
+        let few = PageSelectionPicker::new(sets(2));
+        let many = PageSelectionPicker::new(sets(60));
+        let height = |picker: &PageSelectionPicker| picker.widget().measure(gtk::Orientation::Vertical, 500).1;
+        assert!(height(&many) < 400, "sixty page sets ask for little room, not {}", height(&many));
+        assert!(height(&few) < 400);
+        assert!(many.widget().vexpands(), "and take what room there is");
+        // All of them are still there to choose.
+        assert_eq!(many.selection(), Some(super::Selection::Everything));
+        assert_eq!(many.sheet_count(), 60);
+    }
+
+    #[relm4::gtk::test]
+    fn the_cards_open_blank_and_get_their_pages_when_they_are_drawn() {
+        use crate::ui::workspace::page_layout::renderer::pdf_parallel::test_plan;
+        let plan = std::rc::Rc::new(test_plan(4));
+        let picker = PageSelectionPicker::new_cards(sets(4), &plan);
+        let blank = |picker: &PageSelectionPicker| {
+            let mut count = 0;
+            fn walk(widget: &gtk::Widget, count: &mut usize) {
+                if widget.has_css_class("page-set-thumbnail-placeholder") {
+                    *count += 1;
+                }
+                let mut child = widget.first_child();
+                while let Some(next) = child {
+                    walk(&next, count);
+                    child = next.next_sibling();
+                }
+            }
+            walk(picker.widget().upcast_ref(), &mut count);
+            count
+        };
+        assert_eq!(blank(&picker), 4, "every card starts blank");
+        let context = gtk::glib::MainContext::default();
+        for _ in 0..400 {
+            while context.iteration(false) {}
+            if blank(&picker) == 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        assert_eq!(blank(&picker), 0, "and every page replaces its blank one");
+    }
 
     #[test]
     fn page_counts_are_singular_or_plural() {

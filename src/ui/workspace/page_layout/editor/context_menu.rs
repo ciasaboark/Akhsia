@@ -133,6 +133,7 @@ pub(crate) fn widget_type_name(object: &PageObjectV1) -> &'static str {
         PageObjectKindV1::Watermark(_) => "Watermark",
         PageObjectKindV1::Line(_) => "Line",
         PageObjectKindV1::QueryTable(_) => "Query Table",
+        PageObjectKindV1::Chart(_) => "Chart",
         PageObjectKindV1::Unknown(_) => "Unknown Widget",
     }
 }

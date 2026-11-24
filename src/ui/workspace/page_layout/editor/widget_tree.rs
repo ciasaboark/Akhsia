@@ -33,6 +33,8 @@ pub(crate) enum PageWidgetCreationKindV1 {
     Watermark,
     /// Creates a query table widget.
     QueryTable,
+    /// Creates a chart widget.
+    Chart,
 }
 
 impl PageWidgetCreationKindV1 {
@@ -48,6 +50,7 @@ impl PageWidgetCreationKindV1 {
             Self::Image => "Image",
             Self::Watermark => "Watermark",
             Self::QueryTable => "Query Table",
+            Self::Chart => "Chart",
         }
     }
 
@@ -63,11 +66,12 @@ impl PageWidgetCreationKindV1 {
             Self::Image => "widget-image-symbolic",
             Self::Watermark => "widget-watermark-symbolic",
             Self::QueryTable => "widget-query-table-symbolic",
+            Self::Chart => "widget-chart-symbolic",
         }
     }
 
     /// Returns the popup choices in the order the UI should display them.
-    pub(crate) fn all() -> [Self; 9] {
+    pub(crate) fn all() -> [Self; 10] {
         [
             Self::Text,
             Self::ReportTitle,
@@ -78,6 +82,7 @@ impl PageWidgetCreationKindV1 {
             Self::Image,
             Self::Watermark,
             Self::QueryTable,
+            Self::Chart,
         ]
     }
 }
@@ -103,6 +108,8 @@ pub(crate) struct SelectableNodeV1 {
     pub(crate) expanded: bool,
     /// Nested child rows for widgets that expose selectable sub-components.
     pub(crate) children: Vec<SelectableNodeV1>,
+    /// Whether the label is struck through, as the row of something left out of a chart is.
+    pub(crate) struck: bool,
 }
 
 /// Identifies the kind of row rendered in the widget tree.
@@ -114,6 +121,68 @@ pub(crate) enum TreeRowKindV1 {
     QueryTableHeader,
     /// One query-table body-column row.
     QueryTableBodyColumn,
+    /// One component of a chart, such as its legend or an axis.
+    ChartComponent,
+}
+
+thread_local! {
+    /// Widgets whose rows should be opened the next time the tree is built, such as a chart that
+    /// has just been given a type and so has components to show.
+    static EXPAND_ON_NEXT_BUILD: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Asks for a widget's row to be open the next time the tree is built.
+pub(crate) fn expand_on_next_build(widget_id: &str) {
+    EXPAND_ON_NEXT_BUILD.with(|pending| pending.borrow_mut().push(widget_id.to_string()));
+}
+
+/// Opens the rows that were asked for.
+fn apply_expand_requests(expanded_widget_ids: &mut BTreeSet<String>) {
+    EXPAND_ON_NEXT_BUILD.with(|pending| expanded_widget_ids.extend(pending.borrow_mut().drain(..)));
+}
+
+/// The id of a chart component's row under its widget: the part before the colon is the group a
+/// range selection stays within.
+pub(crate) fn chart_component_row_id(component: crate::state::ChartComponentV1) -> String {
+    format!("component:{}", component.id())
+}
+
+/// Returns the component a selection id names, when it is one of a chart's.
+pub(crate) fn chart_component_of_row_id(row_id: &str) -> Option<crate::state::ChartComponentV1> {
+    crate::state::ChartComponentV1::from_id(row_id.strip_prefix("component:")?)
+}
+
+/// The id of a series' row under its chart.
+pub(crate) fn chart_series_row_id(series_id: &str) -> String {
+    format!("series:{series_id}")
+}
+
+/// Returns the id of the series a selection id names, when it is one of a chart's.
+pub(crate) fn chart_series_of_row_id(row_id: &str) -> Option<&str> {
+    row_id.strip_prefix("series:").filter(|id| !id.is_empty())
+}
+
+/// The id of an entry's row under its series: the series' id and the entry's key.
+pub(crate) fn chart_entry_row_id(series_id: &str, key: &str) -> String {
+    format!("entry:{series_id}/{key}")
+}
+
+/// Returns the series id and the entry key a selection id names, when it is an entry's.
+pub(crate) fn chart_entry_of_row_id(row_id: &str) -> Option<(&str, &str)> {
+    row_id.strip_prefix("entry:").and_then(|rest| rest.split_once('/')).filter(|(series_id, _)| !series_id.is_empty())
+}
+
+/// How many entries of a series the tree lists before it says how many more there are.
+const MAX_LISTED_ENTRIES: usize = 25;
+
+/// The id of the row that stands for the entries a series' row does not list.
+pub(crate) fn chart_more_row_id(series_id: &str) -> String {
+    format!("more:{series_id}")
+}
+
+/// Returns the id of the series whose unlisted entries a selection id stands for.
+pub(crate) fn chart_more_of_row_id(row_id: &str) -> Option<&str> {
+    row_id.strip_prefix("more:").filter(|id| !id.is_empty())
 }
 
 /// Builds the widget-tree sidebar as a scrollable GTK widget.
@@ -150,6 +219,7 @@ pub(crate) fn build_widget_tree_sidebar(
     list.set_margin_end(6);
     list.set_margin_bottom(10);
 
+    apply_expand_requests(&mut expanded_widget_ids.borrow_mut());
     let nodes = build_widget_tree_nodes(
         objects,
         query_result_column_names,
@@ -326,16 +396,20 @@ fn build_widget_tree_node(
     expanded_widget_ids: &BTreeSet<String>,
     queries: &[AvailableQuery],
 ) -> SelectableNodeV1 {
-    let has_children = matches!(object.kind, PageObjectKindV1::QueryTable(_));
+    // A chart has components once it has a type.
+    let has_chart_components = matches!(&object.kind, PageObjectKindV1::Chart(chart) if chart.chart_type.is_some());
+    let has_children = matches!(object.kind, PageObjectKindV1::QueryTable(_)) || has_chart_components;
     let expanded = has_children && expanded_widget_ids.contains(&object.id);
-    let children = if expanded {
+    let children = if !expanded {
+        Vec::new()
+    } else if let PageObjectKindV1::Chart(chart) = &object.kind {
+        chart_component_nodes(&object, chart, expanded_widget_ids, queries)
+    } else {
         query_table_child_nodes(
             &object,
             query_result_column_names,
             query_result_column_names_by_query_id,
         )
-    } else {
-        Vec::new()
     };
 
     SelectableNodeV1 {
@@ -350,7 +424,155 @@ fn build_widget_tree_node(
         has_children,
         expanded,
         children,
+        struck: false,
     }
+}
+
+/// A row of a chart's tree that holds others and has settings of its own: the settings that apply
+/// to everything under it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ChartGroupV1 {
+    /// The axes.
+    Axes,
+    /// The series.
+    Series,
+}
+
+impl ChartGroupV1 {
+    fn id(self) -> &'static str {
+        match self {
+            Self::Axes => "axes",
+            Self::Series => "series",
+        }
+    }
+
+    /// What the group is called for a chart of one type.
+    pub(crate) fn label_for(self, chart_type: crate::state::ChartTypeV1) -> &'static str {
+        match self {
+            Self::Axes => "Axes",
+            Self::Series => chart_type.series_group_label(),
+        }
+    }
+}
+
+/// The id of a group's row under its chart.
+pub(crate) fn chart_group_row_id(group: ChartGroupV1) -> String {
+    format!("group:{}", group.id())
+}
+
+/// Returns the group a selection id names.
+pub(crate) fn chart_group_of_row_id(row_id: &str) -> Option<ChartGroupV1> {
+    [ChartGroupV1::Axes, ChartGroupV1::Series].into_iter().find(|group| row_id.strip_prefix("group:") == Some(group.id()))
+}
+
+/// The key a row is opened and closed under. A widget's is its id; a group's also names the group.
+fn expand_key(target: &SelectionTargetV1) -> String {
+    match target {
+        SelectionTargetV1::SubComponent { widget_id, component_id }
+            if chart_group_of_row_id(component_id).is_some() || chart_series_of_row_id(component_id).is_some() =>
+        {
+            format!("{widget_id}/{component_id}")
+        }
+        other => other.widget_id().to_string(),
+    }
+}
+
+/// Builds the rows of a chart's components, which depend on the chart type. The axes and the series
+/// are each under a row of their own that can be opened and closed.
+fn chart_component_nodes(
+    object: &PageObjectV1,
+    chart: &crate::state::ChartObjectV1,
+    expanded_widget_ids: &BTreeSet<String>,
+    queries: &[AvailableQuery],
+) -> Vec<SelectableNodeV1> {
+    use crate::state::ChartComponentV1 as C;
+    let Some(chart_type) = chart.chart_type else {
+        return Vec::new();
+    };
+    let leaf = |component_id: String, label: String, depth: usize| SelectableNodeV1 {
+        target: SelectionTargetV1::SubComponent { widget_id: object.id.clone(), component_id },
+        kind: TreeRowKindV1::ChartComponent,
+        label,
+        icon_name: None,
+        depth,
+        z_index: object.z_index,
+        has_children: false,
+        expanded: false,
+        children: Vec::new(),
+        struck: false,
+    };
+    // A row that opens onto others: a group, or a series with several entries.
+    let parent = |component_id: String, label: String, depth: usize, children: Vec<SelectableNodeV1>| {
+        let target = SelectionTargetV1::SubComponent { widget_id: object.id.clone(), component_id };
+        let expanded = expanded_widget_ids.contains(&expand_key(&target));
+        SelectableNodeV1 {
+            target,
+            kind: TreeRowKindV1::ChartComponent,
+            label,
+            icon_name: None,
+            depth,
+            z_index: object.z_index,
+            has_children: true,
+            expanded,
+            children: if expanded { children } else { Vec::new() },
+            struck: false,
+        }
+    };
+    let group = |group: ChartGroupV1, children: Vec<SelectableNodeV1>| parent(chart_group_row_id(group), group.label_for(chart_type).to_string(), 1, children);
+    let mut rows = Vec::new();
+    let mut axes_done = false;
+    for component in chart_type.components() {
+        if matches!(component, C::XAxis | C::XValueAxis | C::YAxis) {
+            if !axes_done {
+                axes_done = true;
+                let mut axes: Vec<SelectableNodeV1> = Vec::new();
+                for component in chart_type.components().iter().filter(|component| matches!(component, C::XAxis | C::XValueAxis | C::YAxis)) {
+                    axes.push(leaf(chart_component_row_id(*component), super::widgets::chart::component_title(*component, chart).to_string(), 2));
+                    // The second value axis is there only when series use both.
+                    if *component == C::YAxis && chart.uses_both_y_axes() {
+                        axes.push(leaf(chart_component_row_id(C::YAxisRight), C::YAxisRight.label().to_string(), 2));
+                    }
+                }
+                rows.push(group(ChartGroupV1::Axes, axes));
+            }
+            continue;
+        }
+        rows.push(leaf(chart_component_row_id(*component), component.label().to_string(), 1));
+    }
+    let series = chart
+        .series
+        .iter()
+        .map(|series| {
+            let result = series.query_uuid().and_then(|uuid| queries.iter().find(|query| query.uuid == uuid)).and_then(|query| query.result.as_deref());
+            let keys = crate::chart_data::listed_entries(series, chart_type, result);
+            // A series without a group makes one entry and has no rows under it: its panel holds that entry's colour.
+            let struck = |mut node: SelectableNodeV1, hidden: bool| {
+                node.struck = hidden;
+                node
+            };
+            if !series.has_entry_rows(chart_type) || keys.is_empty() {
+                return struck(leaf(chart_series_row_id(&series.id), crate::chart_data::series_title(series), 2), series.hidden);
+            }
+            let more = keys.len().saturating_sub(MAX_LISTED_ENTRIES);
+            let mut entries: Vec<SelectableNodeV1> = keys
+                .iter()
+                .take(MAX_LISTED_ENTRIES)
+                .map(|(key, present)| {
+                    let title = crate::chart_data::entry_title(series, key);
+                    let label = if *present { title } else { format!("{title} (not in the data)") };
+                    let hidden = series.entries.get(key).is_some_and(|entry| entry.hidden);
+                    struck(leaf(chart_entry_row_id(&series.id, key), label, 3), hidden)
+                })
+                .collect();
+            if more > 0 {
+                // Selecting it shows the series' panel, which has the list of every entry.
+                entries.push(leaf(chart_more_row_id(&series.id), format!("\u{2026} {more} more"), 3));
+            }
+            struck(parent(chart_series_row_id(&series.id), crate::chart_data::series_title(series), 2, entries), series.hidden)
+        })
+        .collect();
+    rows.push(group(ChartGroupV1::Series, series));
+    rows
 }
 
 /// Builds the nested query-table child rows for one table widget.
@@ -402,6 +624,7 @@ fn query_table_child_nodes(
             has_children: false,
             expanded: false,
             children: Vec::new(),
+            struck: false,
         });
         rows.push(SelectableNodeV1 {
             target: SelectionTargetV1::SubComponent {
@@ -416,6 +639,7 @@ fn query_table_child_nodes(
             has_children: false,
             expanded: false,
             children: Vec::new(),
+            struck: false,
         });
     }
 
@@ -468,6 +692,23 @@ fn widget_tree_label(object: &PageObjectV1, queries: &[AvailableQuery]) -> Strin
                 None => "Query Table".to_string(),
             }
         }
+        PageObjectKindV1::Chart(chart) => {
+            // The queries the chart's series read, once each, in the order the series use them.
+            let mut names: Vec<&str> = Vec::new();
+            for series in &chart.series {
+                if let Some(query) = series.query_uuid().and_then(|uuid| queries.iter().find(|query| query.uuid == uuid))
+                    && !names.contains(&query.name.as_str())
+                {
+                    names.push(&query.name);
+                }
+            }
+            let label = chart.chart_type.map_or("Chart", crate::state::ChartTypeV1::label);
+            match names.as_slice() {
+                [] => label.to_string(),
+                [name] => format!("{label} <{name}>"),
+                _ => format!("{label} <{} queries>", names.len()),
+            }
+        }
     }
 }
 
@@ -492,6 +733,7 @@ fn widget_icon_name(object: &PageObjectV1) -> &'static str {
         PageObjectKindV1::Watermark(_) => "widget-watermark-symbolic",
         PageObjectKindV1::Line(_) => "widget-vertical-divider-symbolic",
         PageObjectKindV1::QueryTable(_) => "widget-query-table-symbolic",
+        PageObjectKindV1::Chart(_) => "widget-chart-symbolic",
         PageObjectKindV1::Unknown(_) => "dialog-question-symbolic",
     }
 }
@@ -625,7 +867,7 @@ fn append_tree_node(
             "go-next-symbolic"
         });
         toggle.add_css_class("page-layout-tree-icon");
-        let widget_id = node.target.widget_id().to_string();
+        let widget_id = expand_key(&node.target);
         let expanded_widget_ids_for_toggle = expanded_widget_ids.clone();
         let on_tree_changed_for_toggle = on_tree_changed.clone();
         let toggle_click = gtk::GestureClick::new();
@@ -665,6 +907,13 @@ fn append_tree_node(
         prefix.append(&branch);
     }
     let button = gtk::Label::new(Some(&node.label));
+    if node.struck {
+        // Something left out of a chart stays in the tree, struck through and faded.
+        let attributes = gtk::pango::AttrList::new();
+        attributes.insert(gtk::pango::AttrInt::new_strikethrough(true));
+        button.set_attributes(Some(&attributes));
+        button.add_css_class("dim-label");
+    }
     button.set_halign(gtk::Align::Fill);
     button.set_hexpand(true);
     button.set_xalign(0.0);
@@ -796,6 +1045,250 @@ mod tests {
         );
         object.z_index = z_index;
         object
+    }
+
+    fn chart_widget(chart_type: Option<crate::state::ChartTypeV1>) -> PageObjectV1 {
+        let mut chart = crate::state::ChartObjectV1::default();
+        chart.set_chart_type(chart_type);
+        widget("chart", 1, PageObjectKindV1::Chart(chart))
+    }
+
+    #[test]
+    fn a_series_with_a_group_lists_an_entry_for_each_value_and_one_without_has_none() {
+        use crate::state::{QueryColumnSourceV1, ResultCell, ResultColumn, ResultRow, ROLE_CATEGORIES, ROLE_SPLIT_BY, ROLE_VALUES};
+        let column = |name: &str| ResultColumn { name: name.to_string(), source: Some(format!("t.{name}")), kind: crate::formatting::DataKind::Text };
+        let rows = [["Jan", "North", "1"], ["Jan", "South", "2"], ["Feb", "North", "3"]];
+        let result = crate::state::QueryResult {
+            columns: vec![column("Month"), column("Region"), column("Sales")],
+            rows: rows.iter().map(|row| ResultRow { values: row.iter().map(|text| ResultCell::value(text.to_string())).collect() }).collect(),
+            row_count: rows.len(),
+        };
+        let uuid = uuid::Uuid::new_v4();
+        let queries = [super::AvailableQuery { name: "Q".to_string(), uuid, result: Some(std::rc::Rc::new(result)), database_label: None }];
+        let field = |name: &str| QueryColumnSourceV1::Field { source_id: None, name: name.to_string() };
+        let series = |id: &str, groups: &[&str]| {
+            let mut series = crate::state::ChartSeriesV1 { id: id.to_string(), query_id: uuid.to_string(), ..Default::default() };
+            series.set_column(ROLE_CATEGORIES, Some(field("Month")));
+            series.set_column(ROLE_VALUES, Some(field("Sales")));
+            series.set_columns(ROLE_SPLIT_BY, groups.iter().map(|name| field(name)).collect());
+            series
+        };
+        let mut chart = crate::state::ChartObjectV1::default();
+        chart.set_chart_type(Some(crate::state::ChartTypeV1::Line));
+        let mut grouped = series("s1", &["Region"]);
+        // An entry with saved settings for a value that is not in today's data is still listed.
+        grouped.entries.insert("East".to_string(), crate::state::ChartEntryV1 { color: Some("#112233".to_string()), ..Default::default() });
+        grouped.entries.insert("North".to_string(), crate::state::ChartEntryV1 { hidden: true, ..Default::default() });
+        let mut plain = series("s2", &[]);
+        plain.hidden = true;
+        chart.series = vec![grouped, plain];
+        let object = widget("chart", 1, PageObjectKindV1::Chart(chart));
+        let expanded: BTreeSet<String> = ["chart", "chart/group:series", "chart/series:s1", "chart/series:s2"].iter().map(|id| id.to_string()).collect();
+        let nodes = build_widget_tree_nodes(&[object], &[], &HashMap::new(), &expanded, &queries);
+        let series_group = nodes[0].children.iter().find(|node| node.label == "Series").unwrap();
+        let labels: Vec<&str> = series_group.children.iter().map(|node| node.label.as_str()).collect();
+        assert_eq!(labels, ["Sales by Region", "Sales"]);
+        let entries: Vec<&str> = series_group.children[0].children.iter().map(|node| node.label.as_str()).collect();
+        assert_eq!(entries, ["North", "South", "East (not in the data)"]);
+        // What is hidden is struck through, and only the one that was hidden.
+        let struck: Vec<bool> = series_group.children[0].children.iter().map(|node| node.struck).collect();
+        assert_eq!(struck, [true, false, false], "North is hidden");
+        assert!(!series_group.children[0].struck && series_group.children[1].struck);
+        assert!(series_group.children[0].has_children);
+        assert!(!series_group.children[1].has_children, "a series without a group makes one entry and has no rows under it");
+    }
+
+    #[test]
+    fn entries_left_out_by_a_limit_or_a_filter_are_not_listed_and_only_those_gone_from_the_data_are_marked() {
+        use crate::state::{ChartEntryV1, QueryColumnSourceV1, ResultCell, ResultColumn, ResultRow, ROLE_CATEGORIES, ROLE_SPLIT_BY, ROLE_VALUES};
+        let column = |name: &str| ResultColumn { name: name.to_string(), source: Some(format!("t.{name}")), kind: crate::formatting::DataKind::Text };
+        let rows = [["Jan", "North", "1"], ["Jan", "South", "9"], ["Jan", "East", "5"]];
+        let result = crate::state::QueryResult {
+            columns: vec![column("Month"), column("Region"), column("Sales")],
+            rows: rows.iter().map(|row| ResultRow { values: row.iter().map(|text| ResultCell::value(text.to_string())).collect() }).collect(),
+            row_count: rows.len(),
+        };
+        let uuid = uuid::Uuid::new_v4();
+        let queries = [super::AvailableQuery { name: "Q".to_string(), uuid, result: Some(std::rc::Rc::new(result)), database_label: None }];
+        let field = |name: &str| QueryColumnSourceV1::Field { source_id: None, name: name.to_string() };
+        let mut series = crate::state::ChartSeriesV1 { id: "s1".to_string(), query_id: uuid.to_string(), entry_limit: 2, ..Default::default() };
+        series.set_column(ROLE_CATEGORIES, Some(field("Month")));
+        series.set_column(ROLE_VALUES, Some(field("Sales")));
+        series.set_columns(ROLE_SPLIT_BY, vec![field("Region")]);
+        // North has settings and is in the data but ranks last; West has settings and is not in the data.
+        series.entries.insert("North".to_string(), ChartEntryV1 { color: Some("#112233".to_string()), ..Default::default() });
+        series.entries.insert("West".to_string(), ChartEntryV1 { color: Some("#445566".to_string()), ..Default::default() });
+        let mut chart = crate::state::ChartObjectV1::default();
+        chart.set_chart_type(Some(crate::state::ChartTypeV1::Line));
+        chart.series = vec![series];
+        let object = widget("chart", 1, PageObjectKindV1::Chart(chart));
+        let expanded: BTreeSet<String> = ["chart", "chart/group:series", "chart/series:s1"].iter().map(|id| id.to_string()).collect();
+        let nodes = build_widget_tree_nodes(&[object], &[], &HashMap::new(), &expanded, &queries);
+        let series_group = nodes[0].children.iter().find(|node| node.label == "Series").unwrap();
+        let entries: Vec<&str> = series_group.children[0].children.iter().map(|node| node.label.as_str()).collect();
+        assert_eq!(entries, ["East", "South", "West (not in the data)"], "North was left out by the limit, so it is not shown at all");
+    }
+
+    #[test]
+    fn a_series_with_many_entries_lists_the_first_and_says_how_many_more() {
+        use crate::state::{QueryColumnSourceV1, ResultCell, ResultColumn, ResultRow, ROLE_CATEGORIES, ROLE_SPLIT_BY, ROLE_VALUES};
+        let column = |name: &str| ResultColumn { name: name.to_string(), source: Some(format!("t.{name}")), kind: crate::formatting::DataKind::Text };
+        let rows: Vec<[String; 3]> = (0..30).map(|number| ["Jan".to_string(), format!("Site {number:02}"), number.to_string()]).collect();
+        let result = crate::state::QueryResult {
+            columns: vec![column("Month"), column("Site"), column("Sales")],
+            rows: rows.iter().map(|row| ResultRow { values: row.iter().map(|text| ResultCell::value(text.clone())).collect() }).collect(),
+            row_count: rows.len(),
+        };
+        let uuid = uuid::Uuid::new_v4();
+        let queries = [super::AvailableQuery { name: "Q".to_string(), uuid, result: Some(std::rc::Rc::new(result)), database_label: None }];
+        let field = |name: &str| QueryColumnSourceV1::Field { source_id: None, name: name.to_string() };
+        let mut series = crate::state::ChartSeriesV1 { id: "s1".to_string(), query_id: uuid.to_string(), ..Default::default() };
+        series.set_column(ROLE_CATEGORIES, Some(field("Month")));
+        series.set_column(ROLE_VALUES, Some(field("Sales")));
+        series.set_columns(ROLE_SPLIT_BY, vec![field("Site")]);
+        let mut chart = crate::state::ChartObjectV1::default();
+        chart.set_chart_type(Some(crate::state::ChartTypeV1::Line));
+        chart.series = vec![series];
+        let object = widget("chart", 1, PageObjectKindV1::Chart(chart));
+        let expanded: BTreeSet<String> = ["chart", "chart/group:series", "chart/series:s1"].iter().map(|id| id.to_string()).collect();
+        let nodes = build_widget_tree_nodes(&[object], &[], &HashMap::new(), &expanded, &queries);
+        let entries = &nodes[0].children.iter().find(|node| node.label == "Series").unwrap().children[0].children;
+        assert_eq!(entries.len(), super::MAX_LISTED_ENTRIES + 1);
+        assert_eq!(entries.last().unwrap().label, "\u{2026} 5 more");
+        assert_eq!(entries[0].label, "Site 00");
+    }
+
+    #[test]
+    fn the_axes_list_a_second_value_axis_only_when_series_use_both_sides() {
+        use crate::state::{ChartSeriesV1, ChartYAxisV1};
+        let axes_of = |sides: &[ChartYAxisV1]| {
+            let mut chart = crate::state::ChartObjectV1::default();
+            chart.set_chart_type(Some(crate::state::ChartTypeV1::Line));
+            chart.series = sides.iter().enumerate().map(|(index, side)| ChartSeriesV1 { id: format!("s{index}"), y_axis: *side, ..Default::default() }).collect();
+            let object = widget("chart", 1, PageObjectKindV1::Chart(chart));
+            let expanded: BTreeSet<String> = ["chart", "chart/group:axes"].iter().map(|id| id.to_string()).collect();
+            let nodes = build_widget_tree_nodes(&[object], &[], &HashMap::new(), &expanded, &[]);
+            let axes = nodes[0].children.iter().find(|node| node.label == "Axes").unwrap();
+            axes.children.iter().map(|node| node.label.clone()).collect::<Vec<_>>()
+        };
+        use ChartYAxisV1::{Left, Right};
+        assert_eq!(axes_of(&[]), ["X Axis", "Y Axis"]);
+        assert_eq!(axes_of(&[Left, Left]), ["X Axis", "Y Axis"]);
+        assert_eq!(axes_of(&[Right]), ["X Axis", "Y Axis"], "one axis is just the Y axis, whichever side");
+        assert_eq!(axes_of(&[Left, Right]), ["X Axis", "Y Axis (Left)", "Y Axis (Right)"]);
+        assert_eq!(super::chart_component_of_row_id(&super::chart_component_row_id(crate::state::ChartComponentV1::YAxisRight)), Some(crate::state::ChartComponentV1::YAxisRight));
+    }
+
+    fn component_labels(object: PageObjectV1, expanded: &[&str]) -> Vec<String> {
+        let expanded: BTreeSet<String> = expanded.iter().map(|id| id.to_string()).collect();
+        let nodes = build_widget_tree_nodes(&[object], &[], &HashMap::new(), &expanded, &[]);
+        fn flatten(nodes: &[super::SelectableNodeV1], out: &mut Vec<String>) {
+            for node in nodes {
+                out.push(node.label.clone());
+                flatten(&node.children, out);
+            }
+        }
+        let mut labels = Vec::new();
+        flatten(&nodes[0].children, &mut labels);
+        labels
+    }
+
+    #[test]
+    fn a_chart_without_a_type_has_no_components_to_list() {
+        let nodes = build_widget_tree_nodes(
+            &[chart_widget(None)],
+            &[],
+            &HashMap::new(),
+            &BTreeSet::from(["chart".to_string()]),
+            &[],
+        );
+        assert!(!nodes[0].has_children && nodes[0].children.is_empty());
+        assert_eq!(nodes[0].label, "Chart");
+    }
+
+    #[test]
+    fn a_charts_components_follow_its_type() {
+        use crate::state::ChartTypeV1::*;
+        assert_eq!(
+            component_labels(chart_widget(Some(Line)), &["chart"]),
+            ["Title", "Legend", "Axes", "Grid", "Data Labels", "Series"]
+        );
+        assert_eq!(
+            component_labels(chart_widget(Some(Line)), &["chart", "chart/group:axes"]),
+            ["Title", "Legend", "Axes", "X Axis", "Y Axis", "Grid", "Data Labels", "Series"],
+            "opening the axes lists them under it"
+        );
+        use crate::state::ChartTypeV1::{Gauge, Scatter};
+        assert_eq!(component_labels(chart_widget(Some(Scatter)), &["chart", "chart/group:axes"]), ["Title", "Legend", "Axes", "X Axis", "Y Axis", "Points", "Grid", "Series"]);
+        assert_eq!(component_labels(chart_widget(Some(Gauge)), &["chart"]), ["Title", "Legend", "Gauge", "Data Labels", "Values"], "a gauge has values, not series");
+        assert_eq!(component_labels(chart_widget(Some(Pie)), &["chart"]), ["Title", "Legend", "Pie", "Data Labels", "Rings"], "a pie's series are its rings");
+        assert_eq!(
+            component_labels(chart_widget(Some(Waterfall)), &["chart"]),
+            ["Title", "Axes", "Bars", "Grid", "Data Labels", "Series"]
+        );
+        let nodes = build_widget_tree_nodes(
+            &[chart_widget(Some(Bar))],
+            &[],
+            &HashMap::new(),
+            &BTreeSet::from(["chart".to_string()]),
+            &[],
+        );
+        assert_eq!(nodes[0].label, "Bar Chart");
+        assert!(nodes[0].has_children && nodes[0].expanded);
+        assert!(nodes[0].children.iter().all(|child| child.kind == TreeRowKindV1::ChartComponent && child.depth == 1));
+        assert!(nodes[0].children.iter().any(|child| child.label == "Series" && child.has_children));
+    }
+
+    #[test]
+    fn a_collapsed_chart_lists_none_of_its_components() {
+        let nodes = build_widget_tree_nodes(
+            &[chart_widget(Some(crate::state::ChartTypeV1::Line))],
+            &[],
+            &HashMap::new(),
+            &BTreeSet::new(),
+            &[],
+        );
+        assert!(nodes[0].has_children && !nodes[0].expanded && nodes[0].children.is_empty());
+    }
+
+    #[test]
+    fn a_component_is_selected_under_an_id_that_names_it() {
+        use super::{
+            ChartGroupV1, chart_component_of_row_id, chart_component_row_id, chart_group_of_row_id, chart_group_row_id, chart_series_of_row_id,
+            chart_series_row_id, chart_entry_of_row_id, chart_entry_row_id,
+        };
+        use crate::state::ChartComponentV1;
+        for component in [ChartComponentV1::Title, ChartComponentV1::XAxis, ChartComponentV1::DataLabels] {
+            assert_eq!(chart_component_of_row_id(&chart_component_row_id(component)), Some(component));
+        }
+        assert_eq!(chart_group_of_row_id(&chart_group_row_id(ChartGroupV1::Axes)), Some(ChartGroupV1::Axes));
+        assert_eq!(chart_group_of_row_id("group:nonsense"), None);
+        assert_eq!(chart_component_of_row_id("group:axes"), None, "a group is not a component");
+        assert_eq!(chart_series_of_row_id(&chart_series_row_id("s2")), Some("s2"));
+        assert_eq!(chart_series_of_row_id("series:"), None);
+        assert_eq!(super::chart_more_of_row_id(&super::chart_more_row_id("s3")), Some("s3"));
+        assert_eq!(super::chart_more_of_row_id("more:"), None);
+        assert_eq!(chart_series_of_row_id("component:title"), None);
+        // An entry's id names its series and its key, and the key may hold anything, even a slash.
+        let id = chart_entry_row_id("series-2", "North / East");
+        assert_eq!(chart_entry_of_row_id(&id), Some(("series-2", "North / East")));
+        assert_eq!(chart_entry_of_row_id(&chart_entry_row_id("series-2", "")), Some(("series-2", "")));
+        assert_eq!(chart_entry_of_row_id("series:series-2"), None);
+        assert_eq!(chart_series_of_row_id(&id), None, "an entry is not mistaken for a series");
+        assert_eq!(chart_component_of_row_id("series:s2"), None, "a series is not a component");
+        assert_eq!(chart_component_of_row_id("header:3"), None, "a table's row is not a chart component");
+        assert_eq!(chart_component_of_row_id("component:nonsense"), None);
+    }
+
+    #[test]
+    fn a_requested_expansion_is_applied_once() {
+        let mut expanded = BTreeSet::new();
+        super::expand_on_next_build("chart");
+        super::apply_expand_requests(&mut expanded);
+        assert!(expanded.contains("chart"));
+        expanded.clear();
+        super::apply_expand_requests(&mut expanded);
+        assert!(expanded.is_empty(), "the request is used up");
     }
 
     /// Confirms the tree sorts top-level widgets by descending z-index and stable ID.
@@ -969,6 +1462,7 @@ mod tests {
                 "Image",
                 "Watermark",
                 "Query Table",
+                "Chart",
             ]
         );
     }

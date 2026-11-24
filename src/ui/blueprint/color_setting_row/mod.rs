@@ -139,6 +139,8 @@ mod imp {
         #[template_child]
         pub subtitle_label: TemplateChild<gtk::Label>,
         #[template_child]
+        pub indicator_slot: TemplateChild<gtk::Box>,
+        #[template_child]
         pub clear_button: TemplateChild<gtk::Button>,
         #[template_child]
         pub swatch_button: TemplateChild<gtk::Button>,
@@ -147,9 +149,14 @@ mod imp {
         /// The color shown while the row is not cleared. It is kept while cleared, as the color
         /// the dialog starts from.
         pub color: RefCell<Option<gdk::RGBA>>,
+        /// What the setting is when it has no color of its own. When there is one, the row shows
+        /// it for a cleared value and offers to reset to it instead of to nothing.
+        pub default_color: RefCell<Option<gdk::RGBA>>,
         pub allow_alpha: Cell<bool>,
         pub clearable: Cell<bool>,
         pub cleared: Cell<bool>,
+        /// Whether the row keeps its reset button out, because something else resets it.
+        pub reset_hidden: Cell<bool>,
         pub title_classes: RefCell<Vec<String>>,
         pub subtitle_classes: RefCell<Vec<String>>,
         pub listeners: RefCell<Vec<Rc<dyn Fn(Option<gdk::RGBA>)>>>,
@@ -183,7 +190,8 @@ mod imp {
                 if let Some(row) = weak.upgrade() {
                     let imp = row.imp();
                     let color = imp.color.borrow();
-                    let shown = if imp.cleared.get() { None } else { color.as_ref() };
+                    let default = imp.default_color.borrow();
+                    let shown = if imp.cleared.get() { default.as_ref() } else { color.as_ref() };
                     draw_swatch(cr, f64::from(width), f64::from(height), shown);
                 }
             });
@@ -242,11 +250,33 @@ impl AkhColorSettingRow {
         let imp = self.imp();
         imp.title_label.set_label(title);
         self.update_property(&[gtk::accessible::Property::Label(title)]);
-        let clear = format!("Clear {title}");
-        imp.clear_button.set_tooltip_text(Some(&clear));
-        imp.clear_button.update_property(&[gtk::accessible::Property::Label(&clear)]);
         imp.swatch_button
             .update_property(&[gtk::accessible::Property::Label(&format!("Choose {title}"))]);
+        self.refresh();
+    }
+
+    /// Gives the color the setting has while it has none of its own, such as the theme's. The row
+    /// then shows that color for a cleared value, starts the color dialog from it, and its button
+    /// resets the setting instead of clearing it. `None` or an unreadable value removes it.
+    pub fn set_default_hex(&self, hex: Option<&str>) {
+        let color = hex.map(str::trim).filter(|value| !value.is_empty()).map(rgba_from_hex);
+        let color = color.map(|color| if self.imp().allow_alpha.get() { color } else { opaque(&color) });
+        *self.imp().default_color.borrow_mut() = color;
+        self.refresh();
+    }
+
+    /// Puts a marker for a value the user changed in front of the title, and takes away the row's own
+    /// reset button, since the marker resets the value.
+    pub fn set_indicator(&self, indicator: &impl IsA<gtk::Widget>) {
+        let imp = self.imp();
+        imp.indicator_slot.append(indicator);
+        imp.indicator_slot.set_visible(true);
+        // The marker is close to the title, not a full space away from it.
+        self.set_spacing(4);
+        // The line under the title says where the value comes from, in the ordinary text colour.
+        imp.subtitle_label.remove_css_class("dim-label");
+        imp.reset_hidden.set(true);
+        self.refresh();
     }
 
     /// Sets the line under the title. The line is left out while the text is empty after trimming.
@@ -372,8 +402,8 @@ impl AkhColorSettingRow {
     fn choose_color(&self) {
         let imp = self.imp();
         let parent = self.root().and_downcast::<gtk::Window>();
-        // A cleared row has no color to show, so the dialog starts without one.
-        let start = self.rgba();
+        // A cleared row starts the dialog from the default, when there is one.
+        let start = self.rgba().or_else(|| *imp.default_color.borrow());
         let weak = self.downgrade();
         crate::ui::color_picker::choose_color(
             parent.as_ref(),
@@ -408,9 +438,16 @@ impl AkhColorSettingRow {
     fn refresh(&self) {
         let imp = self.imp();
         let cleared = imp.cleared.get();
-        imp.clear_button.set_visible(imp.clearable.get());
+        let has_default = imp.default_color.borrow().is_some();
+        // The button is there only when there is a color of its own to take away.
+        imp.clear_button.set_visible((imp.clearable.get() || has_default) && !cleared && !imp.reset_hidden.get());
         imp.clear_button.set_sensitive(!cleared);
-        imp.swatch_button.set_tooltip_text(cleared.then_some("No color"));
+        let (verb, icon) = if has_default { ("Reset", "edit-undo-symbolic") } else { ("Clear", "edit-clear-all-symbolic") };
+        imp.clear_button.set_icon_name(icon);
+        let action = format!("{verb} {}", imp.title_label.label());
+        imp.clear_button.set_tooltip_text(Some(&action));
+        imp.clear_button.update_property(&[gtk::accessible::Property::Label(&action)]);
+        imp.swatch_button.set_tooltip_text(cleared.then_some(if has_default { "Default" } else { "No color" }));
         imp.swatch_area.queue_draw();
     }
 }
@@ -443,6 +480,29 @@ mod tests {
     }
 
     #[gtk::test]
+    fn a_row_with_a_default_resets_instead_of_clearing_and_shows_the_default() {
+        let row = AkhColorSettingRow::configured("Grid", false, false, Some("#112233"));
+        assert!(!row.imp().clear_button.is_visible(), "nothing to clear to");
+        row.set_default_hex(Some("#ABCDEF"));
+        let button = &row.imp().clear_button;
+        assert!(button.is_visible(), "a default can be reset to, and there is a color to reset");
+        assert_eq!(button.tooltip_text().as_deref(), Some("Reset Grid"));
+        assert_eq!(button.icon_name().as_deref(), Some("edit-undo-symbolic"));
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        {
+            let seen = seen.clone();
+            row.connect_hex_changed(move |hex| seen.borrow_mut().push(hex));
+        }
+        button.emit_clicked();
+        assert_eq!(*seen.borrow(), vec![None], "reset reports no color of its own");
+        assert_eq!(row.hex(), None);
+        assert!(!button.is_visible(), "nothing left to reset once it is the default");
+        assert_eq!(row.imp().swatch_button.tooltip_text().as_deref(), Some("Default"));
+        row.set_default_hex(None);
+        assert_eq!(button.tooltip_text().as_deref(), Some("Clear Grid"));
+    }
+
+    #[gtk::test]
     fn the_row_is_opaque_unless_alpha_is_allowed() {
         let row = AkhColorSettingRow::new("Fill");
         row.set_rgba(Some(&gdk::RGBA::new(0.0, 0.0, 0.0, 0.5)));
@@ -462,10 +522,11 @@ mod tests {
         assert!(imp.subtitle_label.is_visible());
         assert!(!imp.clear_button.is_visible());
         row.set_clearable(true);
-        assert!(imp.clear_button.is_visible());
-        assert!(!imp.clear_button.is_sensitive(), "nothing to clear yet");
+        assert!(!imp.clear_button.is_visible(), "nothing to clear yet");
         row.set_hex(Some("#ffffff"));
-        assert!(imp.clear_button.is_sensitive());
+        assert!(imp.clear_button.is_visible() && imp.clear_button.is_sensitive());
+        row.set_indicator(&gtk::Button::new());
+        assert!(!imp.clear_button.is_visible(), "a marker beside the title resets it instead");
     }
 
     #[gtk::test]

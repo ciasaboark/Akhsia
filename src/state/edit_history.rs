@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 
 use super::{
-    CurrentDateObjectV1, ImageFrameObjectV1, LineObjectV1, PageFrameV1, PageObjectV1, PageSetupV1,
+    ChartObjectV1, CurrentDateObjectV1, ImageFrameObjectV1, LineObjectV1, PageFrameV1, PageObjectV1, PageSetupV1,
     QueryTableFrameObjectV1, TextFrameObjectV1, WatermarkObjectV1,
 };
 
@@ -54,6 +54,17 @@ pub(crate) enum PageLayoutEdit {
         before: CurrentDateObjectV1,
         /// Current-date payload after the edit.
         after: CurrentDateObjectV1,
+    },
+    /// Changed one chart's data or style.
+    UpdateChart {
+        /// Page definition that owns the changed object.
+        page_id: String,
+        /// Stable ID of the changed page object.
+        object_id: String,
+        /// Chart payload before the edit.
+        before: ChartObjectV1,
+        /// Chart payload after the edit.
+        after: ChartObjectV1,
     },
     /// Changed one watermark's preset, text, or visual style.
     UpdateWatermark {
@@ -174,6 +185,7 @@ impl PageLayoutEdit {
         merge!(UpdateObjectFrame);
         merge!(UpdateTextFrame);
         merge!(UpdateCurrentDate);
+        merge!(UpdateChart);
         merge!(UpdateWatermark);
         merge!(UpdateLine);
         merge!(UpdateImageFrame);

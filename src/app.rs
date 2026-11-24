@@ -353,7 +353,8 @@ pub(crate) enum AppInput {
         path: PathBuf,
         request: ExportRequest,
         export_settings: ExportDialogSettings,
-        result_sender: std::sync::mpsc::Sender<Result<(), String>>,
+        result_sender: std::sync::mpsc::Sender<crate::export::progress::ExportEvent>,
+        cancel: crate::export::progress::ExportCancel,
     },
     /// Applies the result of a background export attempt to app-level state.
     ExportReportFinished {
@@ -1336,6 +1337,7 @@ mod tests {
             &ExportRequest::Csv {
                 options: CsvExportOptions::default(),
             },
+            &crate::export::progress::ProgressSink::none(),
         );
 
         assert!(
@@ -1382,11 +1384,19 @@ mod tests {
             ExportRequest::Csv {
                 options: CsvExportOptions::default(),
             },
+            crate::export::progress::ExportCancel::new(),
         );
 
-        let result = receiver
-            .recv_timeout(Duration::from_secs(5))
-            .expect("The async export worker should eventually finish exporting.");
+        // It says what it is doing, and last how it went.
+        let result = loop {
+            match receiver
+                .recv_timeout(Duration::from_secs(5))
+                .expect("The async export worker should eventually finish exporting.")
+            {
+                crate::export::progress::ExportEvent::Progress(_) => continue,
+                crate::export::progress::ExportEvent::Finished(result) => break result,
+            }
+        };
         assert!(
             result.is_ok(),
             "The async export worker should still use the synchronous export core."
@@ -2089,6 +2099,7 @@ impl SimpleComponent for AppModel {
                 request,
                 export_settings,
                 result_sender,
+                cancel,
             } => {
                 let _ = self
                     .preference_store
@@ -2097,6 +2108,7 @@ impl SimpleComponent for AppModel {
                     path,
                     request,
                     result_sender,
+                    cancel,
                     sender.input_sender().clone(),
                 );
             }
@@ -2844,12 +2856,13 @@ impl AppModel {
                         .map(|plan| plan.page_sets()),
                         active_report.report.layout == ReportLayout::Page,
                         self.state.settings.export_dialog.clone(),
-                        move |path, request, export_settings, result_sender| {
+                        move |path, request, export_settings, result_sender, cancel| {
                             input_sender.emit(AppInput::ExportReport {
                                 path,
                                 request,
                                 export_settings,
                                 result_sender,
+                                cancel,
                             });
                         },
                     );
@@ -3775,34 +3788,43 @@ impl AppModel {
         &self,
         path: PathBuf,
         request: ExportRequest,
-        result_sender: std::sync::mpsc::Sender<Result<(), String>>,
+        result_sender: std::sync::mpsc::Sender<crate::export::progress::ExportEvent>,
+        cancel: crate::export::progress::ExportCancel,
         input_sender: relm4::Sender<AppInput>,
     ) {
+        use crate::export::progress::ExportEvent;
         let normalized_path = normalize_export_request_path(&path, &request);
         let worker_receiver =
-            spawn_export_worker(self.state.clone(), normalized_path.clone(), request.clone());
+            spawn_export_worker(self.state.clone(), normalized_path.clone(), request.clone(), cancel);
 
         glib::timeout_add_local(
             Duration::from_millis(EXECUTION_POLL_INTERVAL_MS),
-            move || match worker_receiver.try_recv() {
-                Ok(result) => {
-                    let result_for_dialog = result.clone();
-                    let _ = result_sender.send(result_for_dialog);
-                    input_sender.emit(AppInput::ExportReportFinished {
-                        path: normalized_path.clone(),
-                        result,
-                    });
-                    glib::ControlFlow::Break
-                }
-                Err(TryRecvError::Empty) => glib::ControlFlow::Continue,
-                Err(TryRecvError::Disconnected) => {
-                    let result = Err(String::from("The export operation did not complete."));
-                    let _ = result_sender.send(result.clone());
-                    input_sender.emit(AppInput::ExportReportFinished {
-                        path: normalized_path.clone(),
-                        result,
-                    });
-                    glib::ControlFlow::Break
+            move || {
+                // What the export has said since the last look goes to the window, then, if it is over, how it went.
+                loop {
+                    match worker_receiver.try_recv() {
+                        Ok(ExportEvent::Progress(status)) => {
+                            let _ = result_sender.send(ExportEvent::Progress(status));
+                        }
+                        Ok(ExportEvent::Finished(result)) => {
+                            let _ = result_sender.send(ExportEvent::Finished(result.clone()));
+                            input_sender.emit(AppInput::ExportReportFinished {
+                                path: normalized_path.clone(),
+                                result,
+                            });
+                            return glib::ControlFlow::Break;
+                        }
+                        Err(TryRecvError::Empty) => return glib::ControlFlow::Continue,
+                        Err(TryRecvError::Disconnected) => {
+                            let result = Err(String::from("The export operation did not complete."));
+                            let _ = result_sender.send(ExportEvent::Finished(result.clone()));
+                            input_sender.emit(AppInput::ExportReportFinished {
+                                path: normalized_path.clone(),
+                                result,
+                            });
+                            return glib::ControlFlow::Break;
+                        }
+                    }
                 }
             },
         );
@@ -6159,6 +6181,7 @@ fn export_active_report_result(
     state: &AppState,
     path: &Path,
     request: &ExportRequest,
+    progress: &crate::export::progress::ProgressSink,
 ) -> Result<(), String> {
     match request {
         ExportRequest::Csv { options } => {
@@ -6171,7 +6194,7 @@ fn export_active_report_result(
                 ));
             };
 
-            export_query_result_to_csv(path, query_result, options, &state.settings.formats)
+            crate::export::csv::export_query_result_to_csv_with_progress(path, query_result, options, &state.settings.formats, progress)
         }
         ExportRequest::Pdf { pages } => {
             let Some(active_report) = state.active_report() else {
@@ -6184,12 +6207,14 @@ fn export_active_report_result(
             .ok_or_else(|| String::from("This report has no page layout to export."))?;
             // Selected numbers are grid rows; each row prints all of its sheets (3A, 3B, ...).
             let sheet_indexes = pages.as_ref().map(|rows| plan.page_indexes_for_rows(rows));
-            let bytes =
-                crate::ui::workspace::page_layout::renderer::cairo_draw::render_plan_pages_to_pdf(
-                    &plan,
-                    sheet_indexes.as_deref(),
-                )
-                .map_err(|error| format!("{error:?}"))?;
+            let bytes = crate::ui::workspace::page_layout::renderer::pdf_parallel::render_plan_pages_to_pdf_parallel(
+                &plan,
+                sheet_indexes.as_deref(),
+                progress,
+            )
+            // The message as it is, so that an export the user stopped can be told from one that failed.
+            .map_err(|error| error.message)?;
+            progress.report_line("Writing the file…");
             std::fs::write(path, bytes).map_err(|error| error.to_string())
         }
         ExportRequest::Xlsx { raw_values } => {
@@ -6203,22 +6228,25 @@ fn export_active_report_result(
             } else {
                 crate::export::ExportValues::Formatted(&state.settings.formats)
             };
-            export_query_results_to_xlsx(path, &worksheets, values)
+            crate::export::xlsx::export_query_results_to_xlsx_with_progress(path, &worksheets, values, progress)
         }
     }
 }
 
-/// Starts one export worker thread and returns a receiver that yields the final export result.
+/// Starts one export worker thread and returns a receiver that yields what the export is doing and, last, how it went.
 fn spawn_export_worker(
     state: AppState,
     path: PathBuf,
     request: ExportRequest,
-) -> std::sync::mpsc::Receiver<Result<(), String>> {
+    cancel: crate::export::progress::ExportCancel,
+) -> std::sync::mpsc::Receiver<crate::export::progress::ExportEvent> {
+    use crate::export::progress::{ExportEvent, ProgressSink};
     let (worker_sender, worker_receiver) = std::sync::mpsc::channel();
 
     thread::spawn(move || {
-        let result = export_active_report_result(&state, path.as_path(), &request);
-        let _ = worker_sender.send(result);
+        let progress = ProgressSink::with_cancel(worker_sender.clone(), cancel);
+        let result = export_active_report_result(&state, path.as_path(), &request, &progress);
+        let _ = worker_sender.send(ExportEvent::Finished(result));
     });
 
     worker_receiver

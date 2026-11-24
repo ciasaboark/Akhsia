@@ -132,6 +132,7 @@ mod tests {
         let context = PageRenderContextV1::from_plan_page_target(
             &crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPlanV1 {
                 report_title: "Test".to_string(),
+                document_info: Default::default(),
                 assets: Default::default(),
                 attachments: Default::default(),
                 report_file_path: None,
@@ -177,6 +178,7 @@ page_set_name: String::new(),
         let context = PageRenderContextV1::from_plan_page_target(
             &crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPlanV1 {
                 report_title: "Test".to_string(),
+                document_info: Default::default(),
                 assets: Default::default(),
                 attachments: Default::default(),
                 report_file_path: None,
@@ -240,6 +242,7 @@ page_set_name: String::new(),
         let context = PageRenderContextV1::from_plan_page_target(
             &crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPlanV1 {
                 report_title: "Test".to_string(),
+                document_info: Default::default(),
                 assets: Default::default(),
                 attachments: Default::default(),
                 report_file_path: None,
@@ -289,6 +292,7 @@ page_set_name: String::new(),
         let context = PageRenderContextV1::from_plan_page_target(
             &crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPlanV1 {
                 report_title: "Test".to_string(),
+                document_info: Default::default(),
                 assets: Default::default(),
                 attachments: Default::default(),
                 report_file_path: None,
@@ -340,6 +344,7 @@ page_set_name: String::new(),
         let context = PageRenderContextV1::from_plan_page_target(
             &crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPlanV1 {
                 report_title: "Test".to_string(),
+                document_info: Default::default(),
                 assets: Default::default(),
                 attachments: Default::default(),
                 report_file_path: None,

@@ -7,11 +7,8 @@ use relm4::gtk;
 use relm4::gtk::prelude::*;
 
 use super::child::{QueryTableChildKindV1, QueryTableChildSelectionV1, update_query_table_frame};
-use crate::formatting::{ColumnDataFormatV1, TemporalKind};
-use crate::ui::format_preferences::{
-    boolean_format_group, duration_format_group, number_format_group, string_format_group,
-    temporal_format_group,
-};
+use crate::formatting::ColumnDataFormatV1;
+use crate::ui::workspace::page_layout::editor::column_format_controls::column_format_controls;
 use crate::ui::workspace::page_layout::editor::color_section::colors_section;
 use crate::ui::workspace::page_layout::editor::panel_rows::{card_row, choice_row, spin_row};
 use crate::state::{
@@ -49,99 +46,6 @@ impl TableEditContext {
     }
 }
 
-/// The data types a column can be set to; Autodetect comes first.
-const DATA_TYPES: [&str; 8] = ["Autodetect", "Number", "Date", "Time", "Date-Time", "Duration", "Boolean", "String"];
-
-/// The format a freshly chosen data type starts with: its type, inheriting the application format.
-fn data_format_for_type(index: u32) -> ColumnDataFormatV1 {
-    match index {
-        1 => ColumnDataFormatV1::Number { format: None },
-        2 => ColumnDataFormatV1::Date { format: None },
-        3 => ColumnDataFormatV1::Time { format: None },
-        4 => ColumnDataFormatV1::DateTime { format: None },
-        5 => ColumnDataFormatV1::Duration { format: None },
-        6 => ColumnDataFormatV1::Boolean { format: None },
-        7 => ColumnDataFormatV1::String { format: None },
-        _ => ColumnDataFormatV1::Autodetect,
-    }
-}
-
-/// The row of the data type list a column's format selects.
-fn data_type_index(format: &ColumnDataFormatV1) -> u32 {
-    match format {
-        ColumnDataFormatV1::Autodetect => 0,
-        ColumnDataFormatV1::Number { .. } => 1,
-        ColumnDataFormatV1::Date { .. } => 2,
-        ColumnDataFormatV1::Time { .. } => 3,
-        ColumnDataFormatV1::DateTime { .. } => 4,
-        ColumnDataFormatV1::Duration { .. } => 5,
-        ColumnDataFormatV1::Boolean { .. } => 6,
-        ColumnDataFormatV1::String { .. } => 7,
-    }
-}
-
-/// Builds the Format card for a data type, reporting each change as a complete column format.
-///
-/// Its first choice, Default, inherits the application's format for the type.
-fn format_group_for(format: &ColumnDataFormatV1, apply: Rc<dyn Fn(ColumnDataFormatV1)>) -> Option<adw::PreferencesGroup> {
-    let description = "";
-    Some(match format {
-        ColumnDataFormatV1::Autodetect => return None,
-        ColumnDataFormatV1::Number { format } => number_format_group(
-            "Format",
-            description,
-            format.as_ref(),
-            true,
-            Rc::new(move |format| apply(ColumnDataFormatV1::Number { format })),
-        ),
-        ColumnDataFormatV1::Date { format } => temporal_format_group(
-            "Format",
-            description,
-            TemporalKind::Date,
-            format.as_ref(),
-            true,
-            Rc::new(move |format| apply(ColumnDataFormatV1::Date { format })),
-        ),
-        ColumnDataFormatV1::Time { format } => temporal_format_group(
-            "Format",
-            description,
-            TemporalKind::Time,
-            format.as_ref(),
-            true,
-            Rc::new(move |format| apply(ColumnDataFormatV1::Time { format })),
-        ),
-        ColumnDataFormatV1::DateTime { format } => temporal_format_group(
-            "Format",
-            description,
-            TemporalKind::DateTime,
-            format.as_ref(),
-            true,
-            Rc::new(move |format| apply(ColumnDataFormatV1::DateTime { format })),
-        ),
-        ColumnDataFormatV1::Duration { format } => duration_format_group(
-            "Format",
-            description,
-            format.as_ref(),
-            true,
-            Rc::new(move |format| apply(ColumnDataFormatV1::Duration { format })),
-        ),
-        ColumnDataFormatV1::Boolean { format } => boolean_format_group(
-            "Format",
-            description,
-            format.as_ref(),
-            true,
-            Rc::new(move |format| apply(ColumnDataFormatV1::Boolean { format })),
-        ),
-        ColumnDataFormatV1::String { format } => string_format_group(
-            "Format",
-            description,
-            format.as_ref(),
-            true,
-            Rc::new(move |format| apply(ColumnDataFormatV1::String { format })),
-        ),
-    })
-}
-
 /// Appends the Data Type card, and the Format card for an explicit type, for the selected columns.
 ///
 /// The type defaults to Autodetect. An explicit type adds a Format card whose first choice,
@@ -152,13 +56,6 @@ pub(crate) fn append_column_format_controls(
     selection: &QueryTableChildSelectionV1,
     initial: &ColumnDataFormatV1,
 ) {
-    let type_group = adw::PreferencesGroup::builder().title("Data").build();
-    let type_row = choice_row("Data Type", &DATA_TYPES, data_type_index(initial));
-    type_group.add(&type_row);
-    root.append(&type_group);
-    let format_slot = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    root.append(&format_slot);
-
     let apply: Rc<dyn Fn(ColumnDataFormatV1)> = {
         let context = context.clone();
         let indices = selection.column_indices.clone();
@@ -173,29 +70,7 @@ pub(crate) fn append_column_format_controls(
             });
         })
     };
-    let rebuild: Rc<dyn Fn(&ColumnDataFormatV1)> = {
-        let (format_slot, apply) = (format_slot.clone(), apply.clone());
-        Rc::new(move |format| {
-            while let Some(child) = format_slot.first_child() {
-                format_slot.remove(&child);
-            }
-            if let Some(group) = format_group_for(format, apply.clone()) {
-                format_slot.append(&group);
-            }
-        })
-    };
-    rebuild(initial);
-    let current = Rc::new(std::cell::Cell::new(data_type_index(initial)));
-    type_row.connect_selected_notify(move |row| {
-        // Setting the model reports the selection again; only a different type is a change.
-        if row.selected() == current.get() {
-            return;
-        }
-        current.set(row.selected());
-        let format = data_format_for_type(row.selected());
-        apply(format.clone());
-        rebuild(&format);
-    });
+    root.append(&column_format_controls(initial, apply));
 }
 
 /// Appends the footer buttons that apply a style to every column and shift the selected column.

@@ -16,6 +16,7 @@ use crate::i18n::trc;
 
 pub(crate) mod csv_export_config_panel;
 pub(crate) mod pdf_export_config_panel;
+pub(crate) mod progress_dialog;
 pub(crate) mod xlsx_export_config_panel;
 
 const DOCUMENT_CSV_BYTES: &[u8] = include_bytes!("../../../../assets/document_csv.png");
@@ -411,6 +412,10 @@ pub(crate) struct AkhExportDialog {
     xlsx_artwork: gtk::gdk::Texture,
     pdf_artwork: gtk::gdk::Texture,
     export_settings: Rc<RefCell<ExportDialogSettings>>,
+    /// The dialog that says what the export is doing, while one is.
+    progress: Rc<RefCell<Option<progress_dialog::ProgressDialog>>>,
+    /// How to stop the export that is going on, when it can be stopped.
+    export_cancel: Rc<RefCell<Option<crate::export::progress::ExportCancel>>>,
     busy: Rc<Cell<bool>>,
     export_path_valid: Rc<Cell<bool>>,
     options_valid: Rc<Cell<bool>>,
@@ -455,6 +460,8 @@ impl AkhExportDialog {
             xlsx_artwork,
             pdf_artwork,
             export_settings,
+            progress: Rc::new(RefCell::new(None)),
+            export_cancel: Rc::new(RefCell::new(None)),
             busy: Rc::new(Cell::new(false)),
             export_path_valid: Rc::new(Cell::new(false)),
             options_valid: Rc::new(Cell::new(false)),
@@ -690,6 +697,50 @@ impl AkhExportDialog {
         self.window.set_deletable(!busy);
         self.content.set_export_busy_state(busy);
         self.sync_export_button_state();
+        // An export that takes a while gets a dialog that says what it is doing; one that is over by then does not.
+        if let Some(previous) = self.progress.borrow_mut().take() {
+            previous.dismiss();
+        }
+        if busy {
+            let cancel = self.export_cancel.borrow().clone();
+            let progress = progress_dialog::ProgressDialog::new("Exporting", cancel.is_some());
+            if let Some(cancel) = cancel {
+                let progress_for_cancel = progress.clone();
+                progress.connect_cancel(move || {
+                    cancel.cancel();
+                    progress_for_cancel.set_cancelling();
+                });
+            }
+            progress.present_after_delay(&self.window, progress_dialog::SHOW_AFTER_MS);
+            *self.progress.borrow_mut() = Some(progress);
+        } else {
+            *self.export_cancel.borrow_mut() = None;
+        }
+    }
+
+    /// Takes the progress dialog away, for an export that is over and whose window is about to close.
+    pub(crate) fn dismiss_progress(&self) {
+        if let Some(progress) = self.progress.borrow_mut().take() {
+            progress.dismiss();
+        }
+    }
+
+    /// Lets the export that is about to begin be stopped from its progress dialog.
+    pub(crate) fn set_export_cancel(&self, cancel: Option<crate::export::progress::ExportCancel>) {
+        *self.export_cancel.borrow_mut() = cancel;
+    }
+
+    /// Says what the export is doing, in the progress dialog.
+    pub(crate) fn set_export_status(&self, status: &crate::export::progress::ExportStatus) {
+        if let Some(progress) = self.progress.borrow().as_ref() {
+            progress.set_status(status);
+        }
+    }
+
+    /// The dialog that says what the export is doing.
+    #[cfg(test)]
+    pub(crate) fn progress_dialog(&self) -> Option<progress_dialog::ProgressDialog> {
+        self.progress.borrow().clone()
     }
 
     /// Opens the export folder chooser and applies the selection if accepted.
@@ -1023,6 +1074,79 @@ mod tests {
     use std::rc::Rc;
 
     use super::*;
+
+    /// Runs the main loop for a while, so timers can fire.
+    fn pump(milliseconds: u64) {
+        let context = glib::MainContext::default();
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(milliseconds);
+        while std::time::Instant::now() < until {
+            while context.iteration(false) {}
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    #[gtk::test]
+    fn the_progress_dialog_is_shown_only_for_an_export_that_goes_on_past_the_delay() {
+        use crate::export::progress::ExportStatus;
+        let dialog = AkhExportDialog::new();
+        // A long export: nothing at first, then the dialog with what the export said last.
+        dialog.set_export_busy_state(true);
+        dialog.set_export_status(&ExportStatus { lines: vec![String::from("Total progress: 2 of 13 pages"), String::from("Line charts: 1 of 1 page")] });
+        pump(progress_dialog::SHOW_AFTER_MS / 2);
+        assert!(!dialog.progress_dialog().unwrap().is_presented(), "not yet");
+        pump(progress_dialog::SHOW_AFTER_MS);
+        let shown = dialog.progress_dialog().unwrap();
+        assert!(shown.is_presented(), "the export is still going on");
+        assert_eq!(shown.lines(), ["Total progress: 2 of 13 pages", "Line charts: 1 of 1 page"]);
+        // It follows what the export says.
+        dialog.set_export_status(&ExportStatus::line("Writing row 5 of 10…"));
+        assert_eq!(shown.lines(), ["Writing row 5 of 10…"]);
+        // And goes away when it is over.
+        dialog.set_export_busy_state(false);
+        assert!(!shown.is_presented());
+        assert!(dialog.progress_dialog().is_none());
+
+        // A quick export is over before the delay and never shows the dialog.
+        dialog.set_export_busy_state(true);
+        let quick = dialog.progress_dialog().unwrap();
+        pump(100);
+        dialog.set_export_busy_state(false);
+        pump(progress_dialog::SHOW_AFTER_MS + 300);
+        assert!(!quick.is_presented());
+
+        // The timer of an export that is over does not show a dialog for the next one early.
+        dialog.set_export_busy_state(true);
+        let first = dialog.progress_dialog().unwrap();
+        pump(progress_dialog::SHOW_AFTER_MS - 200);
+        dialog.set_export_busy_state(false);
+        dialog.set_export_busy_state(true);
+        pump(300);
+        assert!(!first.is_presented());
+        assert!(!dialog.progress_dialog().unwrap().is_presented(), "the new export has not been going on long enough");
+        dialog.set_export_busy_state(false);
+    }
+
+    #[gtk::test]
+    fn an_export_that_can_be_stopped_has_a_close_button_that_stops_it_and_one_that_cannot_has_none() {
+        use crate::export::progress::ExportCancel;
+        let dialog = AkhExportDialog::new();
+        let cancel = ExportCancel::new();
+        dialog.set_export_cancel(Some(cancel.clone()));
+        dialog.set_export_busy_state(true);
+        let stoppable = dialog.progress_dialog().unwrap();
+        assert!(stoppable.has_close_button());
+        assert_eq!(stoppable.title(), "Exporting");
+        assert!(!cancel.is_cancelled());
+        stoppable.click_close();
+        assert!(cancel.is_cancelled(), "the close button tells the export to stop");
+        assert_eq!(stoppable.title(), "Cancelling…", "and says that it is stopping");
+        dialog.set_export_busy_state(false);
+
+        // The next export is not stopped by the last one's token, and a CSV export has nothing to stop.
+        dialog.set_export_busy_state(true);
+        assert!(!dialog.progress_dialog().unwrap().has_close_button());
+        dialog.set_export_busy_state(false);
+    }
 
     /// Creates a unique temporary export directory for validation tests.
     fn create_temp_export_dir() -> PathBuf {

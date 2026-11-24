@@ -60,6 +60,7 @@ pub(crate) fn show_page_set_list(
     templates_button.connect_clicked(move |button| open_template_manager(button));
     actions.append(&templates_button);
     breadcrumb.append(&actions);
+    crate::ui::toolbar_dividers::keep_dividers_single(breadcrumb);
 
     let content = build_page_set_browser(page_sets, report_id, &report_title, input_sender, on_edit, on_open, on_emptied);
     content.set_hexpand(true);
@@ -204,6 +205,7 @@ fn show_page_set_editor_breadcrumb(
         }
     });
     breadcrumb.append(&template_button);
+    crate::ui::toolbar_dividers::keep_dividers_single(breadcrumb);
 }
 
 /// Builds the editor's two groups of toggles: what the editor shows, and what objects snap to.

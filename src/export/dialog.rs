@@ -14,6 +14,7 @@ use adw::prelude::*;
 
 use super::csv::CsvExportOptions;
 use super::format::ExportFormat;
+use super::progress::{CANCELLED_MESSAGE, ExportCancel, ExportEvent};
 use crate::app_settings::ExportDialogSettings;
 use crate::ui::blueprint::error_dialog::AkhErrorDialog;
 use crate::ui::blueprint::export_dialog::{AkhExportDialog, replace_tail_extension};
@@ -65,7 +66,7 @@ pub(crate) fn show_export_options_dialog(
     pdf_pages: Option<Vec<crate::ui::workspace::page_layout::renderer::render_plan::PageSetPages>>,
     prefer_pdf: bool,
     export_settings: ExportDialogSettings,
-    on_accept: impl Fn(PathBuf, ExportRequest, ExportDialogSettings, mpsc::Sender<Result<(), String>>)
+    on_accept: impl Fn(PathBuf, ExportRequest, ExportDialogSettings, mpsc::Sender<ExportEvent>, ExportCancel)
     + Clone
     + 'static,
 ) {
@@ -141,7 +142,7 @@ pub(crate) fn show_export_options_dialog(
 fn build_export_continuation(
     export_dialog: &AkhExportDialog,
     parent: &gtk::ApplicationWindow,
-    on_accept: impl Fn(PathBuf, ExportRequest, ExportDialogSettings, mpsc::Sender<Result<(), String>>)
+    on_accept: impl Fn(PathBuf, ExportRequest, ExportDialogSettings, mpsc::Sender<ExportEvent>, ExportCancel)
     + Clone
     + 'static,
 ) -> Rc<dyn Fn(PathBuf, ExportDialogSettings)> {
@@ -163,8 +164,18 @@ fn build_export_continuation(
             let (result_sender, result_receiver) = mpsc::channel();
             let result_dialog = export_dialog.clone();
             let result_parent = parent.clone();
-            glib::idle_add_local(move || match result_receiver.try_recv() {
-                Ok(result) => {
+            // What the export says goes to the card, and when it is over the dialog says how it went.
+            glib::timeout_add_local(std::time::Duration::from_millis(50), move || {
+                loop {
+                    let result = match result_receiver.try_recv() {
+                        Ok(ExportEvent::Progress(status)) => {
+                            result_dialog.set_export_status(&status);
+                            continue;
+                        }
+                        Ok(ExportEvent::Finished(result)) => result,
+                        Err(TryRecvError::Empty) => return glib::ControlFlow::Continue,
+                        Err(TryRecvError::Disconnected) => Err(String::from("The export operation did not complete.")),
+                    };
                     handle_export_result(
                         &result_dialog,
                         &result_parent,
@@ -175,26 +186,15 @@ fn build_export_continuation(
                             let _ = reveal_exported_file(path);
                         },
                     );
-                    glib::ControlFlow::Break
-                }
-                Err(TryRecvError::Empty) => glib::ControlFlow::Continue,
-                Err(TryRecvError::Disconnected) => {
-                    handle_export_result(
-                        &result_dialog,
-                        &result_parent,
-                        normalized_path.as_path(),
-                        export_settings.reveal_enabled,
-                        Err(String::from("The export operation did not complete.")),
-                        |path| {
-                            let _ = reveal_exported_file(path);
-                        },
-                    );
-                    glib::ControlFlow::Break
+                    return glib::ControlFlow::Break;
                 }
             });
 
+            // Any export can be stopped from its progress dialog.
+            let cancel = ExportCancel::new();
+            export_dialog.set_export_cancel(Some(cancel.clone()));
             export_dialog.set_export_busy_state(true);
-            on_accept(path, request, export_settings, result_sender);
+            on_accept(path, request, export_settings, result_sender, cancel);
         },
     )
 }
@@ -284,11 +284,15 @@ fn handle_export_result<W: IsA<gtk::Window>>(
 ) {
     match result {
         Ok(()) => {
+            // The progress dialog is a window of its own, so it does not go with the export window.
+            dialog.dismiss_progress();
             dialog.window().close();
             if reveal_requested {
                 reveal_path(target_path);
             }
         }
+        // An export the user stopped is not a failure: the dialog is as it was, ready for another go.
+        Err(error) if error == CANCELLED_MESSAGE => dialog.set_export_busy_state(false),
         Err(error) => {
             dialog.set_export_busy_state(false);
             show_export_error(parent, target_path, &error);
@@ -467,6 +471,28 @@ mod tests {
         );
     }
 
+    /// The progress dialog is a window of its own, so a finished export has to take it away with the export window.
+    #[gtk::test]
+    fn a_finished_export_takes_its_progress_dialog_away() {
+        let parent = gtk::Window::builder().build();
+        let dialog = AkhExportDialog::new();
+        dialog.show_modal(&parent);
+        dialog.set_export_busy_state(true);
+        let progress = dialog.progress_dialog().unwrap();
+        let context = glib::MainContext::default();
+        for _ in 0..100 {
+            while context.iteration(false) {}
+            if progress.is_presented() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(progress.is_presented(), "a slow export shows it");
+
+        handle_export_result(&dialog, &parent, Path::new("/tmp/akhsia-export-report.xlsx"), false, Ok(()), |_| {});
+        assert!(!progress.is_presented(), "and it goes when the export is over");
+    }
+
     /// Verifies successful exports reveal the file when the option is enabled.
     #[gtk::test]
     fn export_dialog_with_reveal_checked_reveals_the_exported_file() {
@@ -525,6 +551,31 @@ mod tests {
             revealed_paths.borrow().is_empty(),
             "The export failure path should not reveal the exported file."
         );
+    }
+
+    /// Verifies an export the user stopped is not shown as a failure and leaves the dialog ready for another go.
+    #[gtk::test]
+    fn export_dialog_goes_back_to_normal_without_an_error_when_the_user_stops_the_export() {
+        let parent = gtk::Window::builder().build();
+        let dialog = AkhExportDialog::new();
+        dialog.show_modal(&parent);
+        dialog.set_export_busy_state(true);
+        let revealed_paths = Rc::new(RefCell::new(Vec::<PathBuf>::new()));
+        let reveal_paths = revealed_paths.clone();
+
+        handle_export_result(
+            &dialog,
+            &parent,
+            Path::new("/tmp/akhsia-export-report.pdf"),
+            true,
+            Err(String::from(CANCELLED_MESSAGE)),
+            move |path| reveal_paths.borrow_mut().push(path.to_path_buf()),
+        );
+
+        assert!(dialog.window().is_visible(), "The dialog stays open to export again.");
+        assert!(dialog.window().is_deletable(), "It is not busy any more.");
+        assert!(dialog.progress_dialog().is_none(), "The progress dialog is gone.");
+        assert!(revealed_paths.borrow().is_empty(), "Nothing was exported to reveal.");
     }
 
     /// Verifies the export action becomes busy before the export work is handed off.

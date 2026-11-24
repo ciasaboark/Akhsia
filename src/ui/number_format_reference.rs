@@ -81,6 +81,7 @@ fn content() -> ReferenceContent {
                     mode: NumberMode::Currency,
                     template: currency.template.to_string(),
                     currency: currency.code.to_string(),
+                    ..NumberFormat::default()
                 };
                 ReferenceRow::new(
                     currency.code,

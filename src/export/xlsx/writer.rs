@@ -1,8 +1,10 @@
 use std::path::Path;
 
+use crate::locale_format::format_count;
 use crate::state::QueryResult;
 
 use super::super::ExportValues;
+use super::super::progress::{CANCELLED_MESSAGE, ExportStatus, ProgressSink, rows_between_reports};
 
 /// Describes one worksheet that should be written into an XLSX workbook.
 pub(crate) struct XlsxWorksheetExport<'a> {
@@ -31,11 +33,22 @@ pub(crate) fn export_query_results_to_xlsx(
     worksheets: &[XlsxWorksheetExport<'_>],
     values: ExportValues<'_>,
 ) -> Result<(), String> {
+    export_query_results_to_xlsx_with_progress(path, worksheets, values, &ProgressSink::none())
+}
+
+/// Writes one or more query results as worksheets in an Excel workbook and reports how far along it is.
+pub(crate) fn export_query_results_to_xlsx_with_progress(
+    path: &Path,
+    worksheets: &[XlsxWorksheetExport<'_>],
+    values: ExportValues<'_>,
+    progress: &ProgressSink,
+) -> Result<(), String> {
     let mut workbook = rust_xlsxwriter::Workbook::new();
     for (index, worksheet_export) in worksheets.iter().enumerate() {
         let worksheet = workbook.add_worksheet();
+        let sheet_name = unique_sheet_name(worksheets, index);
         worksheet
-            .set_name(&unique_sheet_name(worksheets, index))
+            .set_name(&sheet_name)
             .map_err(|error| format!("Unable to name XLSX worksheet: {error}"))?;
 
         for (column_index, column) in worksheet_export.query_result.columns.iter().enumerate() {
@@ -45,7 +58,20 @@ pub(crate) fn export_query_results_to_xlsx(
         }
 
         let formatters = values.formatters(worksheet_export.query_result);
+        let total = worksheet_export.query_result.rows.len();
+        let between_reports = rows_between_reports(total);
         for (row_index, row) in worksheet_export.query_result.rows.iter().enumerate() {
+            if row_index % between_reports == 0 && progress.is_cancelled() {
+                return Err(CANCELLED_MESSAGE.to_string());
+            }
+            if row_index % between_reports == 0 && progress.is_listening() {
+                progress.report(ExportStatus {
+                    lines: vec![
+                        sheets_done_line(index, worksheets.len()),
+                        format!("Writing {sheet_name}, row {} of {}…", format_count(row_index + 1), format_count(total)),
+                    ],
+                });
+            }
             let worksheet_row = (row_index + 1) as u32;
             for (column_index, value) in row.values.iter().enumerate() {
                 worksheet
@@ -55,9 +81,24 @@ pub(crate) fn export_query_results_to_xlsx(
         }
     }
 
-    workbook
+    if progress.is_cancelled() {
+        return Err(CANCELLED_MESSAGE.to_string());
+    }
+    progress.report(ExportStatus { lines: vec![sheets_done_line(worksheets.len(), worksheets.len()), String::from("Saving the workbook…")] });
+    let saved = workbook
         .save(path)
-        .map_err(|error| format!("Unable to write XLSX export {}: {error}", path.display()))
+        .map_err(|error| format!("Unable to write XLSX export {}: {error}", path.display()));
+    // Saving cannot be interrupted, so an export given up on meanwhile is taken back afterwards.
+    if progress.is_cancelled() {
+        let _ = std::fs::remove_file(path);
+        return Err(CANCELLED_MESSAGE.to_string());
+    }
+    saved
+}
+
+/// The headline of the progress: how many of the sheets are written.
+fn sheets_done_line(done: usize, total: usize) -> String {
+    format!("Total progress: {} of {} {}", format_count(done), format_count(total), if total == 1 { "sheet" } else { "sheets" })
 }
 
 /// Returns a unique Excel-safe sheet name for one worksheet.
@@ -152,6 +193,41 @@ mod tests {
                 .expect("System clock should be after UNIX epoch for temp filenames.")
                 .as_nanos()
         ))
+    }
+
+    #[test]
+    fn an_xlsx_export_says_which_sheet_and_row_it_is_writing_and_that_it_is_saving() {
+        use crate::export::ExportValues;
+        use crate::export::progress::{ExportEvent, ProgressSink};
+        let first = sample_query_result();
+        let second = sample_query_result();
+        let worksheets = [
+            XlsxWorksheetExport { name: String::from("Sales"), query_result: &first },
+            XlsxWorksheetExport { name: String::from("Returns"), query_result: &second },
+        ];
+        let path = std::env::temp_dir().join(format!("akhsia-xlsx-progress-{}.xlsx", uuid::Uuid::new_v4()));
+        let (sender, receiver) = std::sync::mpsc::channel();
+        super::export_query_results_to_xlsx_with_progress(&path, &worksheets, ExportValues::Raw, &ProgressSink::new(sender)).unwrap();
+        let statuses: Vec<Vec<String>> = receiver.try_iter().filter_map(|event| if let ExportEvent::Progress(status) = event { Some(status.lines) } else { None }).collect();
+        assert_eq!(statuses.first().unwrap(), &["Total progress: 0 of 2 sheets", "Writing Sales, row 1 of 2…"]);
+        assert!(statuses.iter().any(|lines| lines == &["Total progress: 1 of 2 sheets", "Writing Returns, row 1 of 2…"]));
+        assert_eq!(statuses.last().unwrap(), &["Total progress: 2 of 2 sheets", "Saving the workbook…"]);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn an_xlsx_export_that_is_given_up_on_leaves_no_file() {
+        use crate::export::ExportValues;
+        use crate::export::progress::{CANCELLED_MESSAGE, ExportCancel, ProgressSink};
+        let result = sample_query_result();
+        let worksheets = [XlsxWorksheetExport { name: String::from("Sales"), query_result: &result }];
+        let path = std::env::temp_dir().join(format!("akhsia-xlsx-cancel-{}.xlsx", uuid::Uuid::new_v4()));
+        let cancel = ExportCancel::new();
+        cancel.cancel();
+        let (sender, _receiver) = std::sync::mpsc::channel();
+        let outcome = super::export_query_results_to_xlsx_with_progress(&path, &worksheets, ExportValues::Raw, &ProgressSink::with_cancel(sender, cancel));
+        assert_eq!(outcome, Err(CANCELLED_MESSAGE.to_string()));
+        assert!(!path.exists());
     }
 
     #[test]

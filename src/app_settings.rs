@@ -1745,6 +1745,7 @@ mod tests {
             mode: NumberMode::Currency,
             template: String::from("#.##0,00"),
             currency: String::from("EUR"),
+            ..NumberFormat::default()
         };
         let dates = TemporalFormat::Custom { pattern: String::from("dddd, MMMM Do") };
         let durations = DurationFormat {

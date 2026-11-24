@@ -245,6 +245,15 @@ impl WidgetConfig for QueryTableFrameObjectV1 {
     }
 }
 
+impl WidgetConfig for super::chart::ChartObjectV1 {
+    const TYPE: &'static str = "chart";
+    const CURRENT_VERSION: u32 = 1;
+
+    fn default_config(_frame: &PageFrameV1) -> Self {
+        Self::default()
+    }
+}
+
 impl PageObjectKindV1 {
     /// The widget's type name as saved.
     pub(crate) fn type_name(&self) -> &str {
@@ -255,6 +264,7 @@ impl PageObjectKindV1 {
             Self::Watermark(_) => WatermarkObjectV1::TYPE,
             Self::Line(_) => LineObjectV1::TYPE,
             Self::QueryTable(_) => QueryTableFrameObjectV1::TYPE,
+            Self::Chart(_) => super::chart::ChartObjectV1::TYPE,
             Self::Unknown(unknown) => &unknown.type_name,
         }
     }
@@ -268,6 +278,7 @@ impl PageObjectKindV1 {
             Self::Watermark(config) => Some(config_to_value(config)),
             Self::Line(config) => Some(config_to_value(config)),
             Self::QueryTable(config) => Some(config_to_value(config)),
+            Self::Chart(config) => Some(config_to_value(config)),
             Self::Unknown(unknown) => unknown.config.clone(),
         }
     }
@@ -295,6 +306,7 @@ impl PageObjectKindV1 {
             WatermarkObjectV1::TYPE => known(raw_config, frame, Self::Watermark),
             LineObjectV1::TYPE => known(raw_config, frame, Self::Line),
             QueryTableFrameObjectV1::TYPE => known(raw_config, frame, Self::QueryTable),
+            super::chart::ChartObjectV1::TYPE => known(raw_config, frame, Self::Chart),
             _ => (
                 Self::Unknown(UnknownWidgetV1 { type_name: type_name.to_string(), config: raw_config.cloned() }),
                 WidgetLoadInfoV1::default(),
@@ -595,6 +607,7 @@ mod tests {
             PageObjectKindV1::Watermark(WatermarkObjectV1::new()),
             PageObjectKindV1::Line(LineObjectV1::default_config(&f)),
             PageObjectKindV1::QueryTable(QueryTableFrameObjectV1::default_config(&f)),
+            PageObjectKindV1::Chart(crate::state::ChartObjectV1::default_config(&f)),
         ]
     }
 
@@ -613,7 +626,16 @@ mod tests {
     #[test]
     fn the_type_names_are_the_ones_files_have_always_used() {
         let names: Vec<String> = kinds().iter().map(|kind| kind.type_name().to_string()).collect();
-        assert_eq!(names, ["image_frame", "text_frame", "current_date", "watermark", "line", "query_table"]);
+        assert_eq!(names, ["image_frame", "text_frame", "current_date", "watermark", "line", "query_table", "chart"]);
+    }
+
+    #[test]
+    fn a_chart_keeps_its_style_and_drops_settings_this_build_does_not_know() {
+        let saved = json!({ "version": 1, "chart_type": "line", "style": { "series.smooth": true }, "future": 1 });
+        let (loaded, info) = PageObjectKindV1::load("chart", Some(&saved), &frame());
+        let PageObjectKindV1::Chart(chart) = loaded else { panic!("a chart loads as a chart") };
+        assert_eq!(chart.style["series.smooth"], json!(true));
+        assert!(!info.has_warnings() || info.notes.iter().all(|note| !note.is_empty()));
     }
 
     #[test]

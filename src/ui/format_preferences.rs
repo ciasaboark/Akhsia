@@ -195,12 +195,22 @@ pub(crate) fn number_format_group(
     inheritable: bool,
     on_change: OnChange<NumberFormat>,
 ) -> adw::PreferencesGroup {
-    const MODES: [(NumberMode, &str); 4] = [
-        (NumberMode::AsIs, "As is"),
-        (NumberMode::Number, "Number"),
-        (NumberMode::Currency, "Currency"),
-        (NumberMode::Percentage, "Percentage"),
-    ];
+    // The epoch formats show a number as a date and time. They only make sense for a column that
+    // holds such numbers, so they are offered where a format is chosen for one column, and not
+    // as the application's default for every number.
+    let modes: Rc<Vec<(NumberMode, &'static str)>> = Rc::new(
+        [
+            (NumberMode::AsIs, "As is"),
+            (NumberMode::Number, "Number"),
+            (NumberMode::Currency, "Currency"),
+            (NumberMode::Percentage, "Percentage"),
+            (NumberMode::EpochSeconds, "Epoch seconds"),
+            (NumberMode::EpochMilliseconds, "Epoch milliseconds"),
+        ]
+        .into_iter()
+        .filter(|(mode, _)| inheritable || !mode.is_epoch())
+        .collect(),
+    );
     let offset = usize::from(inheritable);
     let state = Rc::new(RefCell::new(initial.cloned().unwrap_or_default()));
     let is_default = Rc::new(Cell::new(inheritable && initial.is_none()));
@@ -208,11 +218,11 @@ pub(crate) fn number_format_group(
     let group = group(title, description);
     let mode_row = combo_row(
         "Format",
-        &with_default(inheritable, &MODES.map(|(_, label)| label)),
+        &with_default(inheritable, &modes.iter().map(|(_, label)| *label).collect::<Vec<_>>()),
         selected_row(
             is_default.get(),
             offset,
-            MODES.iter().position(|(mode, _)| *mode == state.borrow().mode).unwrap_or(0),
+            modes.iter().position(|(mode, _)| *mode == state.borrow().mode).unwrap_or(0),
         ),
     );
     let template_row = entry_row("Template", &state.borrow().template);
@@ -223,23 +233,58 @@ pub(crate) fn number_format_group(
         &currency_labels.iter().map(String::as_str).collect::<Vec<_>>(),
         CURRENCIES.iter().position(|currency| currency.code == state.borrow().currency).unwrap_or(0),
     );
+    // An epoch is shown in a time zone, with a date and time pattern like a real date column.
+    let zone_names: Vec<&'static str> = chrono_tz::TZ_VARIANTS.iter().map(|zone| zone.name()).collect();
+    let zone_labels: Vec<&str> = std::iter::once("Local time zone").chain(zone_names.iter().copied()).collect();
+    let zone_row = combo_row(
+        "Epoch timezone",
+        &zone_labels,
+        zone_names.iter().position(|name| *name == state.borrow().timezone).map_or(0, |position| position + 1),
+    );
+    zone_row.set_enable_search(true);
+    zone_row.set_expression(Some(&gtk::PropertyExpression::new(gtk::StringObject::static_type(), gtk::Expression::NONE, "string")));
+    let pattern_row = entry_row("Pattern", &state.borrow().pattern);
+    pattern_row.add_suffix(&reference_button());
     let sample = sample_row();
-    for row in [mode_row.upcast_ref::<gtk::Widget>(), currency_row.upcast_ref(), template_row.upcast_ref(), sample.upcast_ref()] {
+    for row in [
+        mode_row.upcast_ref::<gtk::Widget>(),
+        currency_row.upcast_ref(),
+        template_row.upcast_ref(),
+        zone_row.upcast_ref(),
+        pattern_row.upcast_ref(),
+        sample.upcast_ref(),
+    ] {
         group.add(row);
     }
 
     let refresh = {
-        let (state, is_default, template_row, currency_row, sample) =
-            (state.clone(), is_default.clone(), template_row.clone(), currency_row.clone(), sample.clone());
+        let (state, is_default, template_row, currency_row, zone_row, pattern_row, sample) = (
+            state.clone(),
+            is_default.clone(),
+            template_row.clone(),
+            currency_row.clone(),
+            zone_row.clone(),
+            pattern_row.clone(),
+            sample.clone(),
+        );
         Rc::new(move || {
             let format = state.borrow().clone();
             let active = !is_default.get() && format.mode != NumberMode::AsIs;
-            template_row.set_visible(active);
+            let epoch = active && format.mode.is_epoch();
+            template_row.set_visible(active && !epoch);
             currency_row.set_visible(!is_default.get() && format.mode == NumberMode::Currency);
+            zone_row.set_visible(epoch);
+            pattern_row.set_visible(epoch);
             sample.set_visible(active);
             let problem = format.validate().err().filter(|_| active);
-            mark_invalid(&template_row, problem.is_some());
-            let input = if format.mode == NumberMode::Percentage { "0.256" } else { "-1234.5" };
+            mark_invalid(&template_row, problem.is_some() && !epoch);
+            mark_invalid(&pattern_row, problem.is_some() && epoch);
+            let input = match format.mode {
+                NumberMode::Percentage => "0.256",
+                NumberMode::EpochSeconds => "1765152000",
+                NumberMode::EpochMilliseconds => "1765152000000",
+                _ => "-1234.5",
+            };
             let shown = FormatSettings { numbers: format, ..FormatSettings::default() };
             show_sample(&sample, problem, input, &sample_text(DataKind::Number, &shown, input), inheritable);
         })
@@ -249,13 +294,13 @@ pub(crate) fn number_format_group(
         Rc::new(move || on_change((!is_default.get()).then(|| state.borrow().clone())))
     };
     {
-        let (state, is_default, updating, template_row, refresh, emit) =
-            (state.clone(), is_default.clone(), updating.clone(), template_row.clone(), refresh.clone(), emit.clone());
+        let (modes, state, is_default, updating, template_row, refresh, emit) =
+            (modes.clone(), state.clone(), is_default.clone(), updating.clone(), template_row.clone(), refresh.clone(), emit.clone());
         mode_row.connect_selected_notify(move |row| {
             let selected = row.selected() as usize;
             is_default.set(inheritable && selected == 0);
             if !is_default.get() {
-                if let Some((mode, _)) = MODES.get(selected - offset) {
+                if let Some((mode, _)) = modes.get(selected - offset) {
                     let mut format = state.borrow_mut();
                     format.mode = *mode;
                     format.template = NumberFormat::default_template(*mode, &format.currency);
@@ -293,6 +338,23 @@ pub(crate) fn number_format_group(
                 return;
             }
             state.borrow_mut().template = row.text().to_string();
+            refresh();
+            emit();
+        });
+    }
+    {
+        let (state, refresh, emit) = (state.clone(), refresh.clone(), emit.clone());
+        zone_row.connect_selected_notify(move |row| {
+            let selected = row.selected() as usize;
+            state.borrow_mut().timezone = selected.checked_sub(1).and_then(|index| zone_names.get(index)).map_or_else(String::new, |name| name.to_string());
+            refresh();
+            emit();
+        });
+    }
+    {
+        let (state, refresh, emit) = (state.clone(), refresh.clone(), emit.clone());
+        pattern_row.connect_changed(move |row| {
+            state.borrow_mut().pattern = row.text().to_string();
             refresh();
             emit();
         });

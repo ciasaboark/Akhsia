@@ -130,6 +130,7 @@ pub(crate) fn build_toolbar(report_title: &str) -> gtk::Box {
     let bar = ZoomBar::new(actions, zoom_state().mode);
     toolbar.append(bar.widget());
     ZOOM_BAR.with(|slot| *slot.borrow_mut() = Some(Rc::downgrade(&bar)));
+    crate::ui::toolbar_dividers::keep_dividers_single(&toolbar);
     // The controls live as long as the toolbar does.
     unsafe {
         toolbar.set_data("zoom-bar", bar);
