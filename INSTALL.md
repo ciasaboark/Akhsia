@@ -336,8 +336,10 @@ To try reporting from a development build, turn the preference on and start the 
 with `AKHSIA_SENTRY=1`. The crate is built with the `ureq` transport and `rustls`, so it
 needs no OpenSSL or CMake. See `src/crash_reporting.rs` for what is removed from a report.
 
-The same **Send analytics** switch also lets the program tell PostHog that it started, with the version and
-operating system, under the Analytics ID (`src/analytics.rs`). It follows the same rules for development
+The same **Send analytics** switch also lets the program send usage events to PostHog under the Analytics
+ID (`src/analytics.rs`): how long exports, queries, opening reports and scheduled runs take and how big they
+are, how long the program is open and in use, which features are used, which error dialogs appear and a coarse
+description of the computer. Events never carry names or contents of reports, queries, connections or files. It follows the same rules for development
 builds and `AKHSIA_SENTRY=1`. The PostHog client is built without its default TLS provider and uses
 `rustls` with `ring`, so it needs no CMake either.
 

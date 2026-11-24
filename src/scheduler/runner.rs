@@ -170,6 +170,27 @@ impl Drop for JobConnections {
 
 /// Runs preflighted requests through the existing managed connection/authentication path.
 pub(crate) fn execute(prepared: PreparedRun, control: RunControl) -> Result<Vec<PathBuf>, String> {
+    let started = std::time::Instant::now();
+    let query_count = prepared.queries.len();
+    let result = execute_prepared(prepared, control);
+    crate::analytics::track(
+        "schedule_run_finished",
+        serde_json::json!({
+            "result": match &result {
+                Ok(_) => "ok",
+                Err(message) if message == "Run cancelled." => "cancelled",
+                Err(_) => "failed",
+            },
+            "duration_ms": crate::analytics::millis(started.elapsed()),
+            "query_count": query_count,
+            "file_count": result.as_ref().map_or(0, Vec::len),
+        }),
+    );
+    result
+}
+
+/// Does the work of [`execute`].
+fn execute_prepared(prepared: PreparedRun, control: RunControl) -> Result<Vec<PathBuf>, String> {
     let PreparedRun {
         report,
         values: _,

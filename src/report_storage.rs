@@ -206,6 +206,17 @@ impl<'a> PersistedReportPreview<'a> {
 
 /// Imports a `.akh` file and upgrades it into the current in-memory report model.
 pub(crate) fn import_report(path: &Path) -> Result<ReportDefinition, String> {
+    import_report_with_version(path).map(|(report, _)| report)
+}
+
+/// The version of the report file format that this build writes.
+pub(crate) const fn current_report_format_version() -> u32 {
+    CURRENT_REPORT_FORMAT_VERSION
+}
+
+/// Imports a `.akh` file like [`import_report`], and also says which version of the file format it was written in,
+/// before it was upgraded.
+pub(crate) fn import_report_with_version(path: &Path) -> Result<(ReportDefinition, u64), String> {
     let wrapped = read_unversioned_akh(path)
         .map_err(|error| format!("Unable to read report file {}: {error:?}", path.display()))?;
     // The header flag, not the extension, says what the file is.
@@ -248,7 +259,7 @@ pub(crate) fn import_report(path: &Path) -> Result<ReportDefinition, String> {
     // to the rest of the application so they cannot be shown or saved again.
     let mut report = report;
     remove_reserved_schema_prompts(&mut report);
-    Ok(report)
+    Ok((report, format_version))
 }
 
 /// Removes legacy user prompts whose names are now reserved by the schema token.
