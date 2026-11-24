@@ -623,3 +623,30 @@ fn descendants(widget: &gtk::Widget) -> Vec<gtk::Widget> {
     }
     found
 }
+
+#[test]
+fn slow_swipes_are_not_sped_up_and_fast_ones_are_by_at_most_the_cap() {
+    assert_eq!(super::swipe_gain(0.0), 1.0);
+    assert_eq!(super::swipe_gain(super::SWIPE_SLOW_PX_S), 1.0);
+    assert_eq!(super::swipe_gain(-5000.0), super::SWIPE_MAX_GAIN, "direction does not matter");
+    let middle = super::swipe_gain((super::SWIPE_SLOW_PX_S + super::SWIPE_FAST_PX_S) / 2.0);
+    assert!(middle > 1.0 && middle < super::SWIPE_MAX_GAIN);
+}
+
+#[test]
+fn a_glide_slows_down_and_goes_the_same_distance_at_any_frame_rate() {
+    let travelled = |frames: u32| {
+        let mut velocity = 1000.0;
+        let mut total = 0.0;
+        for _ in 0..frames {
+            let (distance, next) = super::glide_step(velocity, 1.0 / frames as f64);
+            assert!(next < velocity);
+            total += distance;
+            velocity = next;
+        }
+        total
+    };
+    let (a, b) = (travelled(30), travelled(120));
+    assert!((a - b).abs() < 0.5, "{a} vs {b}");
+    assert!(a > 100.0 && a < 1000.0, "{a}");
+}

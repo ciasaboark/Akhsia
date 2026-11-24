@@ -31,6 +31,19 @@ const SCROLL_ANIMATION_MS: u32 = 250;
 const DRAG_SCROLL_THRESHOLD_PX: f64 = 6.0;
 /// How many pixels one step of a mouse wheel scrolls.
 const WHEEL_STEP_PX: f64 = 60.0;
+/// How long a trackpad swipe is looked at to tell how fast it is, in microseconds.
+const SWIPE_WINDOW_US: i64 = 100_000;
+/// Swipes slower than this move the strip exactly as far as the fingers moved, in pixels per second.
+const SWIPE_SLOW_PX_S: f64 = 300.0;
+/// Swipes at or above this speed are sped up by the most, in pixels per second.
+const SWIPE_FAST_PX_S: f64 = 2000.0;
+/// The most a fast swipe is sped up by.
+const SWIPE_MAX_GAIN: f64 = 3.0;
+/// How quickly a glide slows, as the fraction of speed kept after one second: the speed halves about
+/// every 0.17 s.
+const GLIDE_KEPT_PER_S: f64 = 0.015;
+/// A glide ends when it slows to this speed, in pixels per second.
+const GLIDE_STOP_PX_S: f64 = 20.0;
 /// How close to an edge of the strip a dragged tab has to be to scroll it, in pixels.
 const AUTOSCROLL_EDGE_PX: f64 = 40.0;
 
@@ -148,11 +161,33 @@ pub(crate) struct TabStrip {
     drag_origin: Cell<usize>,
     /// Where in the tab the pointer took hold of it, so the drag icon stays under the pointer as it was.
     grab: Cell<(f64, f64)>,
+    /// The recent pieces of a trackpad swipe, as the time in microseconds and the pixels moved.
+    swipe: RefCell<std::collections::VecDeque<(i64, f64)>>,
+    glide: RefCell<Option<gtk::TickCallbackId>>,
     autoscroll_speed: Cell<f64>,
     autoscroll: RefCell<Option<glib::SourceId>>,
     /// The gesture that scrolls the strip when the mouse is dragged across it.
     drag_scroll: RefCell<Option<gtk::GestureDrag>>,
     weak: Weak<TabStrip>,
+}
+
+/// How much a swipe moving at `speed` pixels per second is sped up: none while it is slow, the most while
+/// it is fast, and smoothly between.
+fn swipe_gain(speed: f64) -> f64 {
+    let t = ((speed.abs() - SWIPE_SLOW_PX_S) / (SWIPE_FAST_PX_S - SWIPE_SLOW_PX_S)).clamp(0.0, 1.0);
+    1.0 + (SWIPE_MAX_GAIN - 1.0) * t
+}
+
+/// One frame of a glide: how far it moves in `seconds`, and the speed it has afterwards.
+fn glide_step(velocity: f64, seconds: f64) -> (f64, f64) {
+    let kept = velocity * GLIDE_KEPT_PER_S.powf(seconds);
+    // The distance is the area under the slowing speed, so it does not depend on the frame rate.
+    let distance = if (GLIDE_KEPT_PER_S.ln()).abs() > 0.0 {
+        (velocity - kept) / -GLIDE_KEPT_PER_S.ln()
+    } else {
+        0.0
+    };
+    (distance, kept)
 }
 
 /// Where the strip has to scroll to bring a tab fully into view with as little movement as possible: the
@@ -254,6 +289,8 @@ impl TabStrip {
             dragging: Cell::new(None),
             drag_origin: Cell::new(0),
             grab: Cell::new((0.0, 0.0)),
+            swipe: RefCell::new(std::collections::VecDeque::new()),
+            glide: RefCell::new(None),
             autoscroll_speed: Cell::new(0.0),
             autoscroll: RefCell::new(None),
             drag_scroll: RefCell::new(None),
@@ -792,9 +829,55 @@ impl TabStrip {
     }
 
     fn stop_animation(&self) {
+        if let Some(glide) = self.glide.borrow_mut().take() {
+            glide.remove();
+        }
         if let Some(animation) = self.animation.borrow_mut().take() {
             animation.pause();
         }
+    }
+
+    /// Notes a piece of a swipe and returns how much it is sped up, by how fast the swipe has been going.
+    fn swipe_gain_for(&self, pixels: f64) -> f64 {
+        let now = glib::monotonic_time();
+        let mut swipe = self.swipe.borrow_mut();
+        swipe.push_back((now, pixels));
+        while swipe.front().is_some_and(|(time, _)| now - time > SWIPE_WINDOW_US) {
+            swipe.pop_front();
+        }
+        let moved: f64 = swipe.iter().map(|(_, pixels)| pixels).sum();
+        swipe_gain(moved / (SWIPE_WINDOW_US as f64 / 1_000_000.0))
+    }
+
+    /// Keeps the strip moving after the fingers have left the trackpad, slowing it to a stop.
+    fn start_glide(&self, velocity: f64) {
+        self.swipe.borrow_mut().clear();
+        let velocity = Cell::new(velocity * swipe_gain(velocity));
+        if velocity.get().abs() < GLIDE_STOP_PX_S {
+            return;
+        }
+        self.stop_animation();
+        let weak = self.weak.clone();
+        let last = Cell::new(None);
+        let id = self.scroller.add_tick_callback(move |_, clock| {
+            let Some(strip) = weak.upgrade() else { return glib::ControlFlow::Break };
+            let now = clock.frame_time();
+            let seconds = last.get().map_or(0.0, |last| (now - last) as f64 / 1_000_000.0);
+            last.set(Some(now));
+            let (distance, next) = glide_step(velocity.get(), seconds);
+            velocity.set(next);
+            let adjustment = strip.scroller.hadjustment();
+            let max = (adjustment.upper() - adjustment.page_size()).max(0.0);
+            let value = adjustment.value() + distance;
+            adjustment.set_value(value.clamp(0.0, max));
+            if next.abs() < GLIDE_STOP_PX_S || value <= 0.0 || value >= max {
+                // The callback is ending itself, so its id is only forgotten.
+                strip.glide.borrow_mut().take();
+                return glib::ControlFlow::Break;
+            }
+            glib::ControlFlow::Continue
+        });
+        *self.glide.borrow_mut() = Some(id);
     }
 
     fn animate_to(&self, target: f64) {
@@ -869,9 +952,21 @@ impl TabStrip {
                 let adjustment = strip.scroller.hadjustment();
                 let max = (adjustment.upper() - adjustment.page_size()).max(0.0);
                 // A wheel reports clicks; a trackpad reports the pixels its fingers moved.
-                let distance = if controller.unit() == gdk::ScrollUnit::Wheel { delta * WHEEL_STEP_PX } else { delta };
+                let distance = if controller.unit() == gdk::ScrollUnit::Wheel {
+                    delta * WHEEL_STEP_PX
+                } else {
+                    delta * strip.swipe_gain_for(delta)
+                };
                 adjustment.set_value((adjustment.value() + distance).clamp(0.0, max));
                 glib::Propagation::Stop
+            });
+        }
+        {
+            let weak = weak.clone();
+            wheel.connect_decelerate(move |_, vx, vy| {
+                if let Some(strip) = weak.upgrade() {
+                    strip.start_glide(if vx.abs() > vy.abs() { vx } else { vy });
+                }
             });
         }
         self.scroller.add_controller(wheel);
