@@ -34,7 +34,7 @@ query that it shows, so a single page set can draw on several of them.
 4. Above the **Page Components** list, select **+** and choose **Query Table**.
 5. In the settings on the right, open the **Query** list and choose **Query 2**.
 
-The table fills with shipments. Look at the right edge of the editor: the edge of a second page has appeared beside the
+The table fills with shipments. Look at the right edge of the editor: the edge of a second sheet has appeared beside the
 first. You will see why in a moment.
 
 Now make the table fill its page. Drag its handles, or enter these values in the settings on the right:
@@ -48,15 +48,15 @@ Now make the table fill its page. Drag its handles, or enter these values in the
 
 Then select **+** and choose **Page Number**. It is placed under the table, in the middle of the page.
 
-![The shipments table, filling its page, with the next page beginning on the right](images/28-shipments-editor.png)
+![The shipments table, filling its page, with the next sheet beginning on the right](images/28-shipments-editor.png)
 
-The second page is there because this page set has a Query Table that is too wide for one page. The first page has room
-for ten of the table's 15 columns, so Akhsia continues the other five on a sheet beside it. The editor shows the sheets
-next to each other, so that you can see the whole table.
+The second sheet is there because this page set has a Query Table that is too wide for one page. The first sheet has
+room for ten of the table's 15 columns, so Akhsia continues the other five on a sheet beside it. The editor shows the
+sheets next to each other, so that you can see the whole table.
 
 !!! tip "Zooming and panning in the editor"
 
-    Only part of the second sheet fits in the window. To see more of the page set in the editor, turn the mouse wheel to
+    Only part of the second sheet fits in the window. To see more of it in the editor, turn the mouse wheel to
     zoom in and out, and drag with the right mouse button to move the page around.
 
     The page viewer, which you will see next, works differently. There the mouse wheel scrolls through the pages, and
