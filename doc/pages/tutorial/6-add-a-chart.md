@@ -55,6 +55,11 @@ Finally, add the logo again, larger this time, at the top and in the middle of t
 
 1. Select **+** and choose **Image**, and then choose `harbor-street-goods-logo.png` and **Embed** it, as you did in the
    last step.
+
+    !!! tip "One copy, however many times"
+
+        Akhsia recognizes an image that is already embedded in the report, and uses the same copy again. The logo is
+        stored once in the report, even though it now appears on two pages, so the file does not grow.
 2. Drag it to the top of the page and make it about four inches wide. To place it exactly in the middle, set its
    **X (in)** to `2.25`, **Y (in)** to `0.55`, **Width (in)** to `4` and **Height (in)** to `0.52`. The page is 8.5 inches
    wide, so a logo that is 4 inches wide, starting at 2.25 inches, is exactly in the middle.
