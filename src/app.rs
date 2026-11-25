@@ -2844,6 +2844,7 @@ impl AppModel {
                 });
 
                 if let Some((file_path, report_definition, preview)) = active_report_snapshot {
+                    let preview_png = preview.as_ref().map(|preview| preview.png_bytes.to_vec());
                     if let Err(error) = save_report(&file_path, &report_definition, preview) {
                         eprintln!("{error}");
                         show_save_failed_dialog(
@@ -2855,6 +2856,10 @@ impl AppModel {
                         return;
                     }
 
+                    // The file has a new modification time, so its thumbnail is written again.
+                    if let Some(png) = preview_png {
+                        crate::thumbnail_cache::update_from_png(&file_path, png);
+                    }
                     if let Some(active_report) = self.state.active_report_mut() {
                         apply_saved_runtime_fields(active_report, &report_definition);
                         active_report.mark_saved();
@@ -3576,6 +3581,10 @@ impl AppModel {
          * should not mark the report dirty, but the shell still needs the new
          * texture so future preview-driven navigation can stay current.
          */
+        // How the report looks now is how its file is shown too, so that the thumbnail follows what is drawn.
+        if let Some(path) = report.file_path() {
+            crate::thumbnail_cache::update_from_png(path, preview.disk_png.clone());
+        }
         report.preview = Some(preview);
         self.sync_shell_state();
     }
@@ -3707,6 +3716,8 @@ impl AppModel {
         sender: &ComponentSender<Self>,
     ) {
         self.remember_file_dialog_parent("files.last_open_report_dir", &path);
+        // The thumbnail of the file is as good as the preview that was saved in it, until the report is drawn.
+        crate::thumbnail_cache::update_from_file(&path);
         let report_id = self.next_report_id;
         self.next_report_id += 1;
         let connection_name = initial_report_connection_name(&report_definition);
@@ -4195,7 +4206,11 @@ impl AppModel {
             .preview
             .as_ref()
             .and_then(PersistedReportPreview::from_report_preview);
+        let preview_png = preview.as_ref().map(|preview| preview.png_bytes.to_vec());
         save_report(&path, &report_definition, preview)?;
+        if let Some(png) = preview_png {
+            crate::thumbnail_cache::update_from_png(&path, png);
+        }
         let remembered_path = path.clone();
 
         if let Some(report) = self

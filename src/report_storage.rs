@@ -224,8 +224,12 @@ pub(crate) const fn current_report_format_version() -> u32 {
 /// Imports a `.akh` file like [`import_report`], and also says which version of the file format it was written in,
 /// before it was upgraded.
 pub(crate) fn import_report_with_version(path: &Path) -> Result<(ReportDefinition, u64), String> {
-    let wrapped = read_unversioned_akh(path)
-        .map_err(|error| format!("Unable to read report file {}: {error:?}", path.display()))?;
+    let wrapped = read_unversioned_akh(path).map_err(|error| {
+        if matches!(error, crate::akh_wrapper::WrapperError::PayloadHashMismatch) {
+            crate::crash_reporting::report("report.open.corrupt", "payload_hash_mismatch");
+        }
+        format!("Unable to read report file {}: {error:?}", path.display())
+    })?;
     // The header flag, not the extension, says what the file is.
     if wrapped.flags & crate::akh_wrapper::AKH_FLAG_TEMPLATE != 0 {
         return Err(format!(
