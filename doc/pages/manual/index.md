@@ -12,6 +12,9 @@ manual is the place to come back to when you want to know what something does.
 | [Connections](connections/index.md) | Telling Akhsia where your data is kept, and moving connections between computers |
 | [The Table Layout](table-layout/index.md) | Looking at the results of a query, copying them, and the table's settings |
 | [Reports](reports/index.md) | Creating, editing, saving, opening and sharing reports, and importing reports from Cognos |
+| [Page sets](page-sets/index.md) | The Page Layout, and adding, selecting and saving the page sets of a report |
+| [The page set editor](page-set-editor/index.md) | Designing a page, and each kind of widget that you can put on it |
+| [Templates](templates/index.md) | Keeping page designs, and creating and editing them |
 
 ## The files Akhsia uses
 
