@@ -88,6 +88,18 @@ nav:
       - "11. Keep a page design": tutorial/11-save-a-template.md
   - User Manual:
       - Overview: manual/index.md
+      - The Akhsia window:
+          - manual/window/index.md
+      - Connections:
+          - Overview: manual/connections/index.md
+          - Adding and managing connections: manual/connections/managing-connections.md
+          - Moving connections: manual/connections/moving-connections.md
+      - Reports:
+          - Overview: manual/reports/index.md
+          - Creating a report: manual/reports/creating-a-report.md
+          - Queries: manual/reports/queries.md
+          - Saving, opening and sharing: manual/reports/saving-opening-and-sharing.md
+          - Importing Cognos reports: manual/reports/importing-cognos.md
       - Exporting a report: manual/exporting-a-report.md
       - Keyboard shortcuts: manual/keyboard-shortcuts.md
   - Installation:
