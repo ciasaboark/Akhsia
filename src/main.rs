@@ -55,6 +55,8 @@ fn main() {
     analytics::settings_snapshot(&settings);
     if let Err(error) = platform::initialize_runtime() {
         eprintln!("Unable to initialize bundled runtime: {error}");
+        crate::crash_reporting::report("startup.runtime", "failed");
+        crate::crash_reporting::flush();
         std::process::exit(1);
     }
     /*
@@ -76,6 +78,8 @@ fn main() {
         .visible_on_activate(false);
     if let Err(error) = fonts::initialize() {
         eprintln!("Unable to initialize report fonts: {error}");
+        crate::crash_reporting::report("startup.fonts", "failed");
+        crate::crash_reporting::flush();
         std::process::exit(1);
     }
     let gtk_application = relm4::main_application();

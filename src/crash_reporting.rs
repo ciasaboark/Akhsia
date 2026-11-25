@@ -8,8 +8,9 @@
 //!
 //! Builds made for development send nothing, whatever the preference says, unless `AKHSIA_SENTRY=1` is set to try it.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use sentry::protocol::{DebugImage, Event, Frame, Stacktrace, User};
 
@@ -77,6 +78,59 @@ pub(crate) fn apply(settings: &AnalyticsSettings) {
             let guard = sentry::init((DSN, options(Scrubber::current(Some(&settings.tracking_id)))));
             *client = Some(Running { _guard: guard, tracking_id: settings.tracking_id.clone() });
         }
+    }
+}
+
+/// The shortest time between two reports with the same label, so that a failure that repeats in a loop is reported once.
+const REPORT_INTERVAL: Duration = Duration::from_secs(60);
+
+/// When each label was last reported.
+static LAST_REPORTED: Mutex<Option<HashMap<&'static str, Instant>>> = Mutex::new(None);
+
+/// Whether a report with this label may go now, and notes that it did if so.
+fn may_report(last: &mut HashMap<&'static str, Instant>, label: &'static str, now: Instant) -> bool {
+    match last.get(label) {
+        Some(&then) if now.duration_since(then) < REPORT_INTERVAL => false,
+        _ => {
+            last.insert(label, now);
+            true
+        }
+    }
+}
+
+/// Reports something unexpected that went wrong without crashing the program.
+///
+/// `label` names the place, such as `"scheduler.recovery"`, and is chosen in the code. `category` says what kind of
+/// failure it was in a few fixed words, such as the kind of an I/O error. The text of the error itself is never sent,
+/// because it can hold what the user typed: SQL, names of connections and reports, and paths. Nothing is sent
+/// unless the user turned analytics on, and the same label is sent at most once a minute.
+pub(crate) fn report(label: &'static str, category: &str) {
+    if CLIENT.lock().map_or(true, |client| client.is_none()) {
+        return;
+    }
+    let Ok(mut last) = LAST_REPORTED.lock() else { return };
+    if !may_report(last.get_or_insert_with(HashMap::new), label, Instant::now()) {
+        return;
+    }
+    drop(last);
+    sentry::capture_event(Event {
+        message: Some(format!("{label}: {category}")),
+        level: sentry::Level::Error,
+        // One group per place, whatever the category.
+        fingerprint: std::borrow::Cow::Owned(vec![std::borrow::Cow::Borrowed(label)]),
+        ..Default::default()
+    });
+}
+
+/// Reports a failure of the file system, with the kind of failure and no more.
+pub(crate) fn report_io(label: &'static str, error: &std::io::Error) {
+    report(label, &format!("{:?}", error.kind()));
+}
+
+/// Sends what is waiting. Called before the program ends in a way that does not drop the connection.
+pub(crate) fn flush() {
+    if let Some(client) = sentry::Hub::current().client() {
+        client.flush(Some(FLUSH_TIMEOUT));
     }
 }
 
@@ -347,5 +401,23 @@ mod tests {
         settings.enabled = false;
         apply(&settings);
         assert!(!is_running());
+    }
+
+    #[test]
+    fn the_same_place_is_reported_once_a_minute() {
+        let mut last = HashMap::new();
+        let t0 = Instant::now();
+        assert!(may_report(&mut last, "a", t0));
+        assert!(!may_report(&mut last, "a", t0 + Duration::from_secs(30)));
+        assert!(may_report(&mut last, "b", t0 + Duration::from_secs(30)));
+        assert!(may_report(&mut last, "a", t0 + Duration::from_secs(61)));
+    }
+
+    #[test]
+    fn nothing_is_reported_while_reporting_is_off() {
+        // No client runs in tests; this must be a no-op and must not panic.
+        report("test.label", "Category");
+        report_io("test.io", &std::io::Error::from(std::io::ErrorKind::NotFound));
+        flush();
     }
 }

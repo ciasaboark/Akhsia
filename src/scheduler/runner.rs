@@ -303,7 +303,10 @@ fn execute_prepared(prepared: PreparedRun, control: RunControl, steps: &mut RunS
             let event = match receiver.recv_timeout(Duration::from_millis(100)) {
                 Ok(event) => event,
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
-                Err(_) => return Err("Query worker stopped before returning results.".into()),
+                Err(_) => {
+                    crate::crash_reporting::report("scheduler.query_worker_stopped", "disconnected");
+                    return Err("Query worker stopped before returning results.".into());
+                }
             };
             match event.update {
                 ReportExecutionUpdate::Started { columns } => {

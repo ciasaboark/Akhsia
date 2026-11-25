@@ -3073,7 +3073,10 @@ impl AppModel {
                 Err(TryRecvError::Disconnected) => {
                     input_sender.emit(AppInput::ConnectionConnectFinished {
                         connection_name: connection_name.clone(),
-                        result: Err(String::from("Connection worker stopped before connecting.")),
+                        result: {
+                            crate::crash_reporting::report("connection.worker_stopped", "connecting");
+                            Err(String::from("Connection worker stopped before connecting."))
+                        },
                     });
                     glib::ControlFlow::Break
                 }
@@ -3822,6 +3825,7 @@ impl AppModel {
                         }
                         Err(TryRecvError::Empty) => return glib::ControlFlow::Continue,
                         Err(TryRecvError::Disconnected) => {
+                            crate::crash_reporting::report("export.worker_stopped", "disconnected");
                             let result = Err(String::from("The export operation did not complete."));
                             let _ = result_sender.send(ExportEvent::Finished(result.clone()));
                             input_sender.emit(AppInput::ExportReportFinished {
@@ -6420,6 +6424,14 @@ fn track_export(
         }
     }
     crate::analytics::track("export_finished", properties);
+    if result_word == "failed" {
+        let format = match request {
+            ExportRequest::Csv { .. } => "csv",
+            ExportRequest::Xlsx { .. } => "xlsx",
+            ExportRequest::Pdf { .. } => "pdf",
+        };
+        crate::crash_reporting::report("export.failed", format);
+    }
 }
 
 /// Starts one export worker thread and returns a receiver that yields what the export is doing and, last, how it went.

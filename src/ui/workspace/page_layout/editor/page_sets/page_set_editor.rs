@@ -291,6 +291,7 @@ fn build_editor_behavior_toggle(
             log::error!(
                 "{change_label} was not recorded: page-set editor behavior was already borrowed"
             );
+            crate::crash_reporting::report("page_set_editor.borrowed", "change");
             return;
         };
         let active = button.is_active();

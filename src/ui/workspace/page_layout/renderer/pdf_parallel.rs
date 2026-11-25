@@ -220,8 +220,14 @@ fn render_timed(
         return Err(error(crate::export::progress::CANCELLED_MESSAGE));
     }
     let mut documents = Vec::new();
-    for part in finished.into_inner().map_err(|_| error("a worker stopped"))? {
-        documents.push(part.ok_or_else(|| error("a part was not drawn"))??);
+    for part in finished.into_inner().map_err(|_| {
+        crate::crash_reporting::report("pdf.worker_stopped", "poisoned");
+        error("a worker stopped")
+    })? {
+        documents.push(part.ok_or_else(|| {
+            crate::crash_reporting::report("pdf.part_missing", "no_result");
+            error("a part was not drawn")
+        })??);
     }
     let rendered = started.elapsed();
     sink.report_line("Merging documents…");

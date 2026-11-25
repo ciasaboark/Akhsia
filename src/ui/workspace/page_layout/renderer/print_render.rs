@@ -110,7 +110,10 @@ impl PrintRender {
                                 .lock()
                                 .ok()
                                 .and_then(|mut slot| slot.take())
-                                .unwrap_or_else(|| Err(String::from("The pages were not drawn.")))
+                                .unwrap_or_else(|| {
+                                    crate::crash_reporting::report("print.pages_missing", "no_result");
+                                    Err(String::from("The pages were not drawn."))
+                                })
                                 .map(Rc::new),
                             Err(message) => Err(message),
                         };
@@ -119,6 +122,7 @@ impl PrintRender {
                     }
                     Err(std::sync::mpsc::TryRecvError::Empty) => return glib::ControlFlow::Continue,
                     Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        crate::crash_reporting::report("print.worker_stopped", "disconnected");
                         PrintRender { shared: shared.clone() }.finish(Err(String::from("The pages were not drawn.")));
                         return glib::ControlFlow::Break;
                     }

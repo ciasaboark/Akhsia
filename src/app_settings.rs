@@ -696,6 +696,7 @@ impl PreferenceStore {
         };
 
         fs::create_dir_all(settings_dir).map_err(|error| {
+            crate::crash_reporting::report_io("preferences.save", &error);
             format!(
                 "Unable to create the application preferences directory {}: {error}",
                 settings_dir.display()
@@ -705,6 +706,7 @@ impl PreferenceStore {
         let json = serde_json::to_string_pretty(&self.settings)
             .map_err(|error| format!("Unable to serialize application preferences: {error}"))?;
         fs::write(&self.path, json).map_err(|error| {
+            crate::crash_reporting::report_io("preferences.save", &error);
             format!(
                 "Unable to write application preferences to {}: {error}",
                 self.path.display()

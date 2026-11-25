@@ -133,6 +133,7 @@ pub(crate) fn text_style_rows(
             log::error!(
                 "font style widget initialization was not recorded: font style state was already borrowed"
             );
+            crate::crash_reporting::report("font_style.borrowed", "initialization");
         }
     }
     let on_change: Rc<dyn Fn(TextStylePatch)> = Rc::new(on_change);
@@ -345,6 +346,7 @@ fn connect_style_toggle(
             log::error!(
                 "font style change was not recorded: font style state was already borrowed"
             );
+            crate::crash_reporting::report("font_style.borrowed", "change");
             return;
         };
         apply(&mut style, active);
@@ -361,6 +363,7 @@ fn update_text_style_state(
 ) -> bool {
     let Ok(mut style) = selected_style.try_borrow_mut() else {
         log::error!("{change_label} was not recorded: font style state was already borrowed");
+        crate::crash_reporting::report("font_style.borrowed", "update");
         return false;
     };
     update(&mut style);
