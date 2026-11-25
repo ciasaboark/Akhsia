@@ -279,18 +279,42 @@ def save_template():
     click(1045, 227); x("key", "ctrl+a"); type_text("Harbor Street Goods table")
     click(1045, 335); type_text("A table of query results under the company logo.")
     click(1167, 143, 1)                                 # not to reveal the file
-    shot("34-save-template", alone=True)
+    shot("38-save-template", alone=True)
     click(1270, 143, 4)                                 # Save
     click(272, 172, 3)                                  # Add Page Set
-    shot("35-template-chooser", alone=True)
+    shot("39-template-chooser", alone=True)
     click(504, 152, 2)                                  # Cancel
+
+
+def shipments():
+    """Step 7: a second query, and a page set whose table spans two pages down and two sheets across."""
+    click(406, 90, 1); click(277, 158, 3.5)             # Report > Edit Report
+    click(459, 179, 2); click(569, 223, 2.5)            # Query tab, +
+    click(900, 330); type_text("SELECT * FROM shipments ORDER BY id "); time.sleep(1.5)
+    # The trailing space closes the editor's suggestions, which would otherwise be in the picture.
+    shot("27-new-query", alone=True)
+    click(1176, 129, 6); click(987, 310, 6)             # Apply Changes, Run Report
+    click(272, 172, 3); click(1017, 247, 2.5)           # Add Page Set, Start with a blank page
+    pick(636, 295, 2); click(1072, 152, 4)              # Letter, Add Page Set
+    click(715, 370, 2); click(1299, 782, 4)             # select Page Set 3, Edit Page Set
+    click(340, 229, 1.5); click(340, 594, 3)            # + > Query Table
+    pick(1395, 327, 2)                                  # Query 2
+    for py, value in ((568, "0.5"), (735, "9.5")):
+        field(py, value)                                # Y, height (the table starts 0.5 from the top, 5 inches tall)
+    click(340, 229, 1.5); click(345, 404, 3)            # + > Page Number
+    click(420, 650, 2)
+    shot("28-shipments-editor")
+    click(131, 173, 4); click(546, 173, 2.5)            # leave the editor, fit the page
+    shot("29-shipments-pages")
+    click(164, 172, 3)                                  # Page sets
+    shot("30-three-page-sets")
 
 
 def export():
     """Step 7: the PDF. The picture of the result is made from the PDF with pdftoppm."""
     x("key", "ctrl+e"); time.sleep(3)
     click(1054, 109, 1)                     # not to reveal the file in a file manager
-    shot("27-export", alone=True)
+    shot("31-export", alone=True)
     click(1158, 109, 7)                     # Export
 
 
@@ -310,28 +334,28 @@ def schedule():
     click(545, 201, 0.5); type_text("Monthly sales PDF")
     click(755, 268, 3)                      # Choose Report
     x("key", "ctrl+l"); time.sleep(0.5); type_text("/tmp/Documents/Monthly Sales.akh"); time.sleep(0.5); x("key", "Return"); time.sleep(4)
-    shot("29-schedule-report", alone=True)
+    shot("33-schedule-report", alone=True)
     click(812, 339, 3)                      # Set prompt parameters
-    shot("30-schedule-prompt", alone=True)
+    shot("34-schedule-prompt", alone=True)
     click(774, 253, 2)                      # Done
     x("windowunmap", window[0]); time.sleep(1.5)
     click(545, 128, 2.5)                    # Schedule tab
     click(816, 322); click(341, 364)        # None, then Monday
     click(520, 446, 0.5); x("key", "ctrl+a"); type_text("08:00"); x("key", "Tab"); time.sleep(2)
-    shot("31-schedule-when")
+    shot("35-schedule-when")
     click(668, 128, 2)                      # Output tab
     pick(763, 298, 2)                       # PDF
     click(770, 450, 1); x("key", "ctrl+a"); type_text("/tmp/Documents"); x("key", "Return"); time.sleep(1.5)
-    shot("32-schedule-output")
+    shot("36-schedule-output")
     click(854, 80, 3)                       # Save Schedule
     click(922, 520, 14)                     # Run Now
-    shot("33-scheduled-jobs")
+    shot("37-scheduled-jobs")
     x("windowmap", window[0])
 
 
 STAGES = {"connect": connect, "create-report": create_report, "add-prompt": add_prompt, "page-layout": page_layout,
-          "logo-and-style": logo_and_style, "chart": chart, "export": export, "save": save, "schedule": schedule,
-          "save-template": save_template}
+          "logo-and-style": logo_and_style, "chart": chart, "shipments": shipments, "export": export, "save": save,
+          "schedule": schedule, "save-template": save_template}
 
 
 def main():

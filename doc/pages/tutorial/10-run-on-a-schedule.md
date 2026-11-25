@@ -14,9 +14,16 @@ save the PDF for you.
 2. On the **Report** tab, enter a **Schedule Name**, such as `Monthly sales PDF`.
 3. Select **Choose Report…** and choose the `Monthly Sales.akh` file that you saved in the last step.
 
-    Akhsia keeps a frozen copy of the report, so changing the original later does not change this schedule.
-
     ![The Report tab, with the report chosen and its prompt answered](images/33-schedule-report.png)
+
+    !!! note "The schedule keeps a frozen copy"
+
+        Akhsia keeps a frozen copy of the report with the schedule, so changing the original later does not change what
+        the schedule produces.
+
+        If you do improve the report, reopen the schedule: select it in the **Scheduled Jobs** window, select the menu
+        button at the end of its row, and choose **Set Run Options / Edit**. On the **Report** tab, select **Choose
+        Report…** again and choose the new version of the report. From then on, the schedule uses that version.
 
 4. Under **Set prompt parameters**, select the gear button. Nobody will be there to answer the date prompt when the report
    runs, so you answer it now: the date `2025-03-01` is used on every run. If you would rather have the date worked out on

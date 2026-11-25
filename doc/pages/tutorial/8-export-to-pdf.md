@@ -49,7 +49,9 @@ document properties. Most PDF viewers show them in a **Properties** or **Documen
 
 The other two formats are for working with the data, not for printing:
 
-- **CSV** writes the rows of the query that you are looking at, for use in other programs.
+- **CSV** writes the rows of a single query, for use in other programs. A report with several queries shows a tab for
+  each one at the bottom of the Table Layout, such as **Query 1** and **Query 2**. Akhsia exports the query whose tab is
+  selected, so choose the tab you want before you choose **File** > **Export**.
 - **XLSX** writes an Excel workbook with one worksheet for each query in the report.
 
 [Continue to Step 9: Save your report](9-save-your-report.md){ .md-button }
