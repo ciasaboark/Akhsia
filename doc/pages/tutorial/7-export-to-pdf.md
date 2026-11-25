@@ -1,6 +1,13 @@
 # Step 7: Export to PDF
 
-Exporting turns the report into a file that you can send to someone, or print.
+There are two ways to get your page sets onto paper or to someone else.
+
+- **Print** sends them straight from Akhsia to a printer. While the Page Layout is showing, choose **File** > **Print**,
+  or press {{ key:print }}, and choose a printer in the print window.
+- **Export** writes them to a file. A PDF is the usual choice when you want to send the report to someone, keep a copy,
+  or print it later.
+
+In this tutorial you will export a PDF.
 
 ## Export the report
 
