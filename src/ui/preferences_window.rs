@@ -145,12 +145,24 @@ fn build_split_view(sections: &[Section]) -> adw::NavigationSplitView {
         .selection_mode(gtk::SelectionMode::Single)
         .css_classes(["navigation-sidebar"])
         .build();
-    let separators: Rc<Vec<bool>> = Rc::new(sections.iter().map(|section| section.separator_above).collect());
+    // Which group each section is in, counted by the separators. A separator is drawn where the group changes, and
+    // not above the first section that is shown, so it stays right while a search leaves some sections out.
+    let mut group = 0;
+    let group_of: Rc<Vec<usize>> = Rc::new(
+        sections
+            .iter()
+            .map(|section| {
+                group += usize::from(section.separator_above);
+                group
+            })
+            .collect(),
+    );
     list.set_header_func({
-        let separators = separators.clone();
-        move |row, _| {
-            let above = usize::try_from(row.index()).ok().and_then(|index| separators.get(index)).copied().unwrap_or(false);
-            row.set_header(above.then(|| gtk::Separator::new(gtk::Orientation::Horizontal)).as_ref());
+        let group_of = group_of.clone();
+        move |row, before| {
+            let group = |row: &gtk::ListBoxRow| usize::try_from(row.index()).ok().and_then(|index| group_of.get(index)).copied();
+            let starts_group = before.is_some_and(|before| group(before) != group(row));
+            row.set_header(starts_group.then(|| gtk::Separator::new(gtk::Orientation::Horizontal)).as_ref());
         }
     });
     for section in sections {
@@ -159,8 +171,15 @@ fn build_split_view(sections: &[Section]) -> adw::NavigationSplitView {
 
     let sidebar_header = adw::HeaderBar::new();
     sidebar_header.set_title_widget(Some(&adw::WindowTitle::new("Preferences", "")));
+    let search_button = gtk::ToggleButton::builder().icon_name("system-search-symbolic").tooltip_text("Search").build();
+    sidebar_header.pack_start(&search_button);
+    let search_entry = gtk::SearchEntry::builder().placeholder_text("Search settings").hexpand(true).build();
+    let search_bar = gtk::SearchBar::builder().child(&search_entry).build();
+    search_bar.connect_entry(&search_entry);
+    search_button.bind_property("active", &search_bar, "search-mode-enabled").bidirectional().sync_create().build();
     let sidebar_view = adw::ToolbarView::new();
     sidebar_view.add_top_bar(&sidebar_header);
+    sidebar_view.add_top_bar(&search_bar);
     sidebar_view.set_content(Some(&gtk::ScrolledWindow::builder().child(&list).hscrollbar_policy(gtk::PolicyType::Never).build()));
     let sidebar = adw::NavigationPage::builder().title("Preferences").child(&sidebar_view).build();
 
@@ -175,6 +194,10 @@ fn build_split_view(sections: &[Section]) -> adw::NavigationSplitView {
     for (index, section) in sections.iter().enumerate() {
         stack.add_named(&section.page, Some(&index.to_string()));
     }
+    stack.add_named(
+        &adw::StatusPage::builder().icon_name("system-search-symbolic").title("No Results Found").description("Try a different search term.").build(),
+        Some("none"),
+    );
     content_view.set_content(Some(&stack));
     let content = adw::NavigationPage::builder().title("Settings").child(&content_view).build();
 
@@ -208,6 +231,60 @@ fn build_split_view(sections: &[Section]) -> adw::NavigationSplitView {
         let split = split.clone();
         move |_, _| split.set_show_content(true)
     });
+    // Searching leaves out the sections with no match, and the settings that do not match within the others.
+    let index: Rc<Vec<super::preferences_search::SectionIndex>> =
+        Rc::new(sections.iter().map(|section| super::preferences_search::index_section(&section.page)).collect());
+    let matching: Rc<RefCell<Vec<bool>>> = Rc::new(RefCell::new(vec![true; sections.len()]));
+    list.set_filter_func({
+        let matching = matching.clone();
+        move |row| usize::try_from(row.index()).ok().and_then(|index| matching.borrow().get(index).copied()).unwrap_or(true)
+    });
+    search_entry.connect_search_changed({
+        let (list, stack, index, matching, content_title, content) =
+            (list.clone(), stack.clone(), index.clone(), matching.clone(), content_title.clone(), content.clone());
+        move |entry| {
+            *matching.borrow_mut() = super::preferences_search::apply_query(&index, &entry.text());
+            list.invalidate_filter();
+            list.invalidate_headers();
+            let chosen = list.selected_row().and_then(|row| usize::try_from(row.index()).ok());
+            if chosen.is_some_and(|chosen| matching.borrow().get(chosen).copied().unwrap_or(false)) {
+                return;
+            }
+            // The section that was showing has no match: show the first one that has, or say that none has.
+            match matching.borrow().iter().position(|matches| *matches) {
+                Some(first) => list.select_row(list.row_at_index(i32::try_from(first).unwrap_or(0)).as_ref()),
+                None => {
+                    list.unselect_all();
+                    stack.set_visible_child_name("none");
+                    content_title.set_title("");
+                    content.set_title("Search");
+                }
+            }
+        }
+    });
+    // Leaving the search brings every section back.
+    search_bar.connect_search_mode_enabled_notify({
+        let search_entry = search_entry.clone();
+        move |bar| {
+            if !bar.is_search_mode() {
+                search_entry.set_text("");
+            }
+        }
+    });
+    // Ctrl+F starts a search from anywhere in the window.
+    let shortcuts = gtk::ShortcutController::new();
+    shortcuts.add_shortcut(gtk::Shortcut::new(
+        gtk::ShortcutTrigger::parse_string("<Control>f"),
+        Some(gtk::CallbackAction::new({
+            let (search_button, search_entry) = (search_button.clone(), search_entry.clone());
+            move |_, _| {
+                search_button.set_active(true);
+                search_entry.grab_focus();
+                gtk::glib::Propagation::Stop.into()
+            }
+        })),
+    ));
+    split.add_controller(shortcuts);
     let first = LAST_SECTION.with(std::cell::Cell::get).clamp(0, i32::try_from(sections.len().saturating_sub(1)).unwrap_or(0));
     if let Some(row) = list.row_at_index(first) {
         list.select_row(Some(&row));
@@ -675,6 +752,43 @@ mod tests {
         let again = build_split_view(&sections_for(false));
         assert_eq!(again.content().expect("a page").title(), "Analytics");
         LAST_SECTION.with(|last| last.set(0));
+    }
+
+    /// How many switch rows below a widget are shown.
+    fn shown_switches(widget: &gtk::Widget) -> usize {
+        let mut count = usize::from(widget.clone().downcast::<adw::SwitchRow>().is_ok() && widget.is_visible());
+        let mut child = widget.first_child();
+        while let Some(next) = child {
+            count += shown_switches(&next);
+            child = next.next_sibling();
+        }
+        count
+    }
+
+    #[gtk::test]
+    fn a_search_leaves_out_the_sections_and_settings_that_do_not_match() {
+        let sections = sections_for(false);
+        let index: Vec<_> = sections.iter().map(|section| super::super::preferences_search::index_section(&section.page)).collect();
+        let notifications = sections.iter().position(|section| section.title() == "Notifications").expect("a section");
+        let matching = |query: &str| super::super::preferences_search::apply_query(&index, query);
+
+        assert!(matching("").iter().all(|matches| *matches), "nothing is left out without a search");
+        assert!(matching("zzzz").iter().all(|matches| !*matches), "nothing matches nonsense");
+
+        // The name of a section shows all of it.
+        let by_name = matching("notifications");
+        assert_eq!(by_name.iter().filter(|matches| **matches).count(), 1);
+        assert!(by_name[notifications]);
+        assert_eq!(shown_switches(sections[notifications].page.upcast_ref()), 3);
+
+        // A word in a setting shows that setting and no other in its section, whatever the case.
+        let by_row = matching("COMPLETES");
+        assert!(by_row[notifications]);
+        assert_eq!(shown_switches(sections[notifications].page.upcast_ref()), 1);
+
+        // Clearing the search shows everything again.
+        assert!(matching("  ").iter().all(|matches| *matches));
+        assert_eq!(shown_switches(sections[notifications].page.upcast_ref()), 3);
     }
 
     /// Finds the first list box below a widget.
