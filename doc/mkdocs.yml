@@ -98,6 +98,7 @@ nav:
           - Overview: manual/reports/index.md
           - Creating a report: manual/reports/creating-a-report.md
           - Queries: manual/reports/queries.md
+          - Prompts: manual/reports/prompts.md
           - Saving, opening and sharing: manual/reports/saving-opening-and-sharing.md
           - Importing Cognos reports: manual/reports/importing-cognos.md
   - Installation:

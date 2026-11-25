@@ -14,6 +14,7 @@ A report is made of these parts:
 
 - [Creating a report](creating-a-report.md): the New Report window, and editing a report afterwards.
 - [Queries](queries.md): writing SQL, using more than one query, and Safe Mode.
+- [Prompts](prompts.md): asking for a value each time a report runs.
 - [Saving, opening and sharing reports](saving-opening-and-sharing.md): the `.akh` file, and what a colleague needs in order
   to open yours.
 - [Importing Cognos reports](importing-cognos.md): turning Cognos Impromptu files into Akhsia reports.
