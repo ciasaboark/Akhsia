@@ -57,7 +57,8 @@ sheets next to each other, so that you can see the whole table.
 !!! tip "Zooming and panning in the editor"
 
     Only part of the second sheet fits in the window. To see more of it in the editor, turn the mouse wheel to
-    zoom in and out, and drag with the right mouse button to move the page around.
+    zoom in and out, and drag with the right mouse button to pan: this moves your view of the pages, without moving
+    the pages or anything on them.
 
     The page viewer, which you will see next, works differently. There the mouse wheel scrolls through the pages, and
     the zoom buttons above them change the size.
