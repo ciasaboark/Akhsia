@@ -19,10 +19,12 @@ const RETRY: Duration = Duration::from_secs(2);
 /// How long the card takes to slide in and out.
 const SLIDE_MS: u32 = 350;
 
-/// What the card says: the question, the reassurance and what the user can do about it, each on a line of its own.
-const BODY: &str = "Is it OK if Akhsia sends anonymous crash reports and usage statistics to help improve the app?\n\
-Nothing in your reports, queries or connections is ever included, and nothing identifies you.\n\
-You can turn this off at any time in Preferences > Analytics.";
+/// What the card says: the question, the reassurance and what the user can do about it, each a paragraph of its own.
+const BODY: [&str; 3] = [
+    "Is it OK if Akhsia sends anonymous crash reports and usage statistics to help improve the app?",
+    "Nothing in your reports, queries or connections is ever included, and nothing identifies you.",
+    "You can turn this off at any time in Preferences > Analytics.",
+];
 
 /// Shows the card over `overlay` after a random while, once `window` is on the screen. `on_answer` is told whether
 /// the user allowed analytics, and only if they answered.
@@ -89,15 +91,16 @@ fn build_card(on_answer: Rc<dyn Fn(bool)>) -> gtk::Revealer {
     card.append(&header);
     card.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
 
-    let body = gtk::Label::builder()
-        .label(BODY)
-        .wrap(true)
-        .xalign(0.0)
-        .max_width_chars(52)
+    let body = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(10)
         .margin_start(12)
         .margin_end(12)
         .margin_top(4)
         .build();
+    for text in BODY {
+        body.append(&gtk::Label::builder().label(text).wrap(true).xalign(0.0).max_width_chars(52).build());
+    }
     card.append(&body);
 
     let buttons = gtk::Box::builder()
@@ -215,16 +218,15 @@ mod tests {
     }
 
     #[gtk::test]
-    fn the_card_asks_reassures_and_says_how_to_change_it_on_three_lines() {
-        let lines: Vec<&str> = BODY.lines().collect();
+    fn the_card_asks_reassures_and_says_how_to_change_it_in_three_paragraphs() {
         assert_eq!(
-            lines,
+            BODY,
             [
                 "Is it OK if Akhsia sends anonymous crash reports and usage statistics to help improve the app?",
                 "Nothing in your reports, queries or connections is ever included, and nothing identifies you.",
                 "You can turn this off at any time in Preferences > Analytics.",
             ]
         );
-        assert!(!BODY.contains("such as"));
+        assert!(BODY.iter().all(|text| !text.contains("such as") && !text.contains('\n')));
     }
 }
