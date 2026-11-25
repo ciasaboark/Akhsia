@@ -30,7 +30,7 @@ choose **Open Report** on the start page. Akhsia opens the report and runs its q
 ## What next?
 
 You now have a PDF of the sales data, and a saved report that can make it again. If the numbers are needed regularly, say
-every Monday, you could open the report each week, answer the date question and export a fresh PDF.
+every Monday, you could open the report each week, answer the date prompt and export a fresh PDF.
 
 A better way is to let Akhsia do that work. You can schedule the report to run automatically, and have the PDF waiting
 for you each time.

@@ -3,8 +3,8 @@
 Look again at the table of results. It begins with January and February, but Harbor Street Goods starts its fiscal year
 in March. Those two months belong to the previous year, and they should not be in this report.
 
-You could change the query every time the dates change. A better way is to let the report **ask** for the date. A question
-that a report asks each time it runs is called a **prompt**.
+You could change the query every time the dates change. A better way is to let the report **ask** for the date. A request for a
+value that a report makes each time it runs is called a **prompt**.
 
 ## Open the report for editing
 
@@ -30,9 +30,9 @@ that a report asks each time it runs is called a **prompt**.
 
     ![The New Prompt dialog, filled in](images/09-new-prompt.png)
 
-    The **Variable Name** is how the query refers to the answer. The **Display Message** is the question that people see.
-    The default value is what the question starts with, so most of the time the person running the report only has to
-    confirm it.
+    The **Variable Name** is how the query refers to the answer. The **Display Message** is the text that people see when the
+    prompt appears. The default value is what the prompt starts with, so most of the time the person running the report
+    only has to confirm it.
 
 3. Select **Create Prompt**.
 
@@ -56,7 +56,7 @@ that a report asks each time it runs is called a **prompt**.
 
 3. Select **Apply Changes**.
 
-Akhsia asks the question straight away.
+Akhsia shows the prompt straight away.
 
 ![The Report Prompts dialog, asking for a date](images/11-report-prompts.png)
 
@@ -64,7 +64,7 @@ Leave the date as `2025-03-01` and select **Run Report**. The table now has **10
 
 ![The table of results, starting in March](images/12-filtered-table.png)
 
-To ask the question again, choose **Report** > **Show Prompt**, or press {{ key:show-prompt }}. Enter another date, and
+To see the prompt again, choose **Report** > **Show Prompt**, or press {{ key:show-prompt }}. Enter another date, and
 the table follows.
 
 [Continue to Step 5: Lay out the page](5-lay-out-the-page.md){ .md-button }

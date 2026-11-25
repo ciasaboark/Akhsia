@@ -22,7 +22,7 @@ query that it shows, so a single page set can draw on several of them.
 
     ![Query 2, which returns every shipment](images/27-new-query.png)
 
-4. Select **Apply Changes**. The report asks for its date again, because the question belongs to the whole report. Only
+4. Select **Apply Changes**. The report asks for its date again, because the prompt belongs to the whole report. Only
    the first query uses the answer. Select **Run Report**.
 
 ## Add a page set for the shipments
