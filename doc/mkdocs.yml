@@ -122,7 +122,21 @@ nav:
               - Image: manual/page-set-editor/widgets/image.md
               - Watermark: manual/page-set-editor/widgets/watermark.md
               - Query Table: manual/page-set-editor/widgets/query-table.md
-              - Chart: manual/page-set-editor/widgets/chart.md
+              - Charts:
+                  - Overview: manual/page-set-editor/widgets/charts/index.md
+                  - Line: manual/page-set-editor/widgets/charts/line.md
+                  - Area: manual/page-set-editor/widgets/charts/area.md
+                  - Bar: manual/page-set-editor/widgets/charts/bar.md
+                  - Horizontal Bar: manual/page-set-editor/widgets/charts/horizontal-bar.md
+                  - Histogram: manual/page-set-editor/widgets/charts/histogram.md
+                  - Pie: manual/page-set-editor/widgets/charts/pie.md
+                  - Funnel: manual/page-set-editor/widgets/charts/funnel.md
+                  - Heatmap: manual/page-set-editor/widgets/charts/heatmap.md
+                  - Treemap: manual/page-set-editor/widgets/charts/treemap.md
+                  - Radar: manual/page-set-editor/widgets/charts/radar.md
+                  - Waterfall: manual/page-set-editor/widgets/charts/waterfall.md
+                  - Gauge: manual/page-set-editor/widgets/charts/gauge.md
+                  - Scatter: manual/page-set-editor/widgets/charts/scatter.md
       - Templates:
           - Overview: manual/templates/index.md
           - Creating a template: manual/templates/creating-a-template.md

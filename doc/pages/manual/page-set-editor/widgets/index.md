@@ -17,7 +17,7 @@ from the menu.
 | [Image](image.md) | A picture, such as a logo |
 | [Watermark](watermark.md) | Words printed faintly across the page |
 | [Query Table](query-table.md) | The rows of a query, as a table |
-| [Chart](chart.md) | A query's data drawn as a chart |
+| [Chart](charts/index.md) | A query's data drawn as a chart |
 
 ## What every widget has
 
