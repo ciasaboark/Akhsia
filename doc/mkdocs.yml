@@ -94,6 +94,8 @@ nav:
           - Overview: manual/connections/index.md
           - Adding and managing connections: manual/connections/managing-connections.md
           - Moving connections: manual/connections/moving-connections.md
+      - The Table Layout:
+          - manual/table-layout/index.md
       - Reports:
           - Overview: manual/reports/index.md
           - Creating a report: manual/reports/creating-a-report.md

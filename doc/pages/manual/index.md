@@ -10,6 +10,7 @@ manual is the place to come back to when you want to know what something does.
 | --- | --- |
 | [The main window](main-window/index.md) | The menus, the toolbar, the layouts and the status bar |
 | [Connections](connections/index.md) | Telling Akhsia where your data is kept, and moving connections between computers |
+| [The Table Layout](table-layout/index.md) | Looking at the results of a query, copying them, and the table's settings |
 | [Reports](reports/index.md) | Creating, editing, saving, opening and sharing reports, and importing reports from Cognos |
 
 ## The files Akhsia uses
