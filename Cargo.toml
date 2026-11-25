@@ -8,6 +8,12 @@ license = "BSD-3-Clause"
 [features]
 portable_config = []
 
+# The program that file managers run to make the thumbnail of a report file. Its name has a hyphen, as the name that
+# the `.thumbnailer` file asks for.
+[[bin]]
+name = "akhsia-thumbnailer"
+path = "src/bin/akhsia_thumbnailer.rs"
+
 [dependencies]
 cfb = "0.10"
 directories = "6"
@@ -27,6 +33,7 @@ relm4-macros = "0.10"
 adw = { package = "libadwaita", version = "0.8.1", features = ["v1_7"] }
 gtk4 = { version = "0.10", features = ["blueprint", "v4_14"] }
 image = "0.25"
+base64 = "0.22"
 resvg = "0.48"
 usvg = "0.48"
 rust_xlsxwriter = "0.92"
