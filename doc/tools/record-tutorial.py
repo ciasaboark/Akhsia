@@ -184,13 +184,13 @@ def chart():
     click(272, 172, 3)                      # Add Page Set
     click(1017, 302, 2.5)                   # Start with a blank page
     pick(636, 350, 2)                       # Letter
-    shot("16-new-page-set", alone=True)
+    shot("21-new-page-set", alone=True)
     click(1072, 207, 4)                     # Add Page Set
     click(466, 370, 2)                      # select Page Set 2
     click(1299, 782, 4)                     # Edit Page Set
     click(340, 229, 1.5); click(320, 632, 3)  # + > Chart
     click(1372, 284, 2)
-    shot("17-chart-type")
+    shot("22-chart-type")
     for _ in range(3):
         x("key", "Down"); time.sleep(0.3)
     x("key", "Return"); time.sleep(3)       # Bar Chart
@@ -199,24 +199,98 @@ def chart():
     click(990, 468, 1.5); x("key", "Down"); time.sleep(0.3); x("key", "Return"); time.sleep(2)  # Query 1
     click(800, 197, 3)                      # Data tab
     click(1054, 471, 1.5); click(1040, 596, 2)  # Y axis: sales (the X axis starts as month)
-    shot("18-add-series", alone=True)
+    shot("23-add-series", alone=True)
     click(1080, 149, 5)                     # Add Series
     drag(826, 494, 976, 640)                # make the chart bigger
     click(340, 229, 1.5); click(338, 328, 3)  # + > Report Title
     click(340, 229, 1.5); click(316, 290, 3)  # + > Text
     click(1456, 327, 2); type_text("Sales for each month since the start of the fiscal year."); x("key", "Return"); time.sleep(2)
     drag(600, 309, 600, 680)
-    shot("19-chart-page")
+    shot("24-chart-page")
+    add_image()
+    for py, value in ((445, "4.0"), (500, "0.52"), (278, "2.25"), (333, "0.55")):
+        field(py, value)                    # width, height, X, Y
+    click(420, 650, 2)
+    shot("25-chart-page-logo")
     click(131, 173, 3); click(164, 172, 3)  # leave the editor, back to the page sets
     drag(466, 370, 150, 370)                # Page Set 2 to the front
-    shot("20-page-set-order")
+    shot("26-page-set-order")
+
+
+def paste(text):
+    """The file chooser completes a typed path in a way that garbles it, so the path is pasted."""
+    subprocess.run(["xclip", "-selection", "clipboard"], input=text.encode(), env=ENV, check=True)
+    x("key", "ctrl+a"); x("key", "ctrl+v"); time.sleep(1)
+
+
+def field(py, value):
+    """Types a number into one of the boxes of the settings on the right."""
+    x("mousemove", 1375, py, "click", "--repeat", 3, 1); x("key", "ctrl+a"); type_text(value); x("key", "Tab"); time.sleep(1)
+
+
+def add_image(first=False):
+    """Adds the logo to the page that is open in the editor. The first time, the two windows of the image are recorded."""
+    click(345, 229, 1.5); click(323, 518, 3)            # + > Image
+    click(1431, 366, 3); x("key", "ctrl+l"); time.sleep(0.5); paste("/tmp/Documents/harbor-street-goods-logo.png")
+    x("key", "Return"); time.sleep(4)
+    if first:
+        shot("16-image-source", alone=True)
+    click(1239, 193, 4)                                 # Next
+    if first:
+        shot("17-image-size", alone=True)
+    click(1219, 193, 4)                                 # Add Image
+    x("mousemove", 1318, 600)
+    for _ in range(6):
+        x("click", 5); time.sleep(0.12)                 # scroll the settings to Alignment and Size
+
+
+def logo_and_style():
+    """Step 5, second half: the logo, the position of the date, the style of the table. Needs the logo in /tmp/Documents."""
+    click(1299, 782, 4)                                 # Edit Page Set (the table page)
+    add_image(first=True)
+    for py, value in ((445, "2.4"), (500, "0.32"), (278, "5.1"), (333, "0.95")):
+        field(py, value)                                # width, height, X, Y
+    click(215, 559, 2.5); field(771, "1.35")            # Current Date: Y
+    click(225, 352, 2.5)                                # Header: month
+    x("mousemove", 1318, 500)
+    for _ in range(6):
+        x("click", 5); time.sleep(0.12)
+    for button, value in ((601, (7, 28, 53)), (543, (255, 255, 255))):
+        click(1439, button, 2.5)                        # Background color, then Font color
+        for py, v in zip((387, 427, 467), value):
+            x("mousemove", 815, py, "click", 1); x("key", "ctrl+a"); type_text(str(v)); x("key", "Tab"); time.sleep(0.5)
+        click(1092, 244, 2)                             # Select
+    shot("18-table-header")
+    click(1318, 784, 2)                                 # Apply Style to Whole Header
+    click(200, 323, 2.5)                                # Query Table
+    x("mousemove", 1318, 500)
+    for _ in range(12):
+        x("click", 5); time.sleep(0.12)
+    click(1425, 515, 1.5); click(1425, 570, 1.5)        # Outer, Between columns
+    shot("19-table-borders")
+    click(420, 650, 2)
+    shot("20-first-page-logo")
+    click(131, 173, 3); click(164, 172, 3)
+
+
+def save_template():
+    """Step 10: Save As Template on the page set with the table, and the list of templates."""
+    click(466, 370, 2); click(1299, 824, 3)             # select the table page, Save As Template
+    click(1045, 227); x("key", "ctrl+a"); type_text("Harbor Street Goods table")
+    click(1045, 335); type_text("A table of query results under the company logo.")
+    click(1167, 143, 1)                                 # not to reveal the file
+    shot("34-save-template", alone=True)
+    click(1270, 143, 4)                                 # Save
+    click(272, 172, 3)                                  # Add Page Set
+    shot("35-template-chooser", alone=True)
+    click(504, 152, 2)                                  # Cancel
 
 
 def export():
     """Step 7: the PDF. The picture of the result is made from the PDF with pdftoppm."""
     x("key", "ctrl+e"); time.sleep(3)
     click(1054, 109, 1)                     # not to reveal the file in a file manager
-    shot("21-export", alone=True)
+    shot("27-export", alone=True)
     click(1158, 109, 7)                     # Export
 
 
@@ -236,27 +310,28 @@ def schedule():
     click(545, 201, 0.5); type_text("Monthly sales PDF")
     click(755, 268, 3)                      # Choose Report
     x("key", "ctrl+l"); time.sleep(0.5); type_text("/tmp/Documents/Monthly Sales.akh"); time.sleep(0.5); x("key", "Return"); time.sleep(4)
-    shot("23-schedule-report", alone=True)
+    shot("29-schedule-report", alone=True)
     click(812, 339, 3)                      # Set prompt parameters
-    shot("24-schedule-prompt", alone=True)
+    shot("30-schedule-prompt", alone=True)
     click(774, 253, 2)                      # Done
     x("windowunmap", window[0]); time.sleep(1.5)
     click(545, 128, 2.5)                    # Schedule tab
     click(816, 322); click(341, 364)        # None, then Monday
     click(520, 446, 0.5); x("key", "ctrl+a"); type_text("08:00"); x("key", "Tab"); time.sleep(2)
-    shot("25-schedule-when")
+    shot("31-schedule-when")
     click(668, 128, 2)                      # Output tab
     pick(763, 298, 2)                       # PDF
     click(770, 450, 1); x("key", "ctrl+a"); type_text("/tmp/Documents"); x("key", "Return"); time.sleep(1.5)
-    shot("26-schedule-output")
+    shot("32-schedule-output")
     click(854, 80, 3)                       # Save Schedule
     click(922, 520, 14)                     # Run Now
-    shot("27-scheduled-jobs")
+    shot("33-scheduled-jobs")
     x("windowmap", window[0])
 
 
 STAGES = {"connect": connect, "create-report": create_report, "add-prompt": add_prompt, "page-layout": page_layout,
-          "chart": chart, "export": export, "save": save, "schedule": schedule}
+          "logo-and-style": logo_and_style, "chart": chart, "export": export, "save": save, "schedule": schedule,
+          "save-template": save_template}
 
 
 def main():

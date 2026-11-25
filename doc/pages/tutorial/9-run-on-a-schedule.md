@@ -16,13 +16,13 @@ save the PDF for you.
 
     Akhsia keeps a frozen copy of the report, so changing the original later does not change this schedule.
 
-    ![The Report tab, with the report chosen and its prompt answered](images/23-schedule-report.png)
+    ![The Report tab, with the report chosen and its prompt answered](images/29-schedule-report.png)
 
 4. Under **Set prompt parameters**, select the gear button. Nobody will be there to answer the date prompt when the report
    runs, so you answer it now: the date `2025-03-01` is used on every run. If you would rather have the date worked out on
    each run, tick **Automatic**. Select **Done**.
 
-    ![The prompt value for a scheduled report](images/24-schedule-prompt.png)
+    ![The prompt value for a scheduled report](images/30-schedule-prompt.png)
 
 ## Choose when it runs
 
@@ -36,7 +36,7 @@ Select the **Schedule** tab.
 Untick every day except **Mon**, and set the time to `08:00`. **Next Scheduled Runs** shows the next few dates, so that
 you can check the result.
 
-![The Schedule tab, set to every Monday at 08:00](images/25-schedule-when.png)
+![The Schedule tab, set to every Monday at 08:00](images/31-schedule-when.png)
 
 ## Choose what it produces
 
@@ -47,7 +47,7 @@ Select the **Output** tab.
 3. The **Filename Template** is the name of the file. **Existing File** decides what happens when the file is already
    there: by default, Akhsia adds a number to the new file's name.
 
-![The Output tab, set to produce a PDF](images/26-schedule-output.png)
+![The Output tab, set to produce a PDF](images/32-schedule-output.png)
 
 Select **Save Schedule**. If the scheduler is switched off, Akhsia asks whether to turn it on. Select **Enable Scheduler**.
 
@@ -56,12 +56,8 @@ Select **Save Schedule**. If the scheduler is switched off, Akhsia asks whether 
 You do not have to wait until Monday. In the **Scheduled Jobs** window, select the schedule and then **Run Now**. When
 the run has finished, **Last Run Status** shows **Success**, and the PDF is in your export folder.
 
-![The Scheduled Jobs window, after a successful run](images/27-scheduled-jobs.png)
+![The Scheduled Jobs window, after a successful run](images/33-scheduled-jobs.png)
 
 The **Jobs** tab lists runs that are in progress, and **History** keeps a record of the earlier ones.
 
-## What next?
-
-You have connected to a database, written a query, made it ask a question, designed a two-page report with a chart,
-produced a PDF, and set the report to run by itself. The [user manual](../manual/index.md) describes everything else that
-Akhsia can do.
+[Continue to Step 10: Keep a page design as a template](10-save-a-template.md){ .md-button }

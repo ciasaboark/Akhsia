@@ -1,8 +1,9 @@
 # Step 5: Lay out the page
 
-The Table Layout is useful on screen. To share a report, you design a printable page for it. In this step you will start
-from a ready-made design and look at how it is put together. It will be the first page set of the report: the table of
-sales, as it comes out of the query.
+The Table Layout is the place for raw data. It is the right choice when you only need to look at the results, export them
+to a CSV or XLSX file, or copy values and paste them into another program. To share a report, you design a printable page
+for it. In this step you will start from a ready-made design, add the shop's logo, and style the table. It will be the
+second page set of the finished report: the table of sales, as it comes out of the query.
 
 ## Choose a page design
 
@@ -31,8 +32,6 @@ On the right you can see the settings of the page set:
 - **Units**: the system of measurement that sizes are shown in.
 - **Margins**: the empty space around the edge of the page.
 
-Your own designs can be saved as templates with **Save As Template**, so that you can use them again in other reports.
-
 ## Look at the page editor
 
 Select **Edit Page Set** to open the page editor.
@@ -46,7 +45,59 @@ The editor has three parts:
 - In the middle is the page itself, as it will be printed.
 - On the right are the settings of whatever you select. Nothing is selected yet, so it reads **No Selection**.
 
-The page is already good enough for this tutorial, so you do not need to change anything. To leave the editor, select the
-**X** next to **Editing 'US Letter, portrait'**.
+Select any item in the list, or on the page, and its settings appear on the right.
+
+## Add the shop's logo
+
+The sample files include the shop's logo, which has already been trimmed to remove the empty space around it.
+
+[:material-download: Download the logo](files/harbor-street-goods-logo.png){ .md-button download="harbor-street-goods-logo.png" }
+
+1. Above the list of components, select **+** and choose **Image**.
+2. In the settings on the right, select **Browse** and choose `harbor-street-goods-logo.png`.
+3. Akhsia asks how the image should be stored. **Link** remembers where the file is, and **Embed** copies the image into
+   the report. Leave **Embed** selected, so that the report keeps its logo wherever it goes, and select **Next**.
+
+    ![The Image Source window, with Embed selected](images/16-image-source.png)
+
+4. The next window lets you shrink the embedded copy. Keep the original size and select **Add Image**.
+
+    ![The window for resizing the embedded copy of the image](images/17-image-size.png)
+
+The logo appears on the page, in a box of its own. To put it at the top right, enter its position and size in the settings
+on the right. Select a number, type the new value, and press Tab.
+
+| Setting | Value |
+| --- | --- |
+| **X (in)** | `5.1` |
+| **Y (in)** | `0.95` |
+| **Width (in)** | `2.4` |
+| **Height (in)** | `0.32` |
+
+The logo now covers the date. Select **Current Date** in the list and set its **Y (in)** to `1.35`, to move it just below
+the logo. The title stays where it is, on the left.
+
+## Style the table
+
+Everything in the table can be styled, from a single cell to the whole table.
+
+1. In the list, select **Header: month**, the heading of the first column.
+2. Under **Colors**, select the **Background color** button. In the color window, choose **Custom** and enter
+   a deep blue: **R** `7`, **G** `28` and **B** `53`, which is the blue of the logo. Confirm with the **Select** button.
+3. Select the **Font color** button, and choose white in the same way: `255` for all three.
+4. Select **Apply Style to Whole Header**, so that the other two headings match.
+
+    ![The settings of a header cell, with a dark blue background and white text](images/18-table-header.png)
+
+Now select **Query Table** to change the table itself. Under **Borders**, switch on **Outer** and **Between columns**.
+**Header / body** and **Between rows** are already on. Each of the four borders can be switched on and off separately.
+
+![The border settings of the table](images/19-table-borders.png)
+
+Click an empty part of the editor to clear the selection. The first page is finished.
+
+![The finished page, with the logo, the styled header and the borders](images/20-first-page-logo.png)
+
+To leave the editor, select the **X** next to **Editing 'US Letter, portrait'**.
 
 [Continue to Step 6: Add a chart](6-add-a-chart.md){ .md-button }

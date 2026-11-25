@@ -9,7 +9,7 @@ were quiet. In this step you will add a second page set with a chart on it, and 
 2. This time, select **Start with a blank page →**.
 3. Set the page size to **Letter**, leave the orientation as **Portrait**, and select **Add Page Set**.
 
-    ![The New Page Set dialog, with a blank Letter page](images/16-new-page-set.png)
+    ![The New Page Set dialog, with a blank Letter page](images/21-new-page-set.png)
 
 The new page set is called **Page Set 2**. It is empty, so everything on it is up to you.
 
@@ -23,7 +23,7 @@ The new page set is called **Page Set 2**. It is empty, so everything on it is u
 
 3. Open the list and choose **Bar Chart**.
 
-    ![The chart type list in the page editor](images/17-chart-type.png)
+    ![The chart type list in the page editor](images/22-chart-type.png)
 
 A chart needs data. Under **Series**, select **+ Add**. The **Add Bar Series** window opens.
 
@@ -32,7 +32,7 @@ A chart needs data. Under **Series**, select **+ Add**. The **Add Bar Series** w
 3. Set the **X axis**, the labels along the bottom, to `month`.
 4. Set the **Y axis**, the numbers that are drawn, to `sales`.
 
-    ![The Data tab of Add Bar Series, with month on the X axis and sales on the Y axis](images/18-add-series.png)
+    ![The Data tab of Add Bar Series, with month on the X axis and sales on the Y axis](images/23-add-series.png)
 
 5. Select **Add Series**.
 
@@ -48,7 +48,16 @@ Then add a title and a note:
 2. Select **+** and choose **Text**. In the **Text** box on the right, enter a sentence, such as
    `Sales for each month since the start of the fiscal year.`, and drag the text below the chart.
 
-![The finished chart page in the page editor](images/19-chart-page.png)
+![The finished chart page in the page editor](images/24-chart-page.png)
+
+Finally, add the logo again, larger this time, at the top and in the middle of the page:
+
+1. Select **+** and choose **Image**, and then choose `harbor-street-goods-logo.png` and **Embed** it, as you did in the
+   last step.
+2. Set its **X (in)** to `2.25`, **Y (in)** to `0.55`, **Width (in)** to `4` and **Height (in)** to `0.52`. The page is
+   8.5 inches wide, so a logo that is 4 inches wide, starting at 2.25 inches, is exactly in the middle.
+
+![The chart page, with the logo at the top](images/25-chart-page-logo.png)
 
 When you are happy with the page, select the **X** next to **Editing 'Page Set 2'** to leave the editor.
 
@@ -57,6 +66,6 @@ When you are happy with the page, select the **X** next to **Editing 'Page Set 2
 Page sets are printed in the order that they are listed. To put the chart first, drag **Page Set 2** to the left of the
 other page set.
 
-![The two page sets, with the chart page first](images/20-page-set-order.png)
+![The two page sets, with the chart page first](images/26-page-set-order.png)
 
 [Continue to Step 7: Export to PDF](7-export-to-pdf.md){ .md-button }

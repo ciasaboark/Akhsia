@@ -1,7 +1,7 @@
 # Tutorial
 
 This tutorial walks you through creating your first report in Akhsia, from connecting to a database to producing a
-finished PDF. It takes about thirty minutes.
+finished PDF. It takes about forty minutes.
 
 You will build a two-page sales report for a fictional shop, *Harbor Street Goods*. The report lists the shop's sales
 for each month of its fiscal year, as a table and as a chart, and it can run by itself every week.
@@ -16,6 +16,8 @@ You also need the sample database, a small file of sales data for the shop that 
 
 Save it somewhere you can find it, such as your Documents folder. The file is named `sample-shop.sqlite`.
 
+The shop's logo is used from [Step 5](5-lay-out-the-page.md), and you can download it there.
+
 ## The steps
 
 1. [Connect to the sample database](1-connect.md): tell Akhsia where the data is.
@@ -27,5 +29,6 @@ Save it somewhere you can find it, such as your Documents folder. The file is na
 7. [Export to PDF](7-export-to-pdf.md): produce the finished file.
 8. [Save your report](8-save-your-report.md): keep the report so that you can open it again.
 9. [Run the report on a schedule](9-run-on-a-schedule.md): have Akhsia produce the PDF for you.
+10. [Keep a page design as a template](10-save-a-template.md): reuse the table page in other reports.
 
 When you have finished, the [user manual](../manual/index.md) describes everything else that Akhsia can do.

@@ -10,7 +10,7 @@ Exporting turns the report into a file that you can send to someone, or print.
 
 2. Select **PDF**.
 
-    ![The Export Options dialog, with PDF selected](images/21-export.png)
+    ![The Export Options dialog, with PDF selected](images/27-export.png)
 
 3. The list shows the page sets that the PDF can include. Both are selected. To export only some of its
    pages, enter them in the box below it, such as `1` or `1, 3, 5-10`. Leave it empty to export all of them.
@@ -22,10 +22,10 @@ For a longer report, a progress window shows how far the export has got, and you
 
 ## The finished PDF
 
-The PDF has the pages that you designed, in the order that the page sets are listed: first the chart, and then the title,
-the date, the table of sales for each month, and the page number.
+The PDF has the pages that you designed, in the order that the page sets are listed: first the chart page, with the shop's logo in the middle, and then the table of sales with its logo, its date and its
+page number.
 
-![The exported PDF, showing the Monthly Sales title and the table](images/22-pdf-result.png)
+![The exported PDF, showing the Monthly Sales title and the table](images/28-pdf-result.png)
 
 The title, author and description that you entered in [Step 2](2-create-a-report.md) are stored in the PDF as its
 document properties. Most PDF viewers show them in a **Properties** or **Document information** window.
