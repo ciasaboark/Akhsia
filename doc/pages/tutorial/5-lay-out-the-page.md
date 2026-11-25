@@ -72,18 +72,23 @@ You will also need the shop's logo.
 
     ![The window for resizing the embedded copy of the image](images/17-image-size.png)
 
-The logo appears on the page, in a box of its own. To put it at the top right, enter its position and size in the settings
-on the right. Select a number, type the new value, and press Tab.
+The logo appears on the page, in a box of its own. With the box selected, drag it to the top right corner of the page,
+and drag the handles on its edges to make it about two and a half inches wide.
 
-| Setting | Value |
-| --- | --- |
-| **X (in)** | `5.1` |
-| **Y (in)** | `0.95` |
-| **Width (in)** | `2.4` |
-| **Height (in)** | `0.32` |
+!!! tip "Exact positions"
 
-The logo now covers the date. Select **Current Date** in the list and set its **Y (in)** to `1.35`, to move it just below
-the logo. The title stays where it is, on the left.
+    To place something precisely, enter numbers in the settings on the right: select a value, type the new one, and
+    press Tab. For this logo, use these:
+
+    | Setting | Value |
+    | --- | --- |
+    | **X (in)** | `5.1` |
+    | **Y (in)** | `0.95` |
+    | **Width (in)** | `2.4` |
+    | **Height (in)** | `0.32` |
+
+The logo now covers the date. Select the date on the page, or **Current Date** in the list, and drag it down to just
+below the logo. (Or set its **Y (in)** to `1.35`.) The title stays where it is, on the left.
 
 ## Style the table
 
