@@ -1,7 +1,7 @@
 # Keyboard shortcuts
 
-Use the **Windows**, **macOS** and **Linux** switch at the top of the page to see the shortcuts for your system. Your
-choice is remembered.
+Use the switch at the top of the page, with the Windows, Apple and Linux icons, to see the shortcuts for your system.
+Your choice is remembered.
 
 {{ shortcuts-table }}
 

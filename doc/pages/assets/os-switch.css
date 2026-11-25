@@ -20,7 +20,6 @@ html:not([data-os]) .os-key:not([data-os-for~="win"]) {
   border: 0.05rem solid currentcolor;
   border-radius: 0.6rem;
   overflow: hidden;
-  font-size: 0.65rem;
   line-height: 1;
   flex: none;
 }
@@ -28,10 +27,35 @@ html:not([data-os]) .os-key:not([data-os-for~="win"]) {
 .os-switch button {
   all: unset;
   box-sizing: border-box;
-  padding: 0.35rem 0.6rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.1rem;
+  height: 1.7rem;
   cursor: pointer;
   opacity: 0.75;
-  white-space: nowrap;
+}
+
+/* The icons are masks, so that they take the colour of the text around them, in the light and the dark theme. */
+.os-icon {
+  display: block;
+  width: 0.95rem;
+  height: 0.95rem;
+  background-color: currentcolor;
+  -webkit-mask: var(--os-icon) center / contain no-repeat;
+  mask: var(--os-icon) center / contain no-repeat;
+}
+
+.os-icon-win {
+  --os-icon: url("os-windows.png");
+}
+
+.os-icon-mac {
+  --os-icon: url("os-macos.png");
+}
+
+.os-icon-linux {
+  --os-icon: url("os-linux.png");
 }
 
 .os-switch button:hover {
@@ -45,7 +69,6 @@ html:not([data-os]) .os-key:not([data-os-for~="win"]) {
 
 .os-switch button[aria-checked="true"] {
   opacity: 1;
-  font-weight: 700;
   background: var(--md-primary-bg-color);
   color: var(--md-primary-fg-color);
 }

@@ -92,7 +92,13 @@
       button.type = "button";
       button.setAttribute("role", "radio");
       button.dataset.os = system.id;
-      button.textContent = system.label;
+      /* The icon says it at a glance; the title is the tooltip, and the label is what a screen reader reads. */
+      button.title = system.label;
+      button.setAttribute("aria-label", system.label);
+      var icon = document.createElement("span");
+      icon.className = "os-icon os-icon-" + system.id;
+      icon.setAttribute("aria-hidden", "true");
+      button.appendChild(icon);
       button.addEventListener("click", function () {
         choose(system.id);
       });

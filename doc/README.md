@@ -21,11 +21,12 @@ The build is strict: a broken link, a missing page or an unknown keyboard shortc
 | `pages/` | The pages, as Markdown, and `pages/assets/` (the stylesheet and script of the system switch) |
 | `data/shortcuts.yml` | Every keyboard shortcut, once, in the application's own notation |
 | `hooks/shortcuts.py` | Turns `{{ key:save }}` into the shortcut for each system |
-| `tools/` | `check_shortcuts.py` and the tests |
+| `tools/` | `check_shortcuts.py`, the tests, and `extract_os_icons.py`, which cuts the icons of the switch out of `os-icons-source.png` |
 
 ## Keyboard shortcuts for each system
 
-A header switch shows Windows, macOS or Linux shortcuts. It starts with the reader's own system, remembers the choice,
+A header switch, made of the Windows, Apple and Linux icons, shows Windows, macOS or Linux shortcuts. Each button has a
+tooltip and a screen reader label. It starts with the reader's own system, remembers the choice,
 and also selects the matching tab in a group of tabs (`=== "Windows"`, `=== "macOS"`, `=== "Linux"`). A page address with
 `?os=mac` (or `win`, or `linux`) shows a particular system.
 
