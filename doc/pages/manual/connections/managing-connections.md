@@ -37,8 +37,31 @@ be limited to the schemas that you want.
 
 ### Read-only connections
 
-**Allow writes** is switched off unless you switch it on. A report only reads data, so you rarely need it, and a
-connection that cannot write cannot change your database by accident.
+**Allow writes** is switched off unless you switch it on. While it is off, Akhsia treats the connection as **read-only**: it
+asks the database not to accept anything that would change its contents. A connection's **Access Mode** is shown in its
+details, as **Read Only** or **Allow writes**.
+
+A report only reads data: it asks the database a question and shows the answer. You will rarely need to switch **Allow
+writes** on, and it is safest to leave it off. A connection that cannot write cannot change your database by accident, however
+a query is written.
+
+How firmly a connection is held to read-only depends on its type:
+
+- A **SQLite** connection is opened read-only by Akhsia itself, so the database file cannot be changed through it.
+- An **ODBC** connection depends on its driver. Akhsia asks the driver to work in read-only mode, using the standard ODBC
+  setting for it, and the driver decides what to do with the request.
+
+!!! warning "Not every ODBC driver can be made read-only"
+
+    Some ODBC drivers do not support read-only connections, and ignore the request. With such a driver, a connection that is
+    marked **Read Only** in Akhsia is not guaranteed to be read-only in the database. If this matters to you, use a database
+    account that has no permission to change anything, and connect to the database with that account. Then the database itself
+    refuses any change, whatever the driver does.
+
+Akhsia has a second safeguard of its own, which does not depend on the driver. Every report has a **Safe Mode**, which is on
+by default and which rejects any query that would change the database. Read more about it under
+[Safe Mode](../reports/queries.md#safe-mode). Together, a read-only connection and Safe Mode protect your data from an
+accidental change.
 
 ## Test a connection
 
