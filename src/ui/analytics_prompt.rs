@@ -13,7 +13,7 @@ use relm4::gtk::{self, glib, prelude::*};
 /// The shortest time to wait after the start before showing the card, in milliseconds.
 const MIN_DELAY_MS: i32 = 3_000;
 /// The longest time to wait after the start before showing the card, in milliseconds.
-const MAX_DELAY_MS: i32 = 10_000;
+const MAX_DELAY_MS: i32 = 6_000;
 /// How long to wait before looking again whether the window is on the screen, when it was not.
 const RETRY: Duration = Duration::from_secs(2);
 /// How long the card takes to slide in and out.
@@ -51,8 +51,18 @@ fn show_when_visible(window: gtk::ApplicationWindow, overlay: gtk::Overlay, on_a
     }
 }
 
+/// Makes the card a solid colour. The plain `card` style is see-through in the dark theme, which lets what is behind
+/// the card show through the text.
+fn install_css(display: &gtk::gdk::Display) {
+    let provider = gtk::CssProvider::new();
+    provider.load_from_string(".analytics-prompt { background-color: @popover_bg_color; color: @popover_fg_color; }");
+    gtk::style_context_add_provider_for_display(display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+}
+
 /// Puts the card on the overlay and slides it in.
 fn add_card(overlay: &gtk::Overlay, on_answer: Rc<dyn Fn(bool)>) {
+    static CSS: std::sync::Once = std::sync::Once::new();
+    CSS.call_once(|| install_css(&overlay.display()));
     let revealer = build_card(on_answer);
     overlay.add_overlay(&revealer);
     let slide_in = revealer.clone();
@@ -75,7 +85,7 @@ fn build_card(on_answer: Rc<dyn Fn(bool)>) -> gtk::Revealer {
         .width_request(400)
         .margin_end(16)
         .margin_bottom(16)
-        .css_classes(["card"])
+        .css_classes(["card", "analytics-prompt"])
         .build();
     card.set_widget_name("analytics-prompt");
 
