@@ -49,7 +49,7 @@ Select any item in the list, or on the page, and its settings appear on the righ
 
 ## Add the shop's logo
 
-The sample files include the shop's logo, which has already been trimmed to remove the empty space around it.
+You will also need the shop's logo.
 
 [:material-download: Download the logo](files/harbor-street-goods-logo.png){ .md-button download="harbor-street-goods-logo.png" }
 
