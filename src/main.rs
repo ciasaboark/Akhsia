@@ -53,7 +53,6 @@ fn main() {
     crash_reporting::apply(&settings.analytics);
     analytics::apply(&settings.analytics);
     analytics::settings_snapshot(&settings);
-    crash_reporting::try_out_from_environment();
     if let Err(error) = platform::initialize_runtime() {
         eprintln!("Unable to initialize bundled runtime: {error}");
         crate::crash_reporting::report("startup.runtime", "failed");

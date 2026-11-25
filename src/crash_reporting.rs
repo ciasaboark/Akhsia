@@ -96,26 +96,6 @@ fn flush_after_panics() {
     });
 }
 
-/// For trying reporting out by hand: with `AKHSIA_SENTRY_TEST=report` the program sends one reported error, and with
-/// `AKHSIA_SENTRY_TEST=panic` it crashes on purpose. Either needs analytics to be on, and in a development build
-/// `AKHSIA_SENTRY=1`. What Sentry does with the report is printed.
-pub(crate) fn try_out_from_environment() {
-    let Some(kind) = std::env::var_os("AKHSIA_SENTRY_TEST") else { return };
-    if CLIENT.lock().map_or(true, |client| client.is_none()) {
-        eprintln!("AKHSIA_SENTRY_TEST: reporting is not running; turn on analytics and set AKHSIA_SENTRY=1.");
-        return;
-    }
-    match kind.to_str() {
-        Some("report") => {
-            report("test.report", "manual");
-            flush();
-            eprintln!("AKHSIA_SENTRY_TEST: sent a reported error.");
-        }
-        Some("panic") => panic!("AKHSIA_SENTRY_TEST: crashing on purpose to try out crash reports"),
-        _ => eprintln!("AKHSIA_SENTRY_TEST: use `report` or `panic`."),
-    }
-}
-
 /// The shortest time between two reports with the same label, so that a failure that repeats in a loop is reported once.
 const REPORT_INTERVAL: Duration = Duration::from_secs(60);
 
@@ -192,8 +172,6 @@ fn options(scrubber: Scrubber) -> sentry::ClientOptions {
         // A name of our own, so that the name of the computer is not looked up and sent.
         .server_name("akhsia")
         .shutdown_timeout(FLUSH_TIMEOUT)
-        // While trying it out by hand, say what happens to each report.
-        .debug(std::env::var_os("AKHSIA_SENTRY_TEST").is_some())
         .before_send(move |event| Some(scrubber.event(event)))
 }
 

@@ -336,10 +336,6 @@ To try reporting from a development build, turn the preference on and start the 
 with `AKHSIA_SENTRY=1`. The crate is built with the `ureq` transport and `rustls`, so it
 needs no OpenSSL or CMake. See `src/crash_reporting.rs` for what is removed from a report.
 
-To check that reports arrive, turn analytics on and run a development build with `AKHSIA_SENTRY=1` and
-`AKHSIA_SENTRY_TEST=report` (sends one reported error) or `AKHSIA_SENTRY_TEST=panic` (crashes on purpose). The
-answer from Sentry is printed.
-
 The same **Send analytics** switch also lets the program send usage events to PostHog under the Analytics
 ID (`src/analytics.rs`): how long exports, queries, opening reports and scheduled runs take and how big they
 are, how long the program is open and in use, which features are used, which error dialogs appear and a coarse
