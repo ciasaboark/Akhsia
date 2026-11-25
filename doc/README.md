@@ -21,7 +21,7 @@ The build is strict: a broken link, a missing page or an unknown keyboard shortc
 | `pages/` | The pages, as Markdown, and `pages/assets/` (the stylesheet and script of the system switch) |
 | `data/shortcuts.yml` | Every keyboard shortcut, once, in the application's own notation |
 | `hooks/shortcuts.py` | Turns `{{ key:save }}` into the shortcut for each system |
-| `tools/` | `check_shortcuts.py`, the tests, and `extract_os_icons.py`, which cuts the icons of the switch out of `os-icons-source.png` |
+| `tools/` | The scripts below, and the tests |
 
 ## Keyboard shortcuts for each system
 
@@ -40,3 +40,20 @@ Keep the file in step with the application:
 python3 doc/tools/check_shortcuts.py                                 # compares with src/app.rs
 python3 -m unittest discover -s doc/tools -p "test_*.py"             # runs the tests
 ```
+
+## Screenshots and the sample database
+
+Every screenshot is taken from the real application, in a private X session, so that it looks the same each time: the
+theme of the maintainer's desktop, no mouse pointer, and each window with its rounded corners and drop shadow on a blue
+backdrop.
+
+| Script | Purpose |
+| --- | --- |
+| `tools/screenshot-session.sh` | Starts the private session (Xvfb, Metacity, picom). `tools/screenshot-session-notes.txt` explains why each part is needed. |
+| `tools/screenshot.py` | Takes one screenshot of the session on the blue backdrop |
+| `tools/record-tutorial.py` | Drives the application through the tutorial and takes its screenshots into `pages/tutorial/images/` |
+| `tools/make_sample_database.py` | Writes the tutorial's sample database, `pages/tutorial/files/sample-shop.sqlite`, the same every time |
+| `tools/extract_os_icons.py` | Cuts the icons of the system switch out of `tools/os-icons-source.png` |
+
+`record-tutorial.py` clicks at fixed positions, so it has to be updated when the layout of the application's windows
+changes.

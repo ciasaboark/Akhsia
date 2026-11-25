@@ -58,7 +58,15 @@ nav:
   - Home: index.md
   - Tutorial:
       - Overview: tutorial/index.md
+      - "1. Connect to the sample database": tutorial/1-connect.md
+      - "2. Create a report": tutorial/2-create-a-report.md
+      - "3. View the results": tutorial/3-view-the-results.md
+      - "4. Lay out the page": tutorial/4-lay-out-the-page.md
+      - "5. Export to PDF": tutorial/5-export-to-pdf.md
+      - "6. Save your report": tutorial/6-save-your-report.md
   - User Manual:
       - Overview: manual/index.md
       - Exporting a report: manual/exporting-a-report.md
       - Keyboard shortcuts: manual/keyboard-shortcuts.md
+  - Installation:
+      - install/index.md
