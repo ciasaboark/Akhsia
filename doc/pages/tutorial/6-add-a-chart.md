@@ -11,7 +11,7 @@ were quiet. In this step you will add a second page set with a chart on it, and 
 
     ![The New Page Set dialog, with a blank Letter page](images/21-new-page-set.png)
 
-The new page set is called **Page Set 2**. It is empty, so everything on it is up to you.
+The new page set is called **Page Set 2**. It starts out empty, so you decide exactly what goes on it.
 
 ## Add the chart
 
