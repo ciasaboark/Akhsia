@@ -10,6 +10,13 @@ strict: true
 
 theme:
   name: material
+  # overrides/main.html puts the app icon and the name of the site at the top of the left sidebar.
+  custom_dir: overrides
+  logo: assets/akhsia-icon.png
+  favicon: assets/akhsia-favicon.png
+  font:
+    text: Source Sans 3
+    code: Source Code Pro
   features:
     - navigation.instant
     - navigation.tabs
@@ -17,14 +24,19 @@ theme:
     - content.tabs.link
     - content.code.copy
     - search.highlight
+  # The colors come from assets/theme.css, which takes them from the app icon.
   palette:
     - media: "(prefers-color-scheme: light)"
       scheme: default
+      primary: custom
+      accent: custom
       toggle:
         icon: material/weather-night
         name: Switch to dark mode
     - media: "(prefers-color-scheme: dark)"
       scheme: slate
+      primary: custom
+      accent: custom
       toggle:
         icon: material/weather-sunny
         name: Switch to light mode
@@ -54,8 +66,10 @@ watch:
 
 extra_css:
   - assets/os-switch.css
+  - assets/theme.css
 extra_javascript:
   - assets/os-switch.js
+  - assets/theme.js
 
 nav:
   - Home: index.md
