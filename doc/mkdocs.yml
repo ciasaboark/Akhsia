@@ -103,5 +103,29 @@ nav:
           - Prompts: manual/reports/prompts.md
           - Saving, opening and sharing: manual/reports/saving-opening-and-sharing.md
           - Importing Cognos reports: manual/reports/importing-cognos.md
+      - Page sets:
+          - Overview: manual/page-sets/index.md
+          - Adding a page set: manual/page-sets/adding-a-page-set.md
+          - Selecting a page set: manual/page-sets/selecting-a-page-set.md
+          - Saving as a template: manual/page-sets/saving-as-a-template.md
+      - The page set editor:
+          - Overview: manual/page-set-editor/index.md
+          - Designing a page set: manual/page-set-editor/designing-a-page-set.md
+          - Page widgets:
+              - Overview: manual/page-set-editor/widgets/index.md
+              - Text: manual/page-set-editor/widgets/text.md
+              - Report Title: manual/page-set-editor/widgets/report-title.md
+              - Database Name: manual/page-set-editor/widgets/database-name.md
+              - Page Number: manual/page-set-editor/widgets/page-number.md
+              - Current Date: manual/page-set-editor/widgets/current-date.md
+              - Line: manual/page-set-editor/widgets/line.md
+              - Image: manual/page-set-editor/widgets/image.md
+              - Watermark: manual/page-set-editor/widgets/watermark.md
+              - Query Table: manual/page-set-editor/widgets/query-table.md
+              - Chart: manual/page-set-editor/widgets/chart.md
+      - Templates:
+          - Overview: manual/templates/index.md
+          - Creating a template: manual/templates/creating-a-template.md
+          - Editing a template: manual/templates/editing-a-template.md
   - Installation:
       - install/index.md
