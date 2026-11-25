@@ -77,7 +77,42 @@ pub(crate) fn apply(settings: &AnalyticsSettings) {
             drop(client.take());
             let guard = sentry::init((DSN, options(Scrubber::current(Some(&settings.tracking_id)))));
             *client = Some(Running { _guard: guard, tracking_id: settings.tracking_id.clone() });
+            flush_after_panics();
         }
+    }
+}
+
+/// Makes sure that a crash is sent before the program ends. The connection lives in a static, which is never dropped
+/// when the program is brought down by a panic, so waiting for it to be dropped would lose the report.
+fn flush_after_panics() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        // Taken after Sentry put its own in, so that the report is made first.
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            previous(info);
+            flush();
+        }));
+    });
+}
+
+/// For trying reporting out by hand: with `AKHSIA_SENTRY_TEST=report` the program sends one reported error, and with
+/// `AKHSIA_SENTRY_TEST=panic` it crashes on purpose. Either needs analytics to be on, and in a development build
+/// `AKHSIA_SENTRY=1`. What Sentry does with the report is printed.
+pub(crate) fn try_out_from_environment() {
+    let Some(kind) = std::env::var_os("AKHSIA_SENTRY_TEST") else { return };
+    if CLIENT.lock().map_or(true, |client| client.is_none()) {
+        eprintln!("AKHSIA_SENTRY_TEST: reporting is not running; turn on analytics and set AKHSIA_SENTRY=1.");
+        return;
+    }
+    match kind.to_str() {
+        Some("report") => {
+            report("test.report", "manual");
+            flush();
+            eprintln!("AKHSIA_SENTRY_TEST: sent a reported error.");
+        }
+        Some("panic") => panic!("AKHSIA_SENTRY_TEST: crashing on purpose to try out crash reports"),
+        _ => eprintln!("AKHSIA_SENTRY_TEST: use `report` or `panic`."),
     }
 }
 
@@ -157,6 +192,8 @@ fn options(scrubber: Scrubber) -> sentry::ClientOptions {
         // A name of our own, so that the name of the computer is not looked up and sent.
         .server_name("akhsia")
         .shutdown_timeout(FLUSH_TIMEOUT)
+        // While trying it out by hand, say what happens to each report.
+        .debug(std::env::var_os("AKHSIA_SENTRY_TEST").is_some())
         .before_send(move |event| Some(scrubber.event(event)))
 }
 
