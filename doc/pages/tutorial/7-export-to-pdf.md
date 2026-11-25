@@ -19,8 +19,13 @@ In this tutorial you will export a PDF.
 
     ![The Export Options dialog, with PDF selected](images/27-export.png)
 
-3. The list shows the page sets that the PDF can include. Both are selected. To export only some of its
-   pages, enter them in the box below it, such as `1` or `1, 3, 5-10`. Leave it empty to export all of them.
+3. By default, the PDF includes every page of every page set, in the order that the page sets are listed.
+
+    - To leave a page set out, clear the check box next to its name.
+    - To include only some of its pages, enter a page range in the box under its name, such as `1` or `1, 3, 5-10`.
+
+    For this tutorial, leave everything as it is.
+
 4. Check the **File name**, which starts as the report's title, and use **Browse** to choose the folder in **Save to**.
 5. If **Reveal** is switched on, Akhsia shows the file in your file manager when it has finished.
 6. Select **Export**.
