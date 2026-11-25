@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Takes a documentation screenshot of what is on the screen of the private X session, on the blue backdrop.
+"""Takes a documentation screenshot of what is on the screen of the private X session, on the dark teal backdrop.
 
 The session is the one that tools/screenshot-session.sh starts: a compositor draws the windows with their rounded
 corners and drop shadows, and the screen is read from Xvfb's own framebuffer file. The same still screen is captured
 twice, over a white and over a black background, which tells how see-through each pixel is. The windows are then put on
-the blue backdrop, with their shadows, and the result is cropped to the windows plus a margin.
+the dark teal backdrop, with their shadows, and the result is cropped to the windows plus a margin.
 
 Usage: screenshot.py SESSION_DIR OUT.png [--pad 56] [--crop X,Y,W,H]
   --crop limits the picture to a part of the screen, as the corners of a box in screen pixels, before the margin is added.
@@ -19,7 +19,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-BACKDROP = (70, 110, 170)  # the blue behind the windows in the documentation
+BACKDROP = (11, 74, 82)  # the dark teal behind the windows in the documentation (the color of the site header)
 SETTLE = 1.6  # seconds the compositor is given to repaint after the background changes
 
 

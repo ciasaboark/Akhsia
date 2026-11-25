@@ -8,11 +8,9 @@ manual is the place to come back to when you want to know what something does.
 
 | Section | What it covers |
 | --- | --- |
-| [The Akhsia window](window/index.md) | The menus, the toolbar, the layouts and the status bar |
+| [The main window](main-window/index.md) | The menus, the toolbar, the layouts and the status bar |
 | [Connections](connections/index.md) | Telling Akhsia where your data is kept, and moving connections between computers |
 | [Reports](reports/index.md) | Creating, editing, saving, opening and sharing reports, and importing reports from Cognos |
-| [Exporting a report](exporting-a-report.md) | Producing PDF, Excel and CSV files |
-| [Keyboard shortcuts](keyboard-shortcuts.md) | Every shortcut, shown for your system |
 
 ## The files Akhsia uses
 

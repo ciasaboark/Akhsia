@@ -11,6 +11,8 @@ window opens, with three tabs: **Info**, **Query** and **Prompts**.
 | **Author** | The person or team that owns the report. Optional. |
 | **Description** | What the report shows. Optional. |
 
+![The Info tab of the New Report window](images/new-report-info.png)
+
 The title, author and description are also stored in a PDF that you export from the report, as its document properties.
 
 ## Query
@@ -18,10 +20,14 @@ The title, author and description are also stored in a PDF that you export from 
 The **Query** tab is where you write the SQL that fetches the data. See [Queries](queries.md) for everything that you can do
 here. A report needs at least one query, and each query needs a connection.
 
+![The Query tab of the New Report window, with a query written](images/new-report-query.png)
+
 ## Prompts
 
 The **Prompts** tab lists the prompts that the report shows each time it runs. A new report has none. The tutorial shows how
 to [add a prompt](../../tutorial/4-add-a-prompt.md).
+
+![The Prompts tab of the New Report window, with no prompts yet](images/new-report-prompts.png)
 
 ## Safe Mode
 

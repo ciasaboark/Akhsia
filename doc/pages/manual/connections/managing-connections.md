@@ -2,6 +2,8 @@
 
 Choose **Connection** > **Manage Connections** to open the list of connections. You can also open it from the start page.
 
+![The Manage Connections window, showing the Sample Shop connection](images/connections-list.png)
+
 On the left is the list of connections, with a name, a description and the type of each. Select one to see its details on
 the right: its driver, where the data is, whether it can write, and the tables that the database holds, with the number of
 rows in each.
@@ -20,11 +22,15 @@ rows in each.
 A SQLite connection needs only the **Database File**. Select **Browse** and choose the file. Akhsia reads the file at once
 and shows the tables that it found, so that you can check that you chose the right one.
 
+![The Add Connection window for a SQLite database, listing the tables that were found](images/connections-add-sqlite.png)
+
 ### ODBC connections
 
 For an ODBC connection, choose the **Driver** first. The list holds the ODBC drivers installed on your computer. The
 **Connection Fields** below it change to suit the driver you choose, and usually ask for the server, the database, and a
 user name and password. The **Advanced Properties** tab holds the driver's other settings.
+
+![The Add Connection window for an ODBC connection](images/connections-add-odbc.png)
 
 If the database has schemas, which are named groups of tables, select **This database supports schemas**. A report can then
 be limited to the schemas that you want.
@@ -39,6 +45,8 @@ connection that cannot write cannot change your database by accident.
 Select a connection and then **Test Connection**. Akhsia tries to reach the database and tells you whether it could.
 **Connection valid** means that it did. If it could not, the message says why, such as a file that has moved or a password
 that was refused.
+
+![The result of testing a connection](images/connections-test-valid.png)
 
 ## Edit, clone and delete
 

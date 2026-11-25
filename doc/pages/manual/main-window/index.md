@@ -1,6 +1,8 @@
-# The Akhsia window
+# The main window
 
 Everything in Akhsia happens in one window. This page describes its parts, and then lists every command in its menus.
+
+![The main window, showing a report in the Table Layout](images/main-window.png)
 
 ## The parts of the window
 
@@ -44,6 +46,8 @@ layout.
 
 ### File
 
+![The File menu](images/menu-file.png)
+
 | Item | What it does |
 | --- | --- |
 | **New** ({{ key:new }}) | Creates a report. See [Creating a report](../reports/creating-a-report.md). |
@@ -52,11 +56,13 @@ layout.
 | **Close** ({{ key:close }}) | Closes the report. Akhsia asks first if it has unsaved changes. |
 | **Save** ({{ key:save }}) | Saves the report. |
 | **Save As** ({{ key:save-as }}) | Saves the report under another name or in another place. |
-| **Export** ({{ key:export }}) | Writes the report to a PDF, Excel or CSV file. See [Exporting a report](../exporting-a-report.md). |
+| **Export** ({{ key:export }}) | Writes the report to a PDF, Excel or CSV file. |
 | **Print** ({{ key:print }}) | Prints the pages of the report. It is available in the Page Layout. |
 | **Exit** | Closes Akhsia. |
 
 ### Edit
+
+![The Edit menu](images/menu-edit.png)
 
 | Item | What it does |
 | --- | --- |
@@ -65,6 +71,8 @@ layout.
 | **Preferences** ({{ key:preferences }}) | Opens the settings of Akhsia. |
 
 ### View
+
+![The View menu](images/menu-view.png)
 
 | Item | What it does |
 | --- | --- |
@@ -75,6 +83,8 @@ layout.
 | **Show Row Numbers** | Numbers the rows of the table. |
 
 ### Report
+
+![The Report menu](images/menu-report.png)
 
 | Item | What it does |
 | --- | --- |
@@ -87,6 +97,8 @@ layout.
 
 ### Connection
 
+![The Connection menu](images/menu-connection.png)
+
 | Item | What it does |
 | --- | --- |
 | **Manage Connections** | Opens the list of connections. See [Connections](../connections/index.md). |
@@ -96,6 +108,8 @@ layout.
 
 ### Schedule
 
+![The Schedule menu](images/menu-schedule.png)
+
 | Item | What it does |
 | --- | --- |
 | **Scheduled Jobs** | Opens the window where reports are scheduled to run by themselves. |
@@ -104,7 +118,11 @@ layout.
 
 Lists the open reports, as described above.
 
+![The Window menu, listing one open report](images/menu-window.png)
+
 ### Help
+
+![The Help menu](images/menu-help.png)
 
 | Item | What it does |
 | --- | --- |

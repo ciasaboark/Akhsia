@@ -46,13 +46,13 @@ python3 -m unittest discover -s doc/tools -p "test_*.py"             # runs the 
 ## Screenshots and the sample database
 
 Every screenshot is taken from the real application, in a private X session, so that it looks the same each time: the
-theme of the maintainer's desktop, no mouse pointer, and each window with its rounded corners and drop shadow on a blue
+theme of the maintainer's desktop, no mouse pointer, and each window with its rounded corners and drop shadow on a dark teal
 backdrop.
 
 | Script | Purpose |
 | --- | --- |
 | `tools/screenshot-session.sh` | Starts the private session (Xvfb, Metacity, picom). `tools/screenshot-session-notes.txt` explains why each part is needed. |
-| `tools/screenshot.py` | Takes one screenshot of the session on the blue backdrop |
+| `tools/screenshot.py` | Takes one screenshot of the session on the dark teal backdrop |
 | `tools/record-tutorial.py` | Drives the application through the tutorial and takes its screenshots into `pages/tutorial/images/` |
 | `tools/make_sample_database.py` | Writes the tutorial's sample database, `pages/tutorial/files/sample-shop.sqlite`, the same every time |
 | `tools/extract_os_icons.py` | Cuts the icons of the system switch out of `tools/os-icons-source.png` |
