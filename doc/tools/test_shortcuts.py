@@ -34,8 +34,14 @@ class ConversionTests(unittest.TestCase):
 
     def test_several_modifiers_keep_their_order(self):
         self.assertEqual(hook.parts_for("<Primary><Shift>s", "win"), ["Ctrl", "Shift", "S"])
-        self.assertEqual(hook.parts_for("<Primary><Shift>s", "mac"), ["⌘", "⇧", "S"])
+        self.assertEqual(hook.parts_for("<Primary><Shift>s", "mac"), ["⇧", "⌘", "S"])
         self.assertEqual(hook.parts_for("<Alt>1", "mac"), ["⌥", "1"])
+
+    def test_the_mac_puts_the_modifiers_in_its_own_order(self):
+        # Control, Option, Shift, Command, whatever order the application lists them in.
+        self.assertEqual(hook.parts_for("<Primary><Alt><Shift><Control>x", "mac"), ["⌃", "⌥", "⇧", "⌘", "X"])
+        # The other systems keep the order of the application.
+        self.assertEqual(hook.parts_for("<Primary><Alt><Shift><Control>x", "win"), ["Ctrl", "Alt", "Shift", "Ctrl", "X"])
 
     def test_keys_that_are_not_letters_are_named(self):
         self.assertEqual(hook.parts_for("<Primary>comma", "win"), ["Ctrl", ","])

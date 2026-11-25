@@ -23,6 +23,8 @@ MODIFIERS = {
     "mac": {"Primary": "⌘", "Control": "⌃", "Shift": "⇧", "Alt": "⌥", "Super": "⌘", "Meta": "⌘"},
 }
 # The names that GTK gives to keys that are not letters or digits.
+# The Mac writes the modifiers in this order whatever order the application lists them in: Control, Option, Shift, Command.
+MAC_ORDER = {"Control": 0, "Alt": 1, "Shift": 2, "Primary": 3, "Super": 3, "Meta": 3}
 KEY_NAMES = {"comma": ",", "period": ".", "slash": "/", "minus": "-", "plus": "+", "space": "Space", "Return": "Enter"}
 
 TOKEN = re.compile(r"\{\{\s*key:([a-z0-9-]+)\s*\}\}")
@@ -58,6 +60,8 @@ def parts_for(accelerator: str, system: str) -> list[str]:
     if unknown:
         raise PluginError(f"shortcuts.yml: unknown modifier {unknown[0]!r} in {accelerator!r}")
     shown = KEY_NAMES.get(key, key.upper() if len(key) == 1 else key)
+    if system == "mac":
+        modifiers = sorted(modifiers, key=lambda modifier: MAC_ORDER[modifier])
     return [names[modifier] for modifier in modifiers] + [shown]
 
 
