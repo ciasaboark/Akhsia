@@ -34,6 +34,7 @@ adw = { package = "libadwaita", version = "0.8.1", features = ["v1_7"] }
 gtk4 = { version = "0.10", features = ["blueprint", "v4_14"] }
 image = "0.25"
 base64 = "0.22"
+png = "0.18"
 resvg = "0.48"
 usvg = "0.48"
 rust_xlsxwriter = "0.92"

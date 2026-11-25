@@ -11,6 +11,8 @@ mod chart_rules;
 mod chart_style;
 mod connection_storage;
 mod analytics;
+mod thumbnail;
+mod thumbnail_cache;
 mod window_state;
 mod crash_reporting;
 mod export;

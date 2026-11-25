@@ -10,7 +10,7 @@ use std::path::Path;
 
 use base64::Engine as _;
 use image::imageops::FilterType;
-use image::{GenericImageView, ImageFormat};
+use image::{DynamicImage, GenericImageView, ImageFormat};
 use serde::Deserialize;
 
 use crate::akh_wrapper::{self, AKH_FLAG_TEMPLATE};
@@ -60,16 +60,29 @@ struct Preview {
 /// Makes a PNG thumbnail of the report file at `path` that fits within `size` pixels on a side, with its proportions
 /// kept. A preview that is smaller already is not enlarged.
 pub(crate) fn thumbnail_png(path: &Path, size: u32) -> Result<Vec<u8>, ThumbnailError> {
-    let file = akh_wrapper::read_unversioned_akh(path).map_err(|error| ThumbnailError::Unreadable(format!("{error:?}")))?;
+    encode_png(&fit(&preview_image(path)?, size))
+}
+
+/// The preview that is saved in the report file at `path`, as it was saved.
+///
+/// The picture is handed out as pixels, so that whoever needs it can turn it into what its platform asks for: a PNG
+/// file, a bitmap handle, or a Quick Look image.
+pub(crate) fn preview_image(path: &Path) -> Result<DynamicImage, ThumbnailError> {
+    let bytes = std::fs::read(path).map_err(|error| ThumbnailError::Unreadable(error.to_string()))?;
+    preview_image_from_bytes(&bytes)
+}
+
+/// The same from the bytes of a report file, such as a stream that a file manager hands over.
+pub(crate) fn preview_image_from_bytes(file: &[u8]) -> Result<DynamicImage, ThumbnailError> {
+    let file = akh_wrapper::read_unversioned_akh_bytes(file).map_err(|error| ThumbnailError::Unreadable(format!("{error:?}")))?;
     if file.flags & AKH_FLAG_TEMPLATE != 0 {
         return Err(ThumbnailError::NotAReport);
     }
-    thumbnail_from_payload(&file.payload, size)
+    preview_image_from_payload(&file.payload)
 }
 
 /// The same from the JSON that a report file holds.
-pub(crate) fn thumbnail_from_payload(payload: &[u8], size: u32) -> Result<Vec<u8>, ThumbnailError> {
-    let size = size.clamp(1, MAX_SIZE);
+pub(crate) fn preview_image_from_payload(payload: &[u8]) -> Result<DynamicImage, ThumbnailError> {
     let json = std::str::from_utf8(payload).map_err(|error| ThumbnailError::Unreadable(error.to_string()))?;
     let json = json.strip_prefix('\u{feff}').unwrap_or(json);
     let report: ReportFile = serde_json::from_str(json).map_err(|error| ThumbnailError::Unreadable(error.to_string()))?;
@@ -80,11 +93,16 @@ pub(crate) fn thumbnail_from_payload(payload: &[u8], size: u32) -> Result<Vec<u8
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(preview.data_base64.trim())
         .map_err(|error| ThumbnailError::BadPreview(error.to_string()))?;
-    scaled_png(&bytes, size)
+    decode_png(&bytes)
 }
 
-/// Scales a PNG to fit within `size`, and encodes the result as a PNG.
-fn scaled_png(bytes: &[u8], size: u32) -> Result<Vec<u8>, ThumbnailError> {
+/// The same as [`thumbnail_png`], from the JSON that a report file holds.
+pub(crate) fn thumbnail_from_payload(payload: &[u8], size: u32) -> Result<Vec<u8>, ThumbnailError> {
+    encode_png(&fit(&preview_image_from_payload(payload)?, size))
+}
+
+/// Decodes a PNG that was saved as a preview.
+pub(crate) fn decode_png(bytes: &[u8]) -> Result<DynamicImage, ThumbnailError> {
     let bad = |error: image::ImageError| ThumbnailError::BadPreview(error.to_string());
     // The size is read before the picture is decoded, so that a false one cannot take up the memory.
     let (width, height) = image::ImageReader::with_format(Cursor::new(bytes), ImageFormat::Png)
@@ -93,11 +111,21 @@ fn scaled_png(bytes: &[u8], size: u32) -> Result<Vec<u8>, ThumbnailError> {
     if width == 0 || height == 0 || width > MAX_PREVIEW_SIDE || height > MAX_PREVIEW_SIDE {
         return Err(ThumbnailError::BadPreview(format!("the preview is {width}x{height} pixels")));
     }
-    let picture = image::load_from_memory_with_format(bytes, ImageFormat::Png).map_err(bad)?;
+    image::load_from_memory_with_format(bytes, ImageFormat::Png).map_err(bad)
+}
+
+/// Scales a picture down to fit within `size` pixels on a side, with its proportions kept. A picture that fits is
+/// not enlarged.
+pub(crate) fn fit(picture: &DynamicImage, size: u32) -> DynamicImage {
+    let size = size.clamp(1, MAX_SIZE);
     let (width, height) = picture.dimensions();
-    let picture = if width > size || height > size { picture.resize(size, size, FilterType::Lanczos3) } else { picture };
+    if width > size || height > size { picture.resize(size, size, FilterType::Lanczos3) } else { picture.clone() }
+}
+
+/// Encodes a picture as a PNG.
+pub(crate) fn encode_png(picture: &DynamicImage) -> Result<Vec<u8>, ThumbnailError> {
     let mut out = Cursor::new(Vec::new());
-    picture.write_to(&mut out, ImageFormat::Png).map_err(bad)?;
+    picture.write_to(&mut out, ImageFormat::Png).map_err(|error| ThumbnailError::BadPreview(error.to_string()))?;
     Ok(out.into_inner())
 }
 
@@ -196,6 +224,24 @@ mod tests {
         let garbage = dir.join("garbage.akh");
         std::fs::write(&garbage, b"\x00\x01\x02 not a report").unwrap();
         assert!(matches!(thumbnail_png(&garbage, 128), Err(ThumbnailError::Unreadable(_))));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_preview_can_be_had_as_pixels_from_a_path_or_from_bytes() {
+        let dir = std::env::temp_dir().join(format!("akhsia-thumbnail-bytes-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let report = dir.join("report.akh");
+        write_v1_akh(&report, report_with(&png(40, 30)).as_bytes(), RecoveryConfigV1::default()).unwrap();
+        let from_path = preview_image(&report).unwrap();
+        assert_eq!(from_path.dimensions(), (40, 30));
+        let bytes = std::fs::read(&report).unwrap();
+        assert_eq!(preview_image_from_bytes(&bytes).unwrap().dimensions(), (40, 30));
+        // Reading from bytes is the same as reading from the file, and handles a report saved without the wrapper too.
+        assert_eq!(preview_image_from_bytes(report_with(&png(8, 8)).as_bytes()).unwrap().dimensions(), (8, 8));
+        assert!(preview_image_from_bytes(b"").is_err());
+        assert_eq!(fit(&from_path, 20).dimensions(), (20, 15));
+        assert_eq!(fit(&from_path, 100).dimensions(), (40, 30));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

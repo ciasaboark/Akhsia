@@ -17,7 +17,7 @@ pub use footer::{decode_footer_v1, encode_footer_v1};
 pub use hash::blake3_hash;
 pub use header::hash_footer_v1;
 pub use header::{build_header_recovery_block, decode_header_v1, encode_header_v1, hash_header_v1};
-pub use read::read_unversioned_akh;
+pub use read::{read_unversioned_akh, read_unversioned_akh_bytes};
 pub use reed_solomon::{
     generate_parity_shards, reassemble_payload, reconstruct_shards, split_into_data_shards,
 };

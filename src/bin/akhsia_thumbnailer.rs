@@ -16,12 +16,6 @@ mod akh_wrapper;
 #[path = "../thumbnail.rs"]
 mod thumbnail;
 
-/// The part of the program that reports problems to the developers. This program never does, and the file reader
-/// that it shares with Akhsia calls it.
-mod crash_reporting {
-    pub(crate) fn report(_label: &'static str, _category: &str) {}
-}
-
 /// The thumbnail size that is made when none is asked for, in pixels.
 const DEFAULT_SIZE: u32 = 128;
 
