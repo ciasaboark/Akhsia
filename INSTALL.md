@@ -326,6 +326,23 @@ cargo run --bin generate_about_credits
 
 Release packaging regenerates `src/generated/about_credits.json` automatically.
 
+## Crash Reporting
+
+Akhsia can report crashes to Sentry, as part of its analytics. It is off until the user turns on
+**Send analytics** under Preferences > Analytics, which also shows the random Analytics ID that
+reports carry and has a button to generate a new one. Development builds (debug builds) never send, so
+that testing the program does not fill the project with crashes that are being worked on.
+To try reporting from a development build, turn the preference on and start the program
+with `AKHSIA_SENTRY=1`. The crate is built with the `ureq` transport and `rustls`, so it
+needs no OpenSSL or CMake. See `src/crash_reporting.rs` for what is removed from a report.
+
+The same **Send analytics** switch also lets the program send usage events to PostHog under the Analytics
+ID (`src/analytics.rs`): how long exports, queries, opening reports and scheduled runs take and how big they
+are, how long the program is open and in use, which features are used, which error dialogs appear and a coarse
+description of the computer. Events never carry names or contents of reports, queries, connections or files. It follows the same rules for development
+builds and `AKHSIA_SENTRY=1`. The PostHog client is built without its default TLS provider and uses
+`rustls` with `ring`, so it needs no CMake either.
+
 ## Notes
 
 - `target/`, `dist/`, and release artifact files are intentionally ignored by

@@ -10,10 +10,22 @@ use crate::state::{ConnectionProfile, ConnectionType};
 pub(crate) fn test_connection(profile: ConnectionProfile, timeout: Duration) -> Receiver<Result<(), String>> {
     let (sender, receiver) = mpsc::channel();
     std::thread::spawn(move || {
+        let started = std::time::Instant::now();
         let result = match profile.connection_type {
             ConnectionType::Sqlite => test_sqlite(&profile, timeout),
             ConnectionType::Odbc => super::odbc::test_connection(&profile, timeout),
         };
+        crate::analytics::track(
+            "connection_tested",
+            serde_json::json!({
+                "driver": match profile.connection_type {
+                    ConnectionType::Sqlite => "sqlite",
+                    ConnectionType::Odbc => "odbc",
+                },
+                "result": if result.is_ok() { "ok" } else { "failed" },
+                "duration_ms": crate::analytics::millis(started.elapsed()),
+            }),
+        );
         let _ = sender.send(result);
     });
     receiver

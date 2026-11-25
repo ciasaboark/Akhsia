@@ -55,6 +55,19 @@ impl ApplicationServices {
                     let _ = startup_services
                         .database
                         .set(Arc::new(Mutex::new(database)));
+                    // How many scheduled jobs there are, for analytics; nothing about what they are.
+                    let counted = startup_services.database();
+                    startup_services.runtime.spawn(async move {
+                        if let Ok(jobs) = counted.lock().await.jobs().await {
+                            crate::analytics::track(
+                                "scheduled_jobs",
+                                serde_json::json!({
+                                    "job_count": jobs.len(),
+                                    "enabled_job_count": jobs.iter().filter(|job| job.enabled).count(),
+                                }),
+                            );
+                        }
+                    });
                     if let Ok(directory) = directory {
                         install_template_catalog(&startup_services, directory.join("templates"));
                     }
@@ -176,7 +189,10 @@ fn install_template_catalog(services: &Rc<ApplicationServices>, directory: std::
         match catalog.purge(&open) {
             Ok(0) => (),
             Ok(removed) => log::info!("Removed {removed} deleted template file(s)."),
-            Err(error) => log::warn!("Deleted templates could not be cleared out: {error}"),
+            Err(error) => {
+                log::warn!("Deleted templates could not be cleared out: {error}");
+                crate::crash_reporting::report("templates.purge", "failed");
+            }
         }
     });
 }
@@ -292,6 +308,7 @@ fn install_notifications(
 
 /// Presents an accessible error window without constructing a usable application shell.
 fn show_startup_error(application: &gtk::Application, error: &str) {
+    crate::crash_reporting::report("startup.database", "failed");
     let alert = adw::MessageDialog::new(
         None::<&gtk::Window>,
         Some("Unable to Start Akhsia"),
@@ -302,6 +319,9 @@ fn show_startup_error(application: &gtk::Application, error: &str) {
     alert.set_default_response(Some("close"));
     alert.set_close_response("close");
     let application = application.clone();
-    alert.connect_response(None, move |_, _| application.quit());
+    alert.connect_response(None, move |_, _| {
+        crate::crash_reporting::flush();
+        application.quit();
+    });
     alert.present();
 }

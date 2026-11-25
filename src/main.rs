@@ -10,6 +10,8 @@ mod chart_render;
 mod chart_rules;
 mod chart_style;
 mod connection_storage;
+mod analytics;
+mod crash_reporting;
 mod export;
 mod fonts;
 mod formatting;
@@ -45,8 +47,16 @@ static DOCUMENT_MESSAGES: relm4::MessageBroker<app::AppInput> = relm4::MessageBr
 
 /// Starts the Akhsia desktop application using the Relm4 component tree.
 fn main() {
+    // Reporting starts first, if the user allowed it, so that a crash while starting is reported too.
+    analytics::mark_started();
+    let settings = app_settings::PreferenceStore::open_or_default().settings().clone();
+    crash_reporting::apply(&settings.analytics);
+    analytics::apply(&settings.analytics);
+    analytics::settings_snapshot(&settings);
     if let Err(error) = platform::initialize_runtime() {
         eprintln!("Unable to initialize bundled runtime: {error}");
+        crate::crash_reporting::report("startup.runtime", "failed");
+        crate::crash_reporting::flush();
         std::process::exit(1);
     }
     /*
@@ -68,6 +78,8 @@ fn main() {
         .visible_on_activate(false);
     if let Err(error) = fonts::initialize() {
         eprintln!("Unable to initialize report fonts: {error}");
+        crate::crash_reporting::report("startup.fonts", "failed");
+        crate::crash_reporting::flush();
         std::process::exit(1);
     }
     let gtk_application = relm4::main_application();
@@ -123,6 +135,8 @@ fn main() {
         }
     });
     icons::register();
+    analytics::follow_focus(&relm4::main_application());
     application.run::<AppModel>(services.clone());
+    analytics::finish();
     services.shutdown();
 }

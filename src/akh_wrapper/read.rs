@@ -294,6 +294,7 @@ pub fn read_v1_akh(path: &std::path::Path) -> Result<WrappedReadResult, WrapperE
         ));
         ReadStatus::PartiallyRecovered
     } else {
+        crate::crash_reporting::report("report.open.corrupt", "payload_hash_mismatch");
         return Err(WrapperError::PayloadHashMismatch);
     };
 

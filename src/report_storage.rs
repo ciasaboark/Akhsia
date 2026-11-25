@@ -110,6 +110,7 @@ pub(crate) fn save_report(
 
     let validation_errors = validate_report_for_save(&report.page_layout, &cleaned_attachments);
     if !validation_errors.is_empty() {
+        crate::crash_reporting::report("report.save", "validation");
         let error_messages: Vec<String> = validation_errors
             .iter()
             .map(|e| format!("{}: {}", e.field, e.message))
@@ -147,14 +148,20 @@ pub(crate) fn save_report(
     };
 
     let json = serde_json::to_string_pretty(&stored_report)
-        .map_err(|error| format!("Unable to serialize report as JSON: {error}"))?;
+        .map_err(|error| {
+            crate::crash_reporting::report("report.save", "serialize");
+            format!("Unable to serialize report as JSON: {error}")
+        })?;
     write_v1_akh(path, json.as_bytes(), RecoveryConfigV1::default())
         .map_err(|error| match error {
             crate::akh_wrapper::WrapperError::Io => format!(
                 "The file could not be written. Check that the folder and file are writable and the disk has free space ({}).",
                 path.display()
             ),
-            other => format!("Unable to write report file {}: {other:?}", path.display()),
+            other => {
+                crate::crash_reporting::report("report.save", &format!("{other:?}"));
+                format!("Unable to write report file {}: {other:?}", path.display())
+            }
         })
 }
 
@@ -206,6 +213,17 @@ impl<'a> PersistedReportPreview<'a> {
 
 /// Imports a `.akh` file and upgrades it into the current in-memory report model.
 pub(crate) fn import_report(path: &Path) -> Result<ReportDefinition, String> {
+    import_report_with_version(path).map(|(report, _)| report)
+}
+
+/// The version of the report file format that this build writes.
+pub(crate) const fn current_report_format_version() -> u32 {
+    CURRENT_REPORT_FORMAT_VERSION
+}
+
+/// Imports a `.akh` file like [`import_report`], and also says which version of the file format it was written in,
+/// before it was upgraded.
+pub(crate) fn import_report_with_version(path: &Path) -> Result<(ReportDefinition, u64), String> {
     let wrapped = read_unversioned_akh(path)
         .map_err(|error| format!("Unable to read report file {}: {error:?}", path.display()))?;
     // The header flag, not the extension, says what the file is.
@@ -238,9 +256,13 @@ pub(crate) fn import_report(path: &Path) -> Result<ReportDefinition, String> {
         // Version 7 widgets keep their settings among the fields every widget has. Those are not
         // read, so a version 7 widget keeps its place and starts from its default settings.
         7 | 8 => import_report_v7(raw_value),
-        _ => Err(format!(
-            "Report format version {format_version} is not supported by this build."
-        )),
+        _ => {
+            // How often people meet a file from a newer version, and which.
+            crate::crash_reporting::report("report.open.unsupported_version", &format!("v{format_version}"));
+            Err(format!(
+                "Report format version {format_version} is not supported by this build."
+            ))
+        }
     }?;
 
     // The schema token is represented by QueryPart::SelectedSchema, not by a
@@ -248,7 +270,7 @@ pub(crate) fn import_report(path: &Path) -> Result<ReportDefinition, String> {
     // to the rest of the application so they cannot be shown or saved again.
     let mut report = report;
     remove_reserved_schema_prompts(&mut report);
-    Ok(report)
+    Ok((report, format_version))
 }
 
 /// Removes legacy user prompts whose names are now reserved by the schema token.
@@ -260,6 +282,7 @@ fn remove_reserved_schema_prompts(report: &mut ReportDefinition) {
 
 /// Formats a legacy upgrade failure with the source file and starting version.
 fn legacy_upgrade_error(path: &Path, format_version: u64, reason: String) -> String {
+    crate::crash_reporting::report("report.open.upgrade", &format!("v{format_version}"));
     format!(
         "Error opening file {}. Unable to upgrade legacy v{format_version} to the current format: {reason}",
         path.display()

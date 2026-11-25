@@ -644,6 +644,7 @@ fn update_selected_page_set<F>(
         log::error!(
             "page set {change_label} was not recorded: page set state was already borrowed"
         );
+        crate::crash_reporting::report("page_set.borrowed", "change");
         return;
     };
     let Some(page_set) = selected_page_set.as_mut() else {

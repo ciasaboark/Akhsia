@@ -174,7 +174,10 @@ fn build_export_continuation(
                         }
                         Ok(ExportEvent::Finished(result)) => result,
                         Err(TryRecvError::Empty) => return glib::ControlFlow::Continue,
-                        Err(TryRecvError::Disconnected) => Err(String::from("The export operation did not complete.")),
+                        Err(TryRecvError::Disconnected) => {
+                            crate::crash_reporting::report("export.worker_stopped", "disconnected");
+                            Err(String::from("The export operation did not complete."))
+                        }
                     };
                     handle_export_result(
                         &result_dialog,

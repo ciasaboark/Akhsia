@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use lopdf::{Document, Object, ObjectId};
 
@@ -131,7 +132,29 @@ pub(crate) fn render_plan_pages_to_pdf_parallel(
     page_indexes: Option<&[usize]>,
     progress: &ProgressSink,
 ) -> Result<Vec<u8>, PdfExportError> {
-    render_with(plan, page_indexes, default_workers(), None, progress)
+    render_plan_pages_to_pdf_timed(plan, page_indexes, progress).map(|(bytes, _)| bytes)
+}
+
+/// Where the time went while pages were drawn into one PDF.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PdfTimings {
+    /// How long drawing the pages took, from start to the last part being done.
+    pub(crate) render: Duration,
+    /// How long joining the parts took. Nothing when the pages were drawn as one part.
+    pub(crate) merge: Duration,
+    /// How many parts the pages were divided into.
+    pub(crate) parts: usize,
+    /// How many threads drew them.
+    pub(crate) workers: usize,
+}
+
+/// The same, also saying where the time went.
+pub(crate) fn render_plan_pages_to_pdf_timed(
+    plan: &PageRenderPlanV1,
+    page_indexes: Option<&[usize]>,
+    progress: &ProgressSink,
+) -> Result<(Vec<u8>, PdfTimings), PdfExportError> {
+    render_timed(plan, page_indexes, default_workers(), None, progress)
 }
 
 /// The same with the number of threads, and optionally the number of pages in each part, given.
@@ -142,6 +165,18 @@ fn render_with(
     part_size: Option<usize>,
     sink: &ProgressSink,
 ) -> Result<Vec<u8>, PdfExportError> {
+    render_timed(plan, page_indexes, workers, part_size, sink).map(|(bytes, _)| bytes)
+}
+
+/// [`render_with`], also saying where the time went.
+fn render_timed(
+    plan: &PageRenderPlanV1,
+    page_indexes: Option<&[usize]>,
+    workers: usize,
+    part_size: Option<usize>,
+    sink: &ProgressSink,
+) -> Result<(Vec<u8>, PdfTimings), PdfExportError> {
+    let started = Instant::now();
     let selected: Vec<usize> = match page_indexes {
         None => (0..plan.pages.len()).collect(),
         Some(indexes) => indexes.iter().copied().filter(|index| *index < plan.pages.len()).collect(),
@@ -156,7 +191,9 @@ fn render_with(
     let parts: Vec<&[usize]> = selected.chunks(per_part.max(1)).collect();
     // One part is drawn as it always was, and so is nothing, which is an error to report.
     if parts.len() <= 1 || workers <= 1 {
-        return render_plan_pages_to_pdf_observed(plan, page_indexes, &observe, &stop);
+        let bytes = render_plan_pages_to_pdf_observed(plan, page_indexes, &observe, &stop)?;
+        let timings = PdfTimings { render: started.elapsed(), merge: Duration::ZERO, parts: 1, workers: 1 };
+        return Ok((bytes, timings));
     }
 
     let next = AtomicUsize::new(0);
@@ -183,11 +220,26 @@ fn render_with(
         return Err(error(crate::export::progress::CANCELLED_MESSAGE));
     }
     let mut documents = Vec::new();
-    for part in finished.into_inner().map_err(|_| error("a worker stopped"))? {
-        documents.push(part.ok_or_else(|| error("a part was not drawn"))??);
+    for part in finished.into_inner().map_err(|_| {
+        crate::crash_reporting::report("pdf.worker_stopped", "poisoned");
+        error("a worker stopped")
+    })? {
+        documents.push(part.ok_or_else(|| {
+            crate::crash_reporting::report("pdf.part_missing", "no_result");
+            error("a part was not drawn")
+        })??);
     }
+    let rendered = started.elapsed();
     sink.report_line("Merging documents…");
-    join_pdfs(documents, plan)
+    let merge_started = Instant::now();
+    let bytes = join_pdfs(documents, plan)?;
+    let timings = PdfTimings {
+        render: rendered,
+        merge: merge_started.elapsed(),
+        parts: parts.len(),
+        workers: workers.min(parts.len()),
+    };
+    Ok((bytes, timings))
 }
 
 /// Joins PDF documents, one after another, into one.

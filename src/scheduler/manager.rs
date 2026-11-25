@@ -94,6 +94,7 @@ pub(crate) async fn run(
     let start = now();
     if let Err(error) = database.lock().await.recover_interrupted(start).await {
         log::error!("Scheduler recovery failed: {error}");
+        crate::crash_reporting::report("scheduler.recovery", "failed");
         return;
     }
     let mut active: Option<ActiveRun> = None;
@@ -117,6 +118,7 @@ pub(crate) async fn run(
             let completed = match run.result.try_recv() {
                 Ok(result) => Some(result),
                 Err(mpsc::TryRecvError::Disconnected) => {
+                    crate::crash_reporting::report("scheduler.report_worker_stopped", "disconnected");
                     Some(Err("Report worker stopped unexpectedly.".into()))
                 }
                 Err(mpsc::TryRecvError::Empty) => None,
@@ -177,6 +179,7 @@ pub(crate) async fn run(
             Ok(store) => store.settings().clone(),
             Err(error) => {
                 log::error!("Scheduler cannot read application settings: {error}");
+                crate::crash_reporting::report("scheduler.settings", "unreadable");
                 relm4::tokio::time::sleep(Duration::from_secs(2)).await;
                 continue;
             }
@@ -192,11 +195,15 @@ pub(crate) async fn run(
                         if let Err(error) = database.reconcile_job(&job, at, catch_up).await {
                             if configuration_errors.insert((job.id.clone(), job.revision)) {
                                 log::error!("Schedule {} could not reconcile: {error}", job.name);
+                                crate::crash_reporting::report("scheduler.reconcile", "failed");
                             }
                         }
                     }
                 }
-                Err(error) => log::error!("Scheduler cannot load schedules: {error}"),
+                Err(error) => {
+                    log::error!("Scheduler cannot load schedules: {error}");
+                    crate::crash_reporting::report("scheduler.load_schedules", "failed");
+                }
             }
             previous = Some((at, Instant::now()));
         } else {
@@ -310,13 +317,17 @@ pub(crate) async fn run(
                     }
                 }
                 Ok(None) => (),
-                Err(error) => log::error!("Scheduler cannot load waiting work: {error}"),
+                Err(error) => {
+                    log::error!("Scheduler cannot load waiting work: {error}");
+                    crate::crash_reporting::report("scheduler.load_waiting", "failed");
+                }
             }
         }
         if last_maintenance.elapsed() >= Duration::from_secs(3600) {
             let mut database = database.lock().await;
             if let Err(error) = database.prune_history(at).await {
                 log::error!("Scheduler history cleanup failed: {error}");
+                crate::crash_reporting::report("scheduler.history_cleanup", "failed");
             }
             match database.cleanup_snapshots().await {
                 Ok(result) => {
@@ -349,6 +360,7 @@ async fn finish(
         .await
     {
         log::error!("Unable to record run result: {error}");
+        crate::crash_reporting::report("scheduler.record_result", "failed");
         return;
     }
     let _ = events.send(SchedulerEvent::Finished {
