@@ -3,6 +3,9 @@
 //! A saved `.akh` file carries a small preview image of its report. A thumbnail is that image, scaled down to the size
 //! the file manager asked for. Nothing is drawn, and nothing here needs a window or the rest of the program, so the
 //! file managers can ask for many thumbnails in a row without starting the application.
+//!
+//! The thumbnailer program and the application share this file, and each uses part of it.
+#![allow(dead_code)]
 
 use std::fmt;
 use std::io::Cursor;

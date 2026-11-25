@@ -10,7 +10,7 @@
 //! The thumbnails are written on a worker thread, in the order they were asked for. This only does anything on
 //! Linux.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// Writes the thumbnails of a report from the preview saved in its file, as when the file was just opened.
 pub(crate) fn update_from_file(path: &Path) {
@@ -41,7 +41,7 @@ mod linux {
     use std::sync::mpsc::{Sender, channel};
     use std::time::UNIX_EPOCH;
 
-    use image::{DynamicImage, GenericImageView};
+    use image::DynamicImage;
     use relm4::gtk::gio::prelude::FileExt;
     use relm4::gtk::{gio, glib};
 
@@ -203,6 +203,7 @@ mod linux {
     #[cfg(test)]
     mod tests {
         use super::*;
+        use image::GenericImageView;
         use std::os::unix::fs::PermissionsExt;
 
         fn scratch(name: &str) -> PathBuf {
