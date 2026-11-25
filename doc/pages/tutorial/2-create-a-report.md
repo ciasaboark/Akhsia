@@ -55,7 +55,7 @@ can run it.
 
 !!! note "The Prompts tab"
 
-    A prompt lets a report ask for a value, such as a date, each time it runs. This tutorial does not use prompts.
+    A prompt lets a report ask for a value, such as a date, each time it runs. You will leave it empty for now and add a prompt in [Step 4](4-add-a-prompt.md).
 
 ## Create the report
 
