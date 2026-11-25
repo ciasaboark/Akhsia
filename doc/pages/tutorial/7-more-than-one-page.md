@@ -69,9 +69,21 @@ Select the **X** next to **Editing 'Page Set 3'** to leave the editor. The page 
 ![Page Set 3 in the Page Layout, with its first two sheets in view](images/29-shipments-pages.png)
 
 The table is **2 pages** tall: 36 of the 50 shipments fit on the first page, and the other 14 continue on the second.
-It is also two sheets wide, because the 15 columns do not fit across one sheet. Akhsia names each sheet by its page and
-a letter, so the four sheets are **1A**, **1B**, **2A** and **2B**. The status bar under the page shows where you are,
-such as **Page 1A, sheet 1 of 4**.
+It is also two sheets wide, because the 15 columns do not fit across one sheet. That makes four sheets in all.
+
+The sheets are numbered in reading order: from left to right, and then from top to bottom. The Page Number that you added
+prints **Page 1** and **Page 2** on the sheets of the first row, and **Page 3** and **Page 4** on the second. In the PDF
+the numbers carry on from the page sets before this one, so the shipments are pages 3 to 6.
+
+!!! tip "Numbering the sheets with letters"
+
+    Select the **Page Number** in the editor and look at its **Number Style**. It starts as **Plain numbers (1, 2, 3)**.
+    Choose **Sheet numbering (1A, 1B, 2A)** instead to number each row of the table as a page, and to give the sheets
+    along it letters: **1A** and **1B** for the first row, and **2A** and **2B** for the second. Roman numerals are
+    available too.
+
+The status bar under the page shows where you are in the page set. It names the sheets with letters, such as
+**Page 1A, sheet 1 of 4**, whichever style the Page Number uses.
 
 The small preview at the right edge shows all four sheets. Select one to go to it.
 
