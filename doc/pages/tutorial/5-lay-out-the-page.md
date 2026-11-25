@@ -45,7 +45,7 @@ The editor has three parts:
 - In the middle is the page itself, as it will be printed.
 - On the right are the settings of whatever you select. Nothing is selected yet, so it reads **No Selection**.
 
-Select any item in the list, or on the page, and its settings appear on the right.
+Select any item in the **Page Components** list, or on the page, and its settings appear on the right.
 
 ## Add the shop's logo
 
@@ -53,7 +53,7 @@ You will also need the shop's logo.
 
 [:material-download: Download the logo](files/harbor-street-goods-logo.png){ .md-button download="harbor-street-goods-logo.png" }
 
-1. Above the list of components, select **+** and choose **Image**.
+1. Above the **Page Components** list, select **+** and choose **Image**.
 2. In the settings on the right, select **Browse** and choose `harbor-street-goods-logo.png`.
 3. Akhsia asks how the image should be stored. Leave **Embed** selected, and select **Next**.
 
@@ -87,14 +87,14 @@ and drag the handles on its edges to make it about two and a half inches wide.
     | **Width (in)** | `2.4` |
     | **Height (in)** | `0.32` |
 
-The logo now covers the date. Select the date on the page, or **Current Date** in the list, and drag it down to just
-below the logo. (Or set its **Y (in)** to `1.35`.) The title stays where it is, on the left.
+The logo now covers the date. Select the date on the page, or **Current Date** in the **Page Components** list, and drag it down to
+just below the logo. (Or set its **Y (in)** to `1.35`.) The title stays where it is, on the left.
 
 ## Style the table
 
 Everything in the table can be styled, from a single cell to the whole table.
 
-1. In the list, select **Header: month**, the heading of the first column.
+1. In the **Page Components** list, select **Header: month**, the heading of the first column.
 2. Under **Colors**, select the **Background color** button. In the color window, choose **Custom** and enter
    a deep blue: **R** `7`, **G** `28` and **B** `53`, which is the blue of the logo. Confirm with the **Select** button.
 3. Select the **Font color** button, and choose white in the same way: `255` for all three.

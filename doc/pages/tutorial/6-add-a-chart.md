@@ -16,7 +16,7 @@ The new page set is called **Page Set 2**. It is empty, so everything on it is u
 ## Add the chart
 
 1. Select **Page Set 2**, and then **Edit Page Set**.
-2. Above the list of **Page Components**, select **+** and choose **Chart**.
+2. Above the **Page Components** list, select **+** and choose **Chart**.
 
     A chart appears on the page. On the right, the **Chart type** is a list of kinds of chart, such as line, bar, pie and
     area charts.
