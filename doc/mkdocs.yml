@@ -1,0 +1,64 @@
+# Akhsia documentation. Build from the project root with:
+#   mkdocs build -f doc/mkdocs.yml        (output in doc/site)
+#   mkdocs serve -f doc/mkdocs.yml        (live preview)
+site_name: Akhsia Documentation
+site_url: https://docs.phobotic.io/akhsia/
+site_description: The tutorial and user manual for Akhsia, a desktop application for creating reports from a database.
+docs_dir: pages
+site_dir: site
+strict: true
+
+theme:
+  name: material
+  features:
+    - navigation.instant
+    - navigation.tabs
+    - navigation.top
+    - content.tabs.link
+    - content.code.copy
+    - search.highlight
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to light mode
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.superfences
+  - pymdownx.tabbed:
+      alternate_style: true
+
+# Keyboard shortcuts are written once, in data/shortcuts.yml, and shown for the system the reader picks.
+hooks:
+  - hooks/shortcuts.py
+
+# Also rebuild when the shortcuts or the hook change. (The pages and the assets under pages/ are watched already.)
+watch:
+  - data
+  - hooks
+
+extra_css:
+  - assets/os-switch.css
+extra_javascript:
+  - assets/os-switch.js
+
+nav:
+  - Home: index.md
+  - Tutorial:
+      - Overview: tutorial/index.md
+  - User Manual:
+      - Overview: manual/index.md
+      - Exporting a report: manual/exporting-a-report.md
+      - Keyboard shortcuts: manual/keyboard-shortcuts.md

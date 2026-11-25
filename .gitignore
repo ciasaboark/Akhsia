@@ -26,3 +26,7 @@ Impromptu/
 
 # Auto-generated files.
 src/generated/
+
+# Built documentation
+doc/site/
+__pycache__/

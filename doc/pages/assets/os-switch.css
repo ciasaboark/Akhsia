@@ -1,0 +1,65 @@
+/* Shows each keyboard shortcut for the reader's system. The page holds every version, marked with the systems it is
+   for (data-os-for); the script sets data-os on <html>. With no script, the Windows and Linux version is shown. */
+html[data-os="win"] .os-key:not([data-os-for~="win"]),
+html[data-os="mac"] .os-key:not([data-os-for~="mac"]),
+html[data-os="linux"] .os-key:not([data-os-for~="linux"]),
+html:not([data-os]) .os-key:not([data-os-for~="win"]) {
+  display: none;
+}
+
+/* The keys are a little larger than the theme's default, which is small in a table. */
+.os-key .keys {
+  font-size: 1.1em;
+}
+
+/* The switch in the header. */
+.os-switch {
+  display: inline-flex;
+  align-items: center;
+  margin: 0 0.4rem 0 0.2rem;
+  border: 0.05rem solid currentcolor;
+  border-radius: 0.6rem;
+  overflow: hidden;
+  font-size: 0.65rem;
+  line-height: 1;
+  flex: none;
+}
+
+.os-switch button {
+  all: unset;
+  box-sizing: border-box;
+  padding: 0.35rem 0.6rem;
+  cursor: pointer;
+  opacity: 0.75;
+  white-space: nowrap;
+}
+
+.os-switch button:hover {
+  opacity: 1;
+}
+
+.os-switch button:focus-visible {
+  outline: 0.1rem solid currentcolor;
+  outline-offset: -0.2rem;
+}
+
+.os-switch button[aria-checked="true"] {
+  opacity: 1;
+  font-weight: 700;
+  background: var(--md-primary-bg-color);
+  color: var(--md-primary-fg-color);
+}
+
+@media screen and (max-width: 76.1875em) {
+  /* Narrow screens: the switch moves under the title bar, where there is room. */
+  .os-switch {
+    position: absolute;
+    right: 3.2rem;
+  }
+}
+
+@media print {
+  .os-switch {
+    display: none;
+  }
+}
