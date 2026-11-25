@@ -1,0 +1,62 @@
+# Step 6: Add a chart
+
+The first page shows the numbers, but a chart shows the shape of the year at a glance: which months were strong, and which
+were quiet. In this step you will add a second page set with a chart on it, and move it to the front.
+
+## Add a page set from a blank page
+
+1. In the Page Layout, select **Add Page Set**.
+2. This time, select **Start with a blank page →**.
+3. Set the page size to **Letter**, leave the orientation as **Portrait**, and select **Add Page Set**.
+
+    ![The New Page Set dialog, with a blank Letter page](images/16-new-page-set.png)
+
+The new page set is called **Page Set 2**. It is empty, so everything on it is up to you.
+
+## Add the chart
+
+1. Select **Page Set 2**, and then **Edit Page Set**.
+2. Above the list of **Page Components**, select **+** and choose **Chart**.
+
+    A chart appears on the page. On the right, the **Chart type** is a list of kinds of chart, such as line, bar, pie and
+    area charts.
+
+3. Open the list and choose **Bar Chart**.
+
+    ![The chart type list in the page editor](images/17-chart-type.png)
+
+A chart needs data. Under **Series**, select **+ Add**. The **Add Bar Series** window opens.
+
+1. On the **Series** tab, enter `Sales` as the **Name**, and choose **Query 1** as the **Query**.
+2. Select the **Data** tab. It lists the columns of the query on the left: `month`, `orders` and `sales`.
+3. Set the **X axis**, the labels along the bottom, to `month`.
+4. Set the **Y axis**, the numbers that are drawn, to `sales`.
+
+    ![The Data tab of Add Bar Series, with month on the X axis and sales on the Y axis](images/18-add-series.png)
+
+5. Select **Add Series**.
+
+The chart now shows one bar for each month that the query returned.
+
+## Make room for it
+
+A new chart is small. Drag a corner handle to make it wider and taller, so that it fills the width of the page.
+
+Then add a title and a note:
+
+1. Select **+** and choose **Report Title**. It is placed at the top of the page.
+2. Select **+** and choose **Text**. In the **Text** box on the right, enter a sentence, such as
+   `Sales for each month since the start of the fiscal year.`, and drag the text below the chart.
+
+![The finished chart page in the page editor](images/19-chart-page.png)
+
+When you are happy with the page, select the **X** next to **Editing 'Page Set 2'** to leave the editor.
+
+## Move it to the front
+
+Page sets are printed in the order that they are listed. To put the chart first, drag **Page Set 2** to the left of the
+other page set.
+
+![The two page sets, with the chart page first](images/20-page-set-order.png)
+
+[Continue to Step 7: Export to PDF](7-export-to-pdf.md){ .md-button }

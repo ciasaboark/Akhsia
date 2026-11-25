@@ -1,4 +1,4 @@
-# Step 5: Export to PDF
+# Step 7: Export to PDF
 
 Exporting turns the report into a file that you can send to someone, or print.
 
@@ -10,9 +10,9 @@ Exporting turns the report into a file that you can send to someone, or print.
 
 2. Select **PDF**.
 
-    ![The Export Options dialog, with PDF selected](images/11-export.png)
+    ![The Export Options dialog, with PDF selected](images/21-export.png)
 
-3. The list shows the page sets that the PDF can include. **US Letter, portrait** is selected. To export only some of its
+3. The list shows the page sets that the PDF can include. Both are selected. To export only some of its
    pages, enter them in the box below it, such as `1` or `1, 3, 5-10`. Leave it empty to export all of them.
 4. Check the **File name**, which starts as the report's title, and use **Browse** to choose the folder in **Save to**.
 5. If **Reveal** is switched on, Akhsia shows the file in your file manager when it has finished.
@@ -22,9 +22,10 @@ For a longer report, a progress window shows how far the export has got, and you
 
 ## The finished PDF
 
-The PDF has the page that you designed: the title, the date, the table of sales for each month, and the page number.
+The PDF has the pages that you designed, in the order that the page sets are listed: first the chart, and then the title,
+the date, the table of sales for each month, and the page number.
 
-![The exported PDF, showing the Monthly Sales title and the table](images/12-pdf-result.png)
+![The exported PDF, showing the Monthly Sales title and the table](images/22-pdf-result.png)
 
 The title, author and description that you entered in [Step 2](2-create-a-report.md) are stored in the PDF as its
 document properties. Most PDF viewers show them in a **Properties** or **Document information** window.
@@ -36,4 +37,4 @@ The other two formats are for working with the data, not for printing:
 - **CSV** writes the rows of the query that you are looking at, for use in other programs.
 - **XLSX** writes an Excel workbook with one worksheet for each query in the report.
 
-[Continue to Step 6: Save your report](6-save-your-report.md){ .md-button }
+[Continue to Step 8: Save your report](8-save-your-report.md){ .md-button }

@@ -3,7 +3,8 @@
 
 Needs the session from tools/screenshot-session.sh, with the application started by the run-app.sh it leaves behind.
 The positions of the buttons are those of the application at the session's screen size, so this has to be updated when
-the layout of the windows changes. Usage: record-tutorial.py SESSION_DIR OUTPUT_DIR
+the layout of the windows changes. Usage: record-tutorial.py SESSION_DIR OUTPUT_DIR [STAGE ...]
+The stages run in order, and each continues from where the one before it stopped. With none named, all of them run.
 """
 
 import os
@@ -37,6 +38,13 @@ def x(*args):
 def click(px, py, wait=1.5):
     x("mousemove", px, py, "click", 1)
     time.sleep(wait)
+
+
+def drag(x1, y1, x2, y2):
+    x("mousemove", x1, y1); x("mousedown", 1); time.sleep(0.3)
+    for step in range(1, 6):
+        x("mousemove", x1 + (x2 - x1) * step // 5, y1 + (y2 - y1) * step // 5); time.sleep(0.2)
+    x("mouseup", 1); time.sleep(3)
 
 
 def park():
@@ -84,12 +92,14 @@ def shot(name, crop=None, pad=56, alone=False):
             print(f"warning: the main window is at {again[1:3]}, not {hidden[1:3]}", file=sys.stderr)
 
 
-def main():
-    OUT.mkdir(parents=True, exist_ok=True)
+def connect():
+    """Step 1: connect to the sample database."""
     time.sleep(2)
+    # The buttons are at fixed places, so the window has to be where they were found.
+    window = main_window()
+    x("windowmove", window[0], 74, 16)   # the window manager adds 25 pixels of frame
+    time.sleep(1.5)
     shot("01-start-page")
-
-    # 1. Connect to the sample database.
     click(521, 672, 3)                      # Add Connection
     click(275, 98, 3)                       # + in the list of connections
     click(626, 237); type_text("Sample Shop")
@@ -105,7 +115,9 @@ def main():
     click(764, 217)                         # Close the result
     click(43, 42, 2)                        # Close Manage Connections
 
-    # 2. Create the report.
+
+def create_report():
+    """Steps 2 and 3: create the report, and look at its results."""
     click(798, 672, 3)                      # Create Report
     x("key", "ctrl+a"); type_text("Monthly Sales")
     click(798, 311); type_text("Harbor Street Goods")
@@ -121,25 +133,136 @@ def main():
     time.sleep(2)
     shot("06-report-query", alone=True)
     click(1179, 129, 7)                     # Create Report
-
-    # 3. The table layout.
     shot("07-table-layout")
 
-    # 4. The page layout.
+
+def pick(px, py, downs):
+    """Opens a dropdown and chooses an entry with the keyboard: the lists swallow clicks in the private session."""
+    click(px, py, 1.5)
+    for _ in range(downs):
+        x("key", "Down"); time.sleep(0.3)
+    x("key", "Return"); time.sleep(1.5)
+
+
+def add_prompt():
+    """Step 4: add a date prompt and use it in the query."""
+    x("key", "ctrl+shift+e"); time.sleep(3)
+    click(537, 179, 2)                      # Prompts tab
+    click(784, 222, 2.5)                    # +
+    type_text("start_date")
+    click(800, 312); type_text("Show sales from this date")
+    pick(948, 243, 2)                       # Data Type: Date
+    click(770, 535); type_text("2025-03-01")
+    shot("09-new-prompt", alone=True)
+    click(1037, 166, 2.5)                   # Create Prompt
+    shot("08-prompts-tab", alone=True)
+    click(459, 179, 2)                      # Query tab
+    click(1000, 366); x("key", "End"); type_text(" AND o.ordered_on >= ")
+    click(1102, 223, 2); click(1103, 277, 2)  # Insert Prompt > start_date
+    shot("10-prompt-in-query", alone=True)  # the bottom of this one is cropped by hand: the editor's check does not know ??prompts??
+    click(1176, 129, 6)                     # Apply Changes
+    shot("11-report-prompts", alone=True)
+    click(987, 310, 6)                      # Run Report
+    shot("12-filtered-table")
+
+
+def page_layout():
+    """Step 5: the first page set, from a template."""
     x("key", "alt+2"); time.sleep(4)
-    shot("08-page-layout-start")
+    shot("13-page-layout-start")
     click(581, 500, 1.5)                    # US Letter, portrait
     click(1058, 711, 5)                     # Add Page Set
-    shot("09-page-set")
+    shot("14-page-set")
     click(1299, 782, 5)                     # Edit Page Set
-    shot("10-page-editor")
+    shot("15-page-editor")
     click(131, 173, 3)                      # Leave the editor
+    click(164, 172, 3)                      # Page sets
 
-    # 5. Export.
+
+def chart():
+    """Step 6: a second page set with a chart, moved to the front."""
+    click(272, 172, 3)                      # Add Page Set
+    click(1017, 302, 2.5)                   # Start with a blank page
+    pick(636, 350, 2)                       # Letter
+    shot("16-new-page-set", alone=True)
+    click(1072, 207, 4)                     # Add Page Set
+    click(466, 370, 2)                      # select Page Set 2
+    click(1299, 782, 4)                     # Edit Page Set
+    click(340, 229, 1.5); click(320, 632, 3)  # + > Chart
+    click(1372, 284, 2)
+    shot("17-chart-type")
+    for _ in range(3):
+        x("key", "Down"); time.sleep(0.3)
+    x("key", "Return"); time.sleep(3)       # Bar Chart
+    click(1450, 344, 3)                     # Series: Add
+    click(790, 314, 0.5); type_text("Sales")
+    click(990, 468, 1.5); x("key", "Down"); time.sleep(0.3); x("key", "Return"); time.sleep(2)  # Query 1
+    click(800, 197, 3)                      # Data tab
+    click(1054, 471, 1.5); click(1040, 596, 2)  # Y axis: sales (the X axis starts as month)
+    shot("18-add-series", alone=True)
+    click(1080, 149, 5)                     # Add Series
+    drag(826, 494, 976, 640)                # make the chart bigger
+    click(340, 229, 1.5); click(338, 328, 3)  # + > Report Title
+    click(340, 229, 1.5); click(316, 290, 3)  # + > Text
+    click(1456, 327, 2); type_text("Sales for each month since the start of the fiscal year."); x("key", "Return"); time.sleep(2)
+    drag(600, 309, 600, 680)
+    shot("19-chart-page")
+    click(131, 173, 3); click(164, 172, 3)  # leave the editor, back to the page sets
+    drag(466, 370, 150, 370)                # Page Set 2 to the front
+    shot("20-page-set-order")
+
+
+def export():
+    """Step 7: the PDF. The picture of the result is made from the PDF with pdftoppm."""
     x("key", "ctrl+e"); time.sleep(3)
     click(1054, 109, 1)                     # not to reveal the file in a file manager
-    shot("11-export", alone=True)
-    click(1158, 109, 6)                     # Export
+    shot("21-export", alone=True)
+    click(1158, 109, 7)                     # Export
+
+
+def save():
+    """Step 8: save the report."""
+    x("key", "ctrl+s"); time.sleep(4)
+    x("key", "ctrl+a"); type_text("/tmp/Documents/Monthly Sales.akh"); x("key", "Return"); time.sleep(4)
+
+
+def schedule():
+    """Step 9: a schedule. The windows are not where they were when the buttons were found, so look at the first picture.
+
+    The main window is hidden for the whole step, so that it does not come back on top of the schedule windows."""
+    window = main_window()
+    click(406, 90, 1); click(436, 126, 3)   # Schedule > Scheduled Jobs
+    click(1027, 199, 3)                     # New Schedule
+    click(545, 201, 0.5); type_text("Monthly sales PDF")
+    click(755, 268, 3)                      # Choose Report
+    x("key", "ctrl+l"); time.sleep(0.5); type_text("/tmp/Documents/Monthly Sales.akh"); time.sleep(0.5); x("key", "Return"); time.sleep(4)
+    shot("23-schedule-report", alone=True)
+    click(812, 339, 3)                      # Set prompt parameters
+    shot("24-schedule-prompt", alone=True)
+    click(774, 253, 2)                      # Done
+    x("windowunmap", window[0]); time.sleep(1.5)
+    click(545, 128, 2.5)                    # Schedule tab
+    click(816, 322); click(341, 364)        # None, then Monday
+    click(520, 446, 0.5); x("key", "ctrl+a"); type_text("08:00"); x("key", "Tab"); time.sleep(2)
+    shot("25-schedule-when")
+    click(668, 128, 2)                      # Output tab
+    pick(763, 298, 2)                       # PDF
+    click(770, 450, 1); x("key", "ctrl+a"); type_text("/tmp/Documents"); x("key", "Return"); time.sleep(1.5)
+    shot("26-schedule-output")
+    click(854, 80, 3)                       # Save Schedule
+    click(922, 520, 14)                     # Run Now
+    shot("27-scheduled-jobs")
+    x("windowmap", window[0])
+
+
+STAGES = {"connect": connect, "create-report": create_report, "add-prompt": add_prompt, "page-layout": page_layout,
+          "chart": chart, "export": export, "save": save, "schedule": schedule}
+
+
+def main():
+    OUT.mkdir(parents=True, exist_ok=True)
+    for name in sys.argv[3:] or STAGES:
+        STAGES[name]()
 
 
 if __name__ == "__main__":

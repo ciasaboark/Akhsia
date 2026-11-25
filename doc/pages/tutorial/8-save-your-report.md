@@ -1,4 +1,4 @@
-# Step 6: Save your report
+# Step 8: Save your report
 
 Saving keeps the report, including its query, its connection and its page design, so that you can open it again later.
 
@@ -15,14 +15,10 @@ The asterisk in the title bar disappears. The report is now saved.
 ## Open it again
 
 To open a saved report, choose **File** > **Open**, or press {{ key:open }}, and choose the `.akh` file. You can also
-choose **Open Report** on the start page. Akhsia opens the report and runs its query again, so the results are up to date.
+choose **Open Report** on the start page. Akhsia opens the report and runs its query again, asking for the date once more, so the results are up to date.
 
 ## What next?
 
-You have connected to a database, written a query, designed a printable page, and produced a PDF. The
-[user manual](../manual/index.md) describes everything else, including:
+Your report is ready to be run on its own.
 
-- reports that ask for a value each time they run
-- more kinds of items on a page
-- running a report on a schedule
-- changing how numbers and dates are shown
+[Continue to Step 9: Run the report on a schedule](9-run-on-a-schedule.md){ .md-button }
