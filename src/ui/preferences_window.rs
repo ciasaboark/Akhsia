@@ -408,7 +408,7 @@ fn build_analytics_page(settings: &AppSettings, on_change: &OnChange) -> adw::Pr
         .build();
     let group = adw::PreferencesGroup::builder()
         .title("Analytics")
-        .description("Send crash reports to the developers so they can be fixed. Your name, computer name and files are never included.")
+        .description("Send anonymous analytics and crash reports to the developers so they can fix problems and improve Akhsia. Your name, computer name, reports, queries, connections and files are never included.")
         .build();
     group.add(&switch_row("Send analytics", "analytics.enabled", settings.analytics.enabled, on_change));
     group.add(&analytics_id_row(&settings.analytics.tracking_id, on_change));

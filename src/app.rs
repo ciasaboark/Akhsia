@@ -1915,7 +1915,7 @@ impl SimpleComponent for AppModel {
             .launch(state.clone())
             .forward(sender.input_sender(), AppInput::Shell);
 
-        let model = AppModel {
+        let mut model = AppModel {
             services,
             scheduler_exit_pending: false,
             state,
@@ -1952,7 +1952,10 @@ impl SimpleComponent for AppModel {
          * concerns, such as dialogs or background workers, can evolve without
          * turning the window component into a monolith.
          */
-        root.set_child(Some(model.shell.widget()));
+        // The shell sits in an overlay, so that cards can slide in over the whole window.
+        let window_overlay = gtk::Overlay::new();
+        window_overlay.set_child(Some(model.shell.widget()));
+        root.set_child(Some(&window_overlay));
         model
             .services
             .attach_shell(&root, sender.input_sender().clone());
@@ -1984,6 +1987,7 @@ impl SimpleComponent for AppModel {
             });
         }
 
+        model.offer_analytics(&root, &window_overlay, sender.input_sender());
         crate::analytics::startup_ready();
         ComponentParts { model, widgets }
     }
@@ -2564,6 +2568,38 @@ impl AppModel {
         self.accelerators
             .page_layout_action
             .set_enabled(has_loaded_report);
+    }
+
+    /// Asks the user once whether analytics may be sent, unless they already said so by turning it on.
+    fn offer_analytics(
+        &mut self,
+        window: &gtk::ApplicationWindow,
+        overlay: &gtk::Overlay,
+        input: &relm4::Sender<AppInput>,
+    ) {
+        let analytics = &self.state.settings.analytics;
+        if analytics.prompt_shown {
+            return;
+        }
+        if analytics.enabled {
+            // Whoever turned it on by hand has answered already.
+            let _ = self.preference_store.set("analytics.prompt_shown", PreferenceValue::Bool(true));
+            self.state.settings = self.preference_store.settings().clone();
+            return;
+        }
+        let input = input.clone();
+        crate::ui::analytics_prompt::show_later(window, overlay, move |allowed| {
+            if allowed {
+                input.emit(AppInput::PreferenceChanged {
+                    key: String::from("analytics.enabled"),
+                    value: PreferenceValue::Bool(true),
+                });
+            }
+            input.emit(AppInput::PreferenceChanged {
+                key: String::from("analytics.prompt_shown"),
+                value: PreferenceValue::Bool(true),
+            });
+        });
     }
 
     /// Applies a shell or accelerator command to the running application state.

@@ -339,7 +339,7 @@ mod tests {
 
     #[test]
     fn tests_never_send_analytics() {
-        apply(&AnalyticsSettings { enabled: true, tracking_id: "7b0f4a56-1f0a-4a47-9d52-2a3f6f5c8b11".to_string() });
+        apply(&AnalyticsSettings { enabled: true, tracking_id: "7b0f4a56-1f0a-4a47-9d52-2a3f6f5c8b11".to_string(), ..Default::default() });
         assert!(CLIENT.lock().unwrap().is_none());
     }
 

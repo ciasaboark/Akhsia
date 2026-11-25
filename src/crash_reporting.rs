@@ -410,7 +410,7 @@ mod tests {
 
     #[test]
     fn nothing_is_sent_from_a_test_even_when_reporting_is_turned_on() {
-        let mut settings = AnalyticsSettings { enabled: true, tracking_id: AnalyticsSettings::new_tracking_id() };
+        let mut settings = AnalyticsSettings { enabled: true, tracking_id: AnalyticsSettings::new_tracking_id(), ..Default::default() };
         apply(&settings);
         assert!(!is_running());
         settings.enabled = false;

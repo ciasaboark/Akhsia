@@ -56,6 +56,9 @@ pub(crate) struct AnalyticsSettings {
     /// A random id that tells the reports of one installation from another's, and says nothing about who the user
     /// is. It is made when the program starts and has none yet, and the user can have a new one made.
     pub(crate) tracking_id: String,
+    /// Whether the user has been asked, and answered, whether analytics may be sent. Only an answer sets it, so a
+    /// question that was closed without one is asked again at the next start.
+    pub(crate) prompt_shown: bool,
 }
 
 impl AnalyticsSettings {
@@ -725,6 +728,7 @@ fn get_preference_value(settings: &AppSettings, key: &str) -> Option<PreferenceV
             Some(PreferenceValue::Bool(settings.scheduler.start_at_login))
         }
         "analytics.enabled" => Some(PreferenceValue::Bool(settings.analytics.enabled)),
+        "analytics.prompt_shown" => Some(PreferenceValue::Bool(settings.analytics.prompt_shown)),
         "analytics.tracking_id" => Some(PreferenceValue::String(settings.analytics.tracking_id.clone())),
         "notifications.job_started" => {
             Some(PreferenceValue::Bool(settings.notifications.job_started))
@@ -826,6 +830,10 @@ fn apply_preference_value(
         }
         ("analytics.enabled", PreferenceValue::Bool(value)) => {
             settings.analytics.enabled = value;
+            Ok(())
+        }
+        ("analytics.prompt_shown", PreferenceValue::Bool(value)) => {
+            settings.analytics.prompt_shown = value;
             Ok(())
         }
         // Only an id of the kind the program makes is taken, so that nothing a person typed can end up as the id.
@@ -986,6 +994,7 @@ fn is_known_preference_key(key: &str) -> bool {
             | "scheduler.tray_enabled"
             | "scheduler.start_at_login"
             | "analytics.enabled"
+            | "analytics.prompt_shown"
             | "analytics.tracking_id"
             | "notifications.job_started"
             | "notifications.job_completed"
@@ -1186,12 +1195,16 @@ mod tests {
     #[test]
     fn analytics_are_off_until_the_user_turns_them_on() {
         assert!(!super::AppSettings::default().analytics.enabled);
+        assert!(!super::AppSettings::default().analytics.prompt_shown, "nobody has been asked yet");
         assert!(!super::parse_settings_json("{}").expect("loads").analytics.enabled);
         assert!(!super::parse_settings_json(r#"{"analytics":{"enabled":"yes"}}"#).map_or(false, |settings| settings.analytics.enabled));
         let path = std::env::temp_dir().join(format!("akhsia-analytics-{}.json", uuid::Uuid::new_v4()));
         let mut store = PreferenceStore::open_at(path.clone()).unwrap();
         assert!(store.has("analytics.enabled"));
         assert_eq!(store.get("analytics.enabled"), Some(PreferenceValue::Bool(false)));
+        assert_eq!(store.get("analytics.prompt_shown"), Some(PreferenceValue::Bool(false)));
+        store.set("analytics.prompt_shown", PreferenceValue::Bool(true)).unwrap();
+        assert!(PreferenceStore::open_at(path.clone()).unwrap().settings().analytics.prompt_shown, "the answer is kept");
         store.set("analytics.enabled", PreferenceValue::Bool(true)).unwrap();
         let store = PreferenceStore::open_at(path.clone()).unwrap();
         assert!(store.settings().analytics.enabled);

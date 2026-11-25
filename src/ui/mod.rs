@@ -1,4 +1,5 @@
 mod about_window;
+pub(crate) mod analytics_prompt;
 pub(crate) mod blueprint;
 mod blueprint_smoke_test;
 pub(crate) mod color_picker;
