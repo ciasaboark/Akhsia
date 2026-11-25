@@ -11,6 +11,8 @@ mkdocs serve -f doc/mkdocs.yml            # live preview at http://127.0.0.1:800
 mkdocs build -f doc/mkdocs.yml            # writes the site to doc/site
 ```
 
+Icons are written as `:material-download:`; Material's icon search lists the names.
+
 The build is strict: a broken link, a missing page or an unknown keyboard shortcut stops it.
 
 ## Layout

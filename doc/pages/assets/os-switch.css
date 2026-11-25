@@ -94,11 +94,14 @@ html:not([data-os]) .os-key:not([data-os-for~="win"]) {
   color: var(--md-primary-fg-color);
 }
 
-@media screen and (max-width: 76.1875em) {
-  /* Narrow screens: the switch moves under the title bar, where there is room. */
+/* On a phone the title gives way, so that the switch and the search stay whole. */
+@media screen and (max-width: 30em) {
+  .md-header__title {
+    display: none;
+  }
+
   .os-switch {
-    position: absolute;
-    right: 3.2rem;
+    margin-left: auto;
   }
 }
 

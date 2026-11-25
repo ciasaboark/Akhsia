@@ -12,7 +12,7 @@ You need Akhsia installed and running. If you have not installed it yet, see [In
 
 You also need the sample database, a small file of sales data for the shop that is used throughout the tutorial.
 
-[Download the sample database](files/sample-shop.sqlite){ .md-button .md-button--primary download="sample-shop.sqlite" }
+[:material-download: Download the sample database](files/sample-shop.sqlite){ .md-button .md-button--primary download="sample-shop.sqlite" }
 
 Save it somewhere you can find it, such as your Documents folder. The file is named `sample-shop.sqlite`.
 
