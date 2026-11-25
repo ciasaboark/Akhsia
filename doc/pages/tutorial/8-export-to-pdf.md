@@ -1,4 +1,4 @@
-# Step 7: Export to PDF
+# Step 8: Export to PDF
 
 There are two ways to get your page sets onto paper or to someone else.
 
@@ -17,12 +17,14 @@ In this tutorial you will export a PDF.
 
 2. Select **PDF**.
 
-    ![The Export Options dialog, with PDF selected](images/27-export.png)
+    ![The Export Options dialog, with PDF selected](images/31-export.png)
 
-3. By default, the PDF includes every page of every page set, in the order that the page sets are listed.
+3. By default, the PDF includes every page of every page set, in the order that the page sets are listed. The dialog
+   counts them for you: **4 pages selected (6 sheets)**.
 
     - To leave a page set out, clear the check box next to its name.
     - To include only some of its pages, enter a page range in the box under its name, such as `1` or `1, 3, 5-10`.
+      A page range counts pages, not sheets, so choosing page 2 of Page Set 3 prints both of its sheets, **2A** and **2B**.
 
     For this tutorial, leave everything as it is.
 
@@ -34,10 +36,11 @@ For a longer report, a progress window shows how far the export has got, and you
 
 ## The finished PDF
 
-The PDF has the pages that you designed, in the order that the page sets are listed: first the chart page, with the shop's logo in the middle, and then the table of sales with its logo, its date and its
-page number.
+The PDF has the pages that you designed, in the order that the page sets are listed: first the chart page, with the shop's
+logo in the middle, then the table of sales with its logo, its date and its page number, and then the shipments. Their
+four sheets come last, in reading order: across the first page, and then across the second.
 
-![The exported PDF, showing the Monthly Sales title and the table](images/28-pdf-result.png)
+![The six pages of the exported PDF](images/32-pdf-result.png)
 
 The title, author and description that you entered in [Step 2](2-create-a-report.md) are stored in the PDF as its
 document properties. Most PDF viewers show them in a **Properties** or **Document information** window.
@@ -49,4 +52,4 @@ The other two formats are for working with the data, not for printing:
 - **CSV** writes the rows of the query that you are looking at, for use in other programs.
 - **XLSX** writes an Excel workbook with one worksheet for each query in the report.
 
-[Continue to Step 8: Save your report](8-save-your-report.md){ .md-button }
+[Continue to Step 9: Save your report](9-save-your-report.md){ .md-button }

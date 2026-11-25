@@ -3,8 +3,9 @@
 Every report starts with data. In Akhsia, a **connection** tells the program where your data is kept. This step creates a
 connection to the sample database.
 
-The sample database is an SQLite file, which is a complete database stored in a single file. It holds four tables of
-information about the shop: its customers, its products, its orders, and the items in each order.
+The sample database is an SQLite file, which is a complete database stored in a single file. It holds five tables of
+information about the shop: its customers, its products, its orders, the items in each order, and the shipments that
+took the orders to its customers.
 
 ## Add the connection
 
@@ -27,7 +28,7 @@ information about the shop: its customers, its products, its orders, and the ite
 
     Akhsia reads the file and lists the tables that it found, with the number of rows in each.
 
-    ![The Add Connection dialog, with the database chosen and its four tables listed](images/02-add-connection.png)
+    ![The Add Connection dialog, with the database chosen and its five tables listed](images/02-add-connection.png)
 
 6. Leave **Allow writes** switched off. Reports only read data, so Akhsia keeps the connection read-only.
 

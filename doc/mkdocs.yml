@@ -67,10 +67,11 @@ nav:
       - "4. Add a prompt": tutorial/4-add-a-prompt.md
       - "5. Lay out the page": tutorial/5-lay-out-the-page.md
       - "6. Add a chart": tutorial/6-add-a-chart.md
-      - "7. Export to PDF": tutorial/7-export-to-pdf.md
-      - "8. Save your report": tutorial/8-save-your-report.md
-      - "9. Run on a schedule": tutorial/9-run-on-a-schedule.md
-      - "10. Keep a page design": tutorial/10-save-a-template.md
+      - "7. Spread a table over pages": tutorial/7-more-than-one-page.md
+      - "8. Export to PDF": tutorial/8-export-to-pdf.md
+      - "9. Save your report": tutorial/9-save-your-report.md
+      - "10. Run on a schedule": tutorial/10-run-on-a-schedule.md
+      - "11. Keep a page design": tutorial/11-save-a-template.md
   - User Manual:
       - Overview: manual/index.md
       - Exporting a report: manual/exporting-a-report.md

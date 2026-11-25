@@ -19,7 +19,7 @@ On the **Info** tab, fill in:
 
 ![The Info tab of the New Report dialog](images/05-report-info.png)
 
-The title, author and description are also stored in the PDF that you will create in [Step 7](7-export-to-pdf.md).
+The title, author and description are also stored in the PDF that you will create in [Step 8](8-export-to-pdf.md).
 
 ## Write the query
 

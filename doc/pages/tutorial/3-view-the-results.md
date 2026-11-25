@@ -31,6 +31,6 @@ The results show the data as it was when the query ran. To run the query again, 
 !!! note "The mark in the title bar"
 
     An asterisk before the report's name in the title bar, as in **[\* Monthly Sales]**, means that the report has changes
-    that you have not saved. You will save it in [Step 8](8-save-your-report.md).
+    that you have not saved. You will save it in [Step 9](9-save-your-report.md).
 
 [Continue to Step 4: Add a prompt](4-add-a-prompt.md){ .md-button }

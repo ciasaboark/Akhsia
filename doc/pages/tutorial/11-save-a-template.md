@@ -1,4 +1,4 @@
-# Step 10: Keep a page design as a template
+# Step 11: Keep a page design as a template
 
 The page with the table, the logo and the styled header took some work. A **template** lets you keep that design, so that
 the next report you make can start from it instead of from a blank page.
@@ -8,7 +8,7 @@ the next report you make can start from it instead of from a blank page.
 1. Choose **View** > **Page Layout**, and select the page set with the table: **US Letter, portrait**.
 2. Select **Save As Template**.
 
-    ![The Save as Template window, with a preview of the page](images/34-save-template.png)
+    ![The Save as Template window, with a preview of the page](images/38-save-template.png)
 
 3. On the left is a preview of the template. On the right, give it a **Title** such as `Harbor Street Goods table`, and a
    **Description** that will help you recognize it later.
@@ -25,7 +25,7 @@ Templates are saved with the `.akt` extension.
 Your template is listed under **User templates**, below the standard ones, whenever you add a page set: in
 **Add Page Set**, or on the start screen of the Page Layout of a new report.
 
-![The list of templates, with the new template under User templates](images/35-template-chooser.png)
+![The list of templates, with the new template under User templates](images/39-template-chooser.png)
 
 Select it, and then **Add Page Set**. The new page set has the logo, the header style and the borders already in place.
 Its table is not tied to a query yet, so you choose which query of the new report it shows.

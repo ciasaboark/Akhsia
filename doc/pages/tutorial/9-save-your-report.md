@@ -1,4 +1,4 @@
-# Step 8: Save your report
+# Step 9: Save your report
 
 Saving keeps the report, including its query, its connection and its page design, so that you can open it again later.
 
@@ -21,4 +21,4 @@ choose **Open Report** on the start page. Akhsia opens the report and runs its q
 
 Your report is ready to be run on its own.
 
-[Continue to Step 9: Run the report on a schedule](9-run-on-a-schedule.md){ .md-button }
+[Continue to Step 10: Run the report on a schedule](10-run-on-a-schedule.md){ .md-button }

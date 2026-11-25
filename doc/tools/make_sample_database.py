@@ -32,6 +32,11 @@ PRODUCTS = [
 
 STATUSES = ["shipped"] * 8 + ["processing", "cancelled"]
 
+CARRIERS = ["UPS", "FedEx", "USPS", "DHL"]
+SERVICES = ["Ground", "Express", "Priority"]
+WAREHOUSES = ["Portland", "Chicago"]
+SHIPMENTS = 50
+
 
 def main() -> None:
     rng = random.Random(20260101)
@@ -48,6 +53,12 @@ def main() -> None:
         CREATE TABLE order_items (
             id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL REFERENCES orders(id),
             product_id INTEGER NOT NULL REFERENCES products(id), quantity INTEGER NOT NULL);
+        CREATE TABLE shipments (
+            id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL REFERENCES orders(id),
+            shipped_on TEXT NOT NULL, delivered_on TEXT NOT NULL, carrier TEXT NOT NULL, service TEXT NOT NULL,
+            origin TEXT NOT NULL, destination TEXT NOT NULL, region TEXT NOT NULL, packages INTEGER NOT NULL,
+            weight_kg REAL NOT NULL, length_cm INTEGER NOT NULL, width_cm INTEGER NOT NULL,
+            height_cm INTEGER NOT NULL, cost REAL NOT NULL);
         """
     )
     db.executemany("INSERT INTO customers (name, city, region) VALUES (?, ?, ?)", CUSTOMERS)
@@ -65,8 +76,27 @@ def main() -> None:
                     (order_id, product, rng.randint(1, 12)),
                 )
         day += timedelta(days=1)
+    # The shipments have a generator of their own, so that adding them did not change the other tables.
+    ship_rng = random.Random(20260102)
+    rows = db.execute(
+        "SELECT o.id, o.ordered_on, c.city, c.region FROM orders o JOIN customers c ON c.id = o.customer_id "
+        "WHERE o.status = 'shipped' ORDER BY o.id LIMIT ?",
+        (SHIPMENTS,),
+    ).fetchall()
+    for order, ordered_on, city, region in rows:
+        shipped = date.fromisoformat(ordered_on) + timedelta(days=ship_rng.randint(1, 3))
+        delivered = shipped + timedelta(days=ship_rng.randint(2, 6))
+        packages = ship_rng.randint(1, 4)
+        weight = round(packages * ship_rng.uniform(0.8, 6.5), 1)
+        db.execute(
+            "INSERT INTO shipments (order_id, shipped_on, delivered_on, carrier, service, origin, destination, region,"
+            " packages, weight_kg, length_cm, width_cm, height_cm, cost) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (order, shipped.isoformat(), delivered.isoformat(), ship_rng.choice(CARRIERS), ship_rng.choice(SERVICES),
+             ship_rng.choice(WAREHOUSES), city, region, packages, weight, ship_rng.randint(20, 60),
+             ship_rng.randint(15, 40), ship_rng.randint(8, 30), round(6 + weight * ship_rng.uniform(1.1, 2.4), 2)),
+        )
     db.commit()
-    for table in ("customers", "products", "orders", "order_items"):
+    for table in ("customers", "products", "orders", "order_items", "shipments"):
         print(table, db.execute(f"SELECT count(*) FROM {table}").fetchone()[0])
     db.execute("VACUUM")
     db.close()

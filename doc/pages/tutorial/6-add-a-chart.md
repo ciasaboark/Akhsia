@@ -76,4 +76,4 @@ other page set.
 
 ![The two page sets, with the chart page first](images/26-page-set-order.png)
 
-[Continue to Step 7: Export to PDF](7-export-to-pdf.md){ .md-button }
+[Continue to Step 7: Spread a table over several pages](7-more-than-one-page.md){ .md-button }
