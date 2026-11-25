@@ -12,17 +12,25 @@ html:not([data-os]) .os-key:not([data-os-for~="win"]) {
   font-size: 1.1em;
 }
 
-/* The Mac writes its keys without a plus between them, so they are given room instead. They use the system font, which
-   has the Mac's symbols, and are a little larger than the letters of the theme's monospace font. */
+/* The Mac writes its keys without a plus between them, so they are given room instead. The letters keep the theme's
+   key style, so that a key is the same size on every system. The Mac's symbols come from the system font, which has
+   them, a little larger because the monospace font draws them very small. */
 .os-key .keys kbd + kbd {
   margin-left: 0.4em;
 }
 
 .os-key[data-os-for~="mac"] .keys kbd {
-  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
-  font-size: 1.1em;
-  min-width: 1.6em;
+  min-width: 1.9em;
   text-align: center;
+}
+
+.os-key[data-os-for~="mac"] .keys kbd.key-symbol {
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-size: 1.15em;
+  line-height: 1.045;
+  min-width: 1.3em;
+  /* The theme's padding is in em, which a larger font would stretch. */
+  padding: 0 0.3em;
 }
 
 /* The switch in the header. */
