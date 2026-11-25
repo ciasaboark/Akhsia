@@ -55,10 +55,18 @@ You will also need the shop's logo.
 
 1. Above the list of components, select **+** and choose **Image**.
 2. In the settings on the right, select **Browse** and choose `harbor-street-goods-logo.png`.
-3. Akhsia asks how the image should be stored. **Link** remembers where the file is, and **Embed** copies the image into
-   the report. Leave **Embed** selected, so that the report keeps its logo wherever it goes, and select **Next**.
+3. Akhsia asks how the image should be stored. Leave **Embed** selected, and select **Next**.
 
     ![The Image Source window, with Embed selected](images/16-image-source.png)
+
+    !!! tip "Link or embed?"
+
+        **Embed** keeps a copy of the image inside the report. The report carries its logo with it, which makes it easy
+        to share, move or archive. Choose it for reports that leave your computer, and for this tutorial.
+
+        **Link** remembers where the file is, and does not copy it. If you replace the image file later, every report
+        that links to it shows the new image the next time it is opened. Choose it for something that changes now and
+        then, such as a logo that is shared by many reports on the same computer.
 
 4. The next window lets you shrink the embedded copy. Keep the original size and select **Add Image**.
 
