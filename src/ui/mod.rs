@@ -25,6 +25,7 @@ mod manage_prompts;
 mod menu_bar;
 pub(crate) mod missing_connection_dialog;
 mod new_report_dialog;
+mod preferences_search;
 mod preferences_window;
 mod prompt_editor;
 mod prompt_runner;

@@ -22,10 +22,61 @@ use super::format_preferences::build_formats_page;
 /// Receives a changed preference: its key and the new value.
 type OnChange = Rc<dyn Fn(String, PreferenceValue)>;
 
+/// The width below which the sidebar and the page no longer fit side by side, and the window shows one at a time.
+const COLLAPSE_BELOW_SP: u32 = 600;
+
+/// One entry of the sidebar: a page of settings, and whether a separator is drawn above its entry.
+struct Section {
+    page: adw::PreferencesPage,
+    separator_above: bool,
+}
+
+impl Section {
+    fn title(&self) -> String {
+        self.page.title().to_string()
+    }
+}
+
+thread_local! {
+    /// The section that was showing when the window was last closed, so that it opens there again.
+    static LAST_SECTION: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
+}
+
+/// Builds the pages of settings, in the order of the sidebar. Related pages are grouped, and a separator is drawn
+/// between the groups.
+fn build_sections(
+    settings: &AppSettings,
+    on_change: &OnChange,
+    on_install_desktop_integration: Rc<dyn Fn()>,
+    on_set_default_desktop_application: Rc<dyn Fn()>,
+    appimage: bool,
+) -> Vec<Section> {
+    let mut sections = vec![
+        // How reports look and are made.
+        Section { page: build_reports_page(settings, on_change), separator_above: false },
+        Section { page: build_table_layout_page(settings, on_change), separator_above: false },
+        Section { page: build_formats_page(&settings.formats, on_change.clone()), separator_above: false },
+        // Reports that run by themselves.
+        Section { page: build_scheduler_page(settings, on_change), separator_above: true },
+        Section { page: build_notifications_page(settings, on_change), separator_above: false },
+        // What leaves the computer.
+        Section { page: build_analytics_page(settings, on_change), separator_above: true },
+    ];
+    if appimage {
+        sections.push(Section {
+            page: build_desktop_integration_page(settings, on_install_desktop_integration, on_set_default_desktop_application),
+            separator_above: true,
+        });
+    }
+    sections
+}
+
 /// Presents the singleton independent, resizable, non-modal Preferences window.
 ///
-/// Settings are grouped into cards on Reports, Table Layout, Formats, Scheduler and Notifications
-/// pages, plus Desktop Integration for AppImage builds, following the GNOME preferences pattern.
+/// The window is laid out like GNOME Settings: a list of sections on the left and the settings of the selected
+/// section on the right. Reports, Table Layout and Formats, then Scheduler and Notifications, then Analytics, and
+/// Desktop Integration for AppImage builds. When the window is too narrow for both, it shows the list, and the
+/// section once one is chosen, with a button to go back.
 pub(crate) fn show_preferences_window<F>(
     _parent: &gtk::ApplicationWindow,
     settings: AppSettings,
@@ -41,11 +92,19 @@ pub(crate) fn show_preferences_window<F>(
         return;
     }
     let on_change: OnChange = Rc::new(on_change);
-    let dialog = adw::PreferencesWindow::builder()
+    let sections = build_sections(
+        &settings,
+        &on_change,
+        Rc::new(on_install_desktop_integration),
+        Rc::new(on_set_default_desktop_application),
+        is_appimage_build(),
+    );
+    let dialog = adw::Window::builder()
         .application(&application)
         .title("Preferences")
-        .default_width(900)
+        .default_width(980)
         .default_height(640)
+        .width_request(360)
         .resizable(true)
         .modal(false)
         .build();
@@ -54,19 +113,193 @@ pub(crate) fn show_preferences_window<F>(
     dialog.set_widget_name("akhsia-preferences");
     // Preferences is independent of both the main and scheduler window families.
     gtk::WindowGroup::new().add_window(&dialog);
-    // Let libadwaita adapt navigation to the space available instead of
-    // replacing its preferences shell with a fixed custom tab strip.
-    dialog.set_search_enabled(true);
-    dialog.add(&build_reports_page(&settings, &on_change));
-    dialog.add(&build_table_layout_page(&settings, &on_change));
-    dialog.add(&build_formats_page(&settings.formats, on_change.clone()));
-    dialog.add(&build_scheduler_page(&settings, &on_change));
-    dialog.add(&build_notifications_page(&settings, &on_change));
-    dialog.add(&build_analytics_page(&settings, &on_change));
-    if is_appimage_build() {
-        dialog.add(&build_desktop_integration_page(&settings, Rc::new(on_install_desktop_integration), Rc::new(on_set_default_desktop_application)));
+    let split = build_split_view(&sections);
+    dialog.set_content(Some(&split));
+    // Too narrow for the list and a page side by side: one at a time.
+    let breakpoint = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+        adw::BreakpointConditionLengthType::MaxWidth,
+        f64::from(COLLAPSE_BELOW_SP),
+        adw::LengthUnit::Sp,
+    ));
+    breakpoint.add_setter(&split, "collapsed", Some(&true.to_value()));
+    dialog.add_breakpoint(breakpoint);
+    // Escape closes the window, as it did before.
+    let keys = gtk::EventControllerKey::new();
+    {
+        let dialog = dialog.clone();
+        keys.connect_key_pressed(move |_, key, _, _| {
+            if key == gtk::gdk::Key::Escape {
+                dialog.close();
+                return gtk::glib::Propagation::Stop;
+            }
+            gtk::glib::Propagation::Proceed
+        });
     }
+    dialog.add_controller(keys);
     dialog.present();
+}
+
+/// Builds the list of sections beside the page of the one that is chosen.
+fn build_split_view(sections: &[Section]) -> adw::NavigationSplitView {
+    let list = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::Single)
+        .css_classes(["navigation-sidebar"])
+        .build();
+    // Which group each section is in, counted by the separators. A separator is drawn where the group changes, and
+    // not above the first section that is shown, so it stays right while a search leaves some sections out.
+    let mut group = 0;
+    let group_of: Rc<Vec<usize>> = Rc::new(
+        sections
+            .iter()
+            .map(|section| {
+                group += usize::from(section.separator_above);
+                group
+            })
+            .collect(),
+    );
+    list.set_header_func({
+        let group_of = group_of.clone();
+        move |row, before| {
+            let group = |row: &gtk::ListBoxRow| usize::try_from(row.index()).ok().and_then(|index| group_of.get(index)).copied();
+            let starts_group = before.is_some_and(|before| group(before) != group(row));
+            row.set_header(starts_group.then(|| gtk::Separator::new(gtk::Orientation::Horizontal)).as_ref());
+        }
+    });
+    for section in sections {
+        list.append(&sidebar_row(&section.page));
+    }
+
+    let sidebar_header = adw::HeaderBar::new();
+    sidebar_header.set_title_widget(Some(&adw::WindowTitle::new("Preferences", "")));
+    let search_button = gtk::ToggleButton::builder().icon_name("system-search-symbolic").tooltip_text("Search").build();
+    sidebar_header.pack_start(&search_button);
+    let search_entry = gtk::SearchEntry::builder().placeholder_text("Search settings").hexpand(true).build();
+    let search_bar = gtk::SearchBar::builder().child(&search_entry).build();
+    search_bar.connect_entry(&search_entry);
+    search_button.bind_property("active", &search_bar, "search-mode-enabled").bidirectional().sync_create().build();
+    let sidebar_view = adw::ToolbarView::new();
+    sidebar_view.add_top_bar(&sidebar_header);
+    sidebar_view.add_top_bar(&search_bar);
+    sidebar_view.set_content(Some(&gtk::ScrolledWindow::builder().child(&list).hscrollbar_policy(gtk::PolicyType::Never).build()));
+    let sidebar = adw::NavigationPage::builder().title("Preferences").child(&sidebar_view).build();
+
+    let content_title = adw::WindowTitle::new("", "");
+    let content_header = adw::HeaderBar::new();
+    content_header.set_title_widget(Some(&content_title));
+    let content_view = adw::ToolbarView::new();
+    content_view.add_css_class("background");
+    content_view.add_top_bar(&content_header);
+    // Every page is kept in the stack and one is shown, so that a page keeps where it was scrolled to.
+    let stack = gtk::Stack::builder().transition_type(gtk::StackTransitionType::None).vhomogeneous(false).hhomogeneous(true).build();
+    for (index, section) in sections.iter().enumerate() {
+        stack.add_named(&section.page, Some(&index.to_string()));
+    }
+    stack.add_named(
+        &adw::StatusPage::builder().icon_name("system-search-symbolic").title("No Results Found").description("Try a different search term.").build(),
+        Some("none"),
+    );
+    content_view.set_content(Some(&stack));
+    let content = adw::NavigationPage::builder().title("Settings").child(&content_view).build();
+
+    let split = adw::NavigationSplitView::builder()
+        .sidebar(&sidebar)
+        .content(&content)
+        .min_sidebar_width(220.0)
+        .max_sidebar_width(300.0)
+        .sidebar_width_fraction(0.3)
+        .build();
+
+    let pages: Vec<adw::PreferencesPage> = sections.iter().map(|section| section.page.clone()).collect();
+    list.connect_row_selected({
+        let (stack, content_title, content) = (stack.clone(), content_title.clone(), content.clone());
+        move |_, row| {
+            let Some(page) = row.and_then(|row| usize::try_from(row.index()).ok()).and_then(|index| pages.get(index)) else {
+                return;
+            };
+            if let Some(row) = row {
+                stack.set_visible_child_name(&row.index().to_string());
+            }
+            content_title.set_title(&page.title());
+            content.set_title(&page.title());
+            if let Some(row) = row {
+                LAST_SECTION.with(|last| last.set(row.index()));
+            }
+        }
+    });
+    // A section that was picked shows its page when only one of the two fits.
+    list.connect_row_activated({
+        let split = split.clone();
+        move |_, _| split.set_show_content(true)
+    });
+    // Searching leaves out the sections with no match, and the settings that do not match within the others.
+    let index: Rc<Vec<super::preferences_search::SectionIndex>> =
+        Rc::new(sections.iter().map(|section| super::preferences_search::index_section(&section.page)).collect());
+    let matching: Rc<RefCell<Vec<bool>>> = Rc::new(RefCell::new(vec![true; sections.len()]));
+    list.set_filter_func({
+        let matching = matching.clone();
+        move |row| usize::try_from(row.index()).ok().and_then(|index| matching.borrow().get(index).copied()).unwrap_or(true)
+    });
+    search_entry.connect_search_changed({
+        let (list, stack, index, matching, content_title, content) =
+            (list.clone(), stack.clone(), index.clone(), matching.clone(), content_title.clone(), content.clone());
+        move |entry| {
+            *matching.borrow_mut() = super::preferences_search::apply_query(&index, &entry.text());
+            list.invalidate_filter();
+            list.invalidate_headers();
+            let chosen = list.selected_row().and_then(|row| usize::try_from(row.index()).ok());
+            if chosen.is_some_and(|chosen| matching.borrow().get(chosen).copied().unwrap_or(false)) {
+                return;
+            }
+            // The section that was showing has no match: show the first one that has, or say that none has.
+            match matching.borrow().iter().position(|matches| *matches) {
+                Some(first) => list.select_row(list.row_at_index(i32::try_from(first).unwrap_or(0)).as_ref()),
+                None => {
+                    list.unselect_all();
+                    stack.set_visible_child_name("none");
+                    content_title.set_title("");
+                    content.set_title("Search");
+                }
+            }
+        }
+    });
+    // Leaving the search brings every section back.
+    search_bar.connect_search_mode_enabled_notify({
+        let search_entry = search_entry.clone();
+        move |bar| {
+            if !bar.is_search_mode() {
+                search_entry.set_text("");
+            }
+        }
+    });
+    // Ctrl+F starts a search from anywhere in the window.
+    let shortcuts = gtk::ShortcutController::new();
+    shortcuts.add_shortcut(gtk::Shortcut::new(
+        gtk::ShortcutTrigger::parse_string("<Control>f"),
+        Some(gtk::CallbackAction::new({
+            let (search_button, search_entry) = (search_button.clone(), search_entry.clone());
+            move |_, _| {
+                search_button.set_active(true);
+                search_entry.grab_focus();
+                gtk::glib::Propagation::Stop.into()
+            }
+        })),
+    ));
+    split.add_controller(shortcuts);
+    let first = LAST_SECTION.with(std::cell::Cell::get).clamp(0, i32::try_from(sections.len().saturating_sub(1)).unwrap_or(0));
+    if let Some(row) = list.row_at_index(first) {
+        list.select_row(Some(&row));
+    }
+    split
+}
+
+/// One entry of the sidebar: the icon and the title of a page.
+fn sidebar_row(page: &adw::PreferencesPage) -> gtk::ListBoxRow {
+    let line = gtk::Box::builder().orientation(gtk::Orientation::Horizontal).spacing(12).margin_top(10).margin_bottom(10).margin_start(6).margin_end(6).build();
+    if let Some(icon) = page.icon_name() {
+        line.append(&gtk::Image::from_icon_name(&icon));
+    }
+    line.append(&gtk::Label::builder().label(page.title()).xalign(0.0).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::End).build());
+    gtk::ListBoxRow::builder().child(&line).build()
 }
 
 /// Builds the Reports preferences page.
@@ -472,6 +705,100 @@ mod tests {
         let mut child = widget.first_child();
         while let Some(next) = child {
             if let Some(found) = first_switch(&next) {
+                return Some(found);
+            }
+            child = next.next_sibling();
+        }
+        None
+    }
+
+    fn sections_for(appimage: bool) -> Vec<Section> {
+        let on_change: OnChange = Rc::new(|_, _| {});
+        build_sections(&AppSettings::default(), &on_change, Rc::new(|| {}), Rc::new(|| {}), appimage)
+    }
+
+    #[gtk::test]
+    fn the_sidebar_lists_the_sections_in_groups() {
+        let sections = sections_for(false);
+        let titles: Vec<String> = sections.iter().map(Section::title).collect();
+        assert_eq!(titles, ["Reports", "Table Layout", "Formats", "Scheduler", "Notifications", "Analytics"]);
+        let separators: Vec<bool> = sections.iter().map(|section| section.separator_above).collect();
+        assert_eq!(separators, [false, false, false, true, false, true], "a separator starts each group but the first");
+    }
+
+    #[gtk::test]
+    fn desktop_integration_is_listed_only_for_appimage_builds() {
+        assert!(!sections_for(false).iter().any(|section| section.title() == "Desktop Integration"));
+        let sections = sections_for(true);
+        assert_eq!(sections.last().map(Section::title).as_deref(), Some("Desktop Integration"));
+        assert!(sections.last().is_some_and(|section| section.separator_above));
+    }
+
+    #[gtk::test]
+    fn choosing_a_section_shows_its_page_and_its_title() {
+        LAST_SECTION.with(|last| last.set(0));
+        let sections = sections_for(false);
+        let split = build_split_view(&sections);
+        let sidebar = split.sidebar().expect("a sidebar");
+        let content = split.content().expect("a page");
+        assert_eq!(content.title(), "Reports", "the first section is shown at first");
+
+        let list = first_list(sidebar.upcast_ref()).expect("the list of sections");
+        list.select_row(list.row_at_index(5).as_ref());
+        assert_eq!(content.title(), "Analytics");
+        assert_eq!(LAST_SECTION.with(std::cell::Cell::get), 5, "the section is remembered for the next time");
+
+        // Opened again, the window starts where it was left.
+        let again = build_split_view(&sections_for(false));
+        assert_eq!(again.content().expect("a page").title(), "Analytics");
+        LAST_SECTION.with(|last| last.set(0));
+    }
+
+    /// How many switch rows below a widget are shown.
+    fn shown_switches(widget: &gtk::Widget) -> usize {
+        let mut count = usize::from(widget.clone().downcast::<adw::SwitchRow>().is_ok() && widget.is_visible());
+        let mut child = widget.first_child();
+        while let Some(next) = child {
+            count += shown_switches(&next);
+            child = next.next_sibling();
+        }
+        count
+    }
+
+    #[gtk::test]
+    fn a_search_leaves_out_the_sections_and_settings_that_do_not_match() {
+        let sections = sections_for(false);
+        let index: Vec<_> = sections.iter().map(|section| super::super::preferences_search::index_section(&section.page)).collect();
+        let notifications = sections.iter().position(|section| section.title() == "Notifications").expect("a section");
+        let matching = |query: &str| super::super::preferences_search::apply_query(&index, query);
+
+        assert!(matching("").iter().all(|matches| *matches), "nothing is left out without a search");
+        assert!(matching("zzzz").iter().all(|matches| !*matches), "nothing matches nonsense");
+
+        // The name of a section shows all of it.
+        let by_name = matching("notifications");
+        assert_eq!(by_name.iter().filter(|matches| **matches).count(), 1);
+        assert!(by_name[notifications]);
+        assert_eq!(shown_switches(sections[notifications].page.upcast_ref()), 3);
+
+        // A word in a setting shows that setting and no other in its section, whatever the case.
+        let by_row = matching("COMPLETES");
+        assert!(by_row[notifications]);
+        assert_eq!(shown_switches(sections[notifications].page.upcast_ref()), 1);
+
+        // Clearing the search shows everything again.
+        assert!(matching("  ").iter().all(|matches| *matches));
+        assert_eq!(shown_switches(sections[notifications].page.upcast_ref()), 3);
+    }
+
+    /// Finds the first list box below a widget.
+    fn first_list(widget: &gtk::Widget) -> Option<gtk::ListBox> {
+        if let Ok(list) = widget.clone().downcast::<gtk::ListBox>() {
+            return Some(list);
+        }
+        let mut child = widget.first_child();
+        while let Some(next) = child {
+            if let Some(found) = first_list(&next) {
                 return Some(found);
             }
             child = next.next_sibling();
