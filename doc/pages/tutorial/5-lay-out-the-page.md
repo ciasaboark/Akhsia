@@ -34,7 +34,7 @@ On the right you can see the settings of the page set:
 
 ## Look at the page editor
 
-Select **Edit Page Set** to open the page editor.
+Click **Edit Page Set** at the bottom of the side panel to open the page editor.
 
 ![The page editor, showing the page and its list of components](images/15-page-editor.png)
 
