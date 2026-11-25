@@ -293,6 +293,8 @@ pub(crate) struct AppModel {
     connection_profiles: Rc<RefCell<Vec<crate::state::ConnectionProfile>>>,
     connection_manager: ConnectionManager,
     preference_store: PreferenceStore,
+    /// Follows the size and state of the main window, to remember them.
+    window_tracker: Rc<crate::window_state::Tracker>,
     sql_metadata_cache: Rc<RefCell<SqlMetadataCache>>,
     next_connection_id: Rc<Cell<u64>>,
     next_report_id: u64,
@@ -380,6 +382,8 @@ pub(crate) enum AppInput {
     },
     /// Starts the dirty-close flow for the whole application.
     RequestExitApplication,
+    /// The main window was resized or maximized, or the other way round.
+    MainWindowChanged(crate::app_settings::MainWindowSettings),
     /// Completes the asynchronous scheduled-job check before the normal dirty-report flow.
     SchedulerExitChecked(Result<bool, String>),
     /// Confirms application exit after the scheduler warning.
@@ -1915,6 +1919,7 @@ impl SimpleComponent for AppModel {
             .launch(state.clone())
             .forward(sender.input_sender(), AppInput::Shell);
 
+        let state_window_at_start = state.settings.window.main;
         let mut model = AppModel {
             services,
             scheduler_exit_pending: false,
@@ -1923,6 +1928,7 @@ impl SimpleComponent for AppModel {
             accelerators,
             connection_profiles: Rc::new(RefCell::new(loaded_connection_profiles)),
             connection_manager: ConnectionManager::default(),
+            window_tracker: Rc::new(crate::window_state::Tracker::new(state_window_at_start)),
             preference_store,
             sql_metadata_cache: Rc::new(RefCell::new(SqlMetadataCache::new(
                 SQL_METADATA_CACHE_TTL,
@@ -1942,6 +1948,17 @@ impl SimpleComponent for AppModel {
             undrawn_widgets_accepted: None,
         };
         let widgets = view_output!();
+        // The window opens as it was left, as far as that fits.
+        crate::window_state::restore(&root, &state_window_at_start);
+        {
+            let (tracker, window, input) = (model.window_tracker.clone(), root.clone(), sender.input_sender().clone());
+            glib::timeout_add_seconds_local(1, move || {
+                if let Some(main) = tracker.sample(&window) {
+                    input.emit(AppInput::MainWindowChanged(main));
+                }
+                glib::ControlFlow::Continue
+            });
+        }
         model
             .connection_manager
             .retain_report_connections(&HashSet::new());
@@ -2129,7 +2146,16 @@ impl SimpleComponent for AppModel {
             AppInput::RunReportAfterUnsafeReview { report_id, consent } => {
                 self.start_report_execution_after_review(report_id, Some(consent), &sender);
             }
+            AppInput::MainWindowChanged(main) => {
+                if let Err(error) = self.preference_store.set_main_window(main) {
+                    eprintln!("{error}");
+                }
+            }
             AppInput::RequestExitApplication => {
+                // What the window looks like now, so that a change in the last second is not lost.
+                if let Some(main) = self.window_tracker.sample(&self.shell_root_window()) {
+                    let _ = self.preference_store.set_main_window(main);
+                }
                 if self.services.tray_available() {
                     self.shell_root_window().set_visible(false);
                 } else {

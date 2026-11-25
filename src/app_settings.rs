@@ -43,8 +43,30 @@ pub(crate) struct AppSettings {
     pub(crate) colors: ColorSettings,
     /// Crash reports and other analytics, which the user has to turn on.
     pub(crate) analytics: AnalyticsSettings,
+    /// How the windows were left.
+    pub(crate) window: WindowSettings,
     /// Stores the saved DSN-less connection definitions.
     pub(crate) connection_profiles: Vec<ConnectionProfile>,
+}
+
+/// How the windows were left, to put them back the same at the next start.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub(crate) struct WindowSettings {
+    /// The main window.
+    pub(crate) main: MainWindowSettings,
+}
+
+/// The size and the state of the main window when it was last used.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub(crate) struct MainWindowSettings {
+    /// The width of the window when it was not maximized, in logical pixels. Nothing is saved yet while it is 0.
+    pub(crate) width: i32,
+    /// The height of the window when it was not maximized, in logical pixels.
+    pub(crate) height: i32,
+    /// Whether the window was maximized.
+    pub(crate) maximized: bool,
 }
 
 /// What the user has allowed to leave this machine. Nothing is sent until they turn it on.
@@ -81,6 +103,7 @@ impl Default for AppSettings {
             export_dialog: ExportDialogSettings::default(),
             colors: ColorSettings::default(),
             analytics: AnalyticsSettings::default(),
+            window: WindowSettings::default(),
             connection_profiles: Vec::new(),
         }
     }
@@ -689,6 +712,12 @@ impl PreferenceStore {
         self.persist()
     }
 
+    /// Replaces how the main window was left and immediately writes the preferences file.
+    pub(crate) fn set_main_window(&mut self, main: MainWindowSettings) -> Result<(), String> {
+        self.settings.window.main = main;
+        self.persist()
+    }
+
     /// Writes the current settings tree to the configured preferences path.
     fn persist(&self) -> Result<(), String> {
         let Some(settings_dir) = self.path.parent() else {
@@ -1148,6 +1177,7 @@ fn read_legacy_settings_file(path: &Path) -> Result<AppSettings, String> {
         export_dialog: ExportDialogSettings::default(),
         colors: ColorSettings::default(),
         analytics: AnalyticsSettings::default(),
+        window: WindowSettings::default(),
         connection_profiles: settings.connection_profiles,
     })
 }
@@ -1208,6 +1238,19 @@ mod tests {
         store.set("analytics.enabled", PreferenceValue::Bool(true)).unwrap();
         let store = PreferenceStore::open_at(path.clone()).unwrap();
         assert!(store.settings().analytics.enabled);
+        fs::remove_file(path).unwrap();
+    }
+
+    /// The size and state of the main window are kept across runs, and nothing is saved until the window is used.
+    #[test]
+    fn the_main_window_is_remembered() {
+        assert_eq!(super::AppSettings::default().window.main, super::MainWindowSettings::default());
+        assert_eq!(super::parse_settings_json("{}").expect("loads").window.main, super::MainWindowSettings::default());
+        let path = std::env::temp_dir().join(format!("akhsia-window-{}.json", uuid::Uuid::new_v4()));
+        let mut store = PreferenceStore::open_at(path.clone()).unwrap();
+        let left = super::MainWindowSettings { width: 1234, height: 765, maximized: true };
+        store.set_main_window(left).unwrap();
+        assert_eq!(PreferenceStore::open_at(path.clone()).unwrap().settings().window.main, left);
         fs::remove_file(path).unwrap();
     }
 
