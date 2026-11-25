@@ -7,8 +7,8 @@ the first one. In this step you will see both, with a second query that returns 
 ## Add a second query
 
 The sample database has a table of shipments: one row for each parcel that the shop sent, with 15 columns of details such
-as the carrier, the weight and the cost. A report can have more than one query, and each page set can show a different
-one.
+as the carrier, the weight and the cost. A report can have more than one query. Each table or chart on a page chooses the
+query that it shows, so a single page set can draw on several of them.
 
 1. Choose **Report** > **Edit Report**, or press {{ key:edit-report }}, and select the **Query** tab.
 2. Above the list of queries, select **+**. A second query, **Query 2**, is added.
