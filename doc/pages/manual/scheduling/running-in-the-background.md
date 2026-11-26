@@ -5,15 +5,7 @@ you close it.
 
 ## The scheduler settings
 
-Choose **Edit** > **Preferences**, or press {{ key:preferences }}, and select **Scheduler**.
-
-![The Scheduler settings](images/prefs-scheduler.png)
-
-| Setting | What it does |
-| --- | --- |
-| **Enable scheduler** | The master switch. When it is off, no schedule runs, whatever its own switch says. It is on to begin with. When you save a schedule while it is off, Akhsia offers to turn it on. |
-| **Enable system tray icon** | Puts an Akhsia icon in the system tray, and lets Akhsia keep running there when you close its window. A warning appears beside the switch if the desktop has no system tray to show it in. |
-| **Start Akhsia at login** | Starts Akhsia when you log in to your computer, so that schedules run without you opening it. |
+The master switch, the tray icon and starting at login are in Preferences. See [Scheduler settings](../preferences/scheduler.md).
 
 ## The system tray
 
@@ -36,15 +28,4 @@ Choose **Cancel** to keep it open, or **Close Application** to quit.
 
 ## Notifications
 
-Akhsia can tell you when a scheduled job starts, finishes and fails. Choose **Edit** > **Preferences** and select
-**Notifications**.
-
-![The Notifications settings](images/prefs-notifications.png)
-
-| Setting | What it does |
-| --- | --- |
-| **When a scheduled job starts** | Shows a notification when a job begins. |
-| **When a scheduled job completes** | Shows a notification when a job has written its file. On every system but Windows it has a **Show in Folder** button. |
-| **When a scheduled job fails** | Shows a notification, with the reason, when a job fails. |
-
-All three are on to begin with. They are desktop notifications, so they use your system's own notification settings too.
+See [Notifications settings](../preferences/notifications.md).

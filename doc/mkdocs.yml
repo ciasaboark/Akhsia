@@ -150,7 +150,14 @@ nav:
           - Creating a template: manual/templates/creating-a-template.md
           - Editing a template: manual/templates/editing-a-template.md
       - Preferences:
-          - manual/preferences/index.md
+          - Overview: manual/preferences/index.md
+          - Reports: manual/preferences/reports.md
+          - Table Layout: manual/preferences/table-layout.md
+          - Formats: manual/preferences/formats.md
+          - Scheduler: manual/preferences/scheduler.md
+          - Notifications: manual/preferences/notifications.md
+          - Analytics: manual/preferences/analytics.md
+          - Desktop Integration: manual/preferences/desktop-integration.md
       - Keyboard shortcuts: manual/keyboard-shortcuts.md
   - Installation:
       - install/index.md
