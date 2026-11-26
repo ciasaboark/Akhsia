@@ -72,7 +72,7 @@ or one of **String**, **Number**, **Boolean**, **Date**, **Time**, **Date-Time**
 available for it.
 
 The first format choice is **Default**. A column set to **Default** follows the application's rules for that type, which you set in
-[Formats settings](../../preferences/formats.md). Choose another format and the column uses it instead, whatever the application
+[Formats settings](../../preferences/formats.md); the same settings format the Table Layout, where columns cannot be changed one by one. Choose another format and the column uses it instead, whatever the application
 default is. The change applies to that column only.
 
 ### Borders

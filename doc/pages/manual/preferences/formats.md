@@ -4,12 +4,13 @@ Choose **Edit** > **Preferences**, or press {{ key:preferences }}, and select **
 
 ![The Formats settings](images/prefs-formats.png)
 
-These are the **default formatting rules** for the whole application. They decide how each kind of value is written in the Table
-Layout, in the tables of the page layouts, and in exports that do not use **Export Raw Values**.
+These settings control how values are formatted in the **Table Layout**. They are not set per column there: every column of the
+Table Layout follows them.
 
-A default can be **overridden at the column level**. In the page set editor, each column of a Query Table has its own format
-setting. A column set to **Default** follows the rules here, so changing them here changes every such column. A column with a format
-of its own ignores these rules, and only that column is affected. See [Query Table](../page-set-editor/widgets/query-table.md).
+They are also the **defaults** for the **Query Table** widgets on your page sets, and in exports that do not use **Export Raw
+Values**. Only there can a default be overridden: in the page set editor, each column of a Query Table can have a format of its
+own. A column set to **Default** follows the rules here, so changing them here changes it. A column with a format of its own ignores
+them, and only that column is affected. See [Query Table](../page-set-editor/widgets/query-table.md#data-type-and-format).
 
 Each kind of value has its own group below. Where a group has a **Sample**, it shows an example and the result of your choice, so
 you can see the effect as you change it.
