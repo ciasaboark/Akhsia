@@ -36,6 +36,7 @@ Choose **Schedule** > **Scheduled Jobs** to open the window where schedules are 
 
 ## In this section
 
-- [Creating a schedule](creating-a-schedule.md): the report, the times, and the output.
+- [Creating a schedule](creating-a-schedule.md): the report and the times.
+- [What a schedule writes](schedule-output.md): the file format, the folder and the file name.
 - [Managing schedules](managing-schedules.md): running one now, changing it, and reading the jobs and the history.
 - [Running in the background](running-in-the-background.md): the scheduler's settings, notifications, and the system tray.

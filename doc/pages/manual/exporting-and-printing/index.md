@@ -76,4 +76,4 @@ Unless you choose **Export Raw Values**, numbers, dates and times are written wi
 
 ## Exporting by schedule
 
-A [schedule](../scheduling/creating-a-schedule.md#the-output-tab) writes the same three formats by itself.
+A [schedule](../scheduling/schedule-output.md) writes the same three formats by itself.

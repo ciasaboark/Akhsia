@@ -152,6 +152,7 @@ nav:
       - Scheduling:
           - Overview: manual/scheduling/index.md
           - Creating a schedule: manual/scheduling/creating-a-schedule.md
+          - What a schedule writes: manual/scheduling/schedule-output.md
           - Managing schedules: manual/scheduling/managing-schedules.md
           - Running in the background: manual/scheduling/running-in-the-background.md
       - Preferences:
