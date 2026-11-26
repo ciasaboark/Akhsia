@@ -8,6 +8,9 @@ On the left is the list of connections, with a name, a description and the type 
 the right: its driver, where the data is, whether it can write, and the tables that the database holds, with the number of
 rows in each.
 
+Two buttons sit above the list: **+** (**Add connection**) makes a new one, and the folder button (**Import connection**) reads
+one from an `.akc` file. See [Moving connections to another computer](moving-connections.md).
+
 ## Add a connection
 
 1. Select **+** above the list. The **Add Connection** window opens.
@@ -27,13 +30,50 @@ and shows the tables that it found, so that you can check that you chose the rig
 ### ODBC connections
 
 For an ODBC connection, choose the **Driver** first. The list holds the ODBC drivers installed on your computer. The
-**Connection Fields** below it change to suit the driver you choose, and usually ask for the server, the database, and a
-user name and password. The **Advanced Properties** tab holds the driver's other settings.
+**Connection Fields** below it change to suit the driver you choose. Fields marked with an asterisk (\*) are required, and
+**Create Connection** stays unavailable until they are filled in.
+
+| Driver | Connection fields |
+| --- | --- |
+| PostgreSQL | **Server**, **Port** (shown as `5432`), **Database**, **User Name** and **Password** |
+| MySQL and MariaDB | **Server**, **Port** (shown as `3306`), **Database**, **User Name** and **Password** |
+| Snowflake | **Server**, **Database**, **Warehouse**, an optional **Role**, and an **Authentication Mode**. See below. |
+| SQLite | **Database File** |
+| Any other driver | **Server**, and optionally a **Database** and a **User Name** |
+
+Passwords are masked as you type them.
 
 ![The Add Connection window for an ODBC connection](images/connections-add-odbc.png)
 
 If the database has [schemas](schemas.md), which are named groups of tables, select **This database supports schemas**. A report can then
 be limited to the schemas that you want.
+
+#### Snowflake authentication
+
+A Snowflake connection asks how you sign in. Choose the **Authentication Mode** from the list, and the fields below it change to
+match. The list shows the names that Snowflake itself uses for its modes:
+
+| Mode | What it asks for |
+| --- | --- |
+| `snowflake` | A **User Name** and a **Password**. |
+| `externalbrowser` | An optional **User Name**. Your web browser opens so that you can sign in there. A new Snowflake connection starts with this mode. |
+| `okta` | An **Okta URL**, a **User Name** and a **Password**. |
+| `oauth` | An **OAuth Token**. |
+| `oauth_client_credentials` | An **OAuth Client ID**, an **OAuth Client Secret**, a **Token Request URL**, and an optional **OAuth Scope**. |
+| `snowflake_jwt` | A **User Name**, a **Private Key File**, and an optional **Private Key Password**. |
+| `programmatic_access_token` | A **PAT Token**. |
+| `WORKLOAD_IDENTITY` | A **Workload Identity Provider**: `AWS`, `AZURE`, `GCP` or `OIDC`. For `OIDC` there is also an **OIDC Token**. |
+
+#### Advanced Properties
+
+Some drivers have settings that the fields above do not cover. The **Advanced Properties** tab lists them as **Additional
+Properties**: pairs of a **Property name** and a **Value**, which Akhsia passes to the driver as they are.
+
+- **Add Property** adds a pair, and the minus button, **Remove property**, deletes it.
+- A property cannot override a field that the connection already has, or its access mode.
+- **Secret** masks a value and keeps it out of the file when the connection is exported. Use it for anything like a token.
+- **Exclude from export** keeps a value out of an exported `.akc` file even if it is not secret. A new property is **excluded**
+  to begin with, so it only goes into an export if you say so.
 
 ### Read-only connections
 
@@ -85,5 +125,14 @@ A report refers to a connection by its name. If the connection has been deleted,
 
 ## Connect and disconnect
 
-Akhsia connects to a database when a report needs its data. The status bar at the bottom of the window shows the state of
-the report's connection, with buttons to **Connect**, **Disconnect** and **Edit Connection**. **Connection** > **Connection Info** shows the details.
+Akhsia connects to a database when a report needs its data, and keeps the connection while the report is open. The **status bar**
+at the bottom of the window shows the connection of the report that you are looking at: its name, a symbol for its state, and
+buttons.
+
+- Hold the pointer over the symbol to see the state in words: **Connected**, **Connecting**, **Disconnected**, **Failed** (the
+  database could not be reached), or **Missing** (the report names a connection that this computer does not have).
+- **Connect** appears when the connection is not open. It is also in the **Connection** menu.
+- **Disconnect** appears when the connection is open. It closes the session to the database.
+- **Edit Connection**, the pencil, opens the connection for changing.
+
+Reports that use a [schema](schemas.md) also show a schema selector here.

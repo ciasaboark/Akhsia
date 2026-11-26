@@ -53,7 +53,7 @@ layout.
 | **Manage Connections** | Opens the list of connections. See [Connections](../connections/index.md). |
 | **Connect** | Connects to the database that the report uses. |
 | **Disconnect** | Closes that connection. |
-| **Connection Info** | Shows the details of the report's connection. |
+| **Connection Info** | Listed in the menu, but does not do anything yet. To see a connection's details, use **Manage Connections**. |
 
 ## Schedule
 
