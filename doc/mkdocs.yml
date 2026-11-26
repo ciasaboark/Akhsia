@@ -137,6 +137,11 @@ nav:
                   - Waterfall: manual/page-set-editor/widgets/charts/waterfall.md
                   - Gauge: manual/page-set-editor/widgets/charts/gauge.md
                   - Scatter: manual/page-set-editor/widgets/charts/scatter.md
+      - Scheduling:
+          - Overview: manual/scheduling/index.md
+          - Creating a schedule: manual/scheduling/creating-a-schedule.md
+          - Managing schedules: manual/scheduling/managing-schedules.md
+          - Running in the background: manual/scheduling/running-in-the-background.md
       - Templates:
           - Overview: manual/templates/index.md
           - Creating a template: manual/templates/creating-a-template.md
