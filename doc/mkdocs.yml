@@ -137,6 +137,9 @@ nav:
                   - Waterfall: manual/page-set-editor/widgets/charts/waterfall.md
                   - Gauge: manual/page-set-editor/widgets/charts/gauge.md
                   - Scatter: manual/page-set-editor/widgets/charts/scatter.md
+      - Exporting and printing:
+          - Overview: manual/exporting-and-printing/index.md
+          - Printing: manual/exporting-and-printing/printing.md
       - Scheduling:
           - Overview: manual/scheduling/index.md
           - Creating a schedule: manual/scheduling/creating-a-schedule.md
@@ -146,5 +149,6 @@ nav:
           - Overview: manual/templates/index.md
           - Creating a template: manual/templates/creating-a-template.md
           - Editing a template: manual/templates/editing-a-template.md
+      - Keyboard shortcuts: manual/keyboard-shortcuts.md
   - Installation:
       - install/index.md

@@ -14,6 +14,7 @@ manual is the place to come back to when you want to know what something does.
 | [Reports](reports/index.md) | Creating, editing, saving, opening and sharing reports, and importing reports from Cognos |
 | [Page sets](page-sets/index.md) | The Page Layout, and adding, selecting and saving the page sets of a report |
 | [The page set editor](page-set-editor/index.md) | Designing a page, and each kind of widget that you can put on it |
+| [Exporting and printing](exporting-and-printing/index.md) | Writing PDF, Excel and CSV files, and printing pages |
 | [Scheduling](scheduling/index.md) | Running reports by themselves, and keeping Akhsia available to do it |
 | [Templates](templates/index.md) | Keeping page designs, and creating and editing them |
 
@@ -26,3 +27,5 @@ Akhsia keeps your work in three kinds of file:
 | `.akh` | A report |
 | `.akt` | A template: a page design that you can use again in other reports |
 | `.akc` | A connection that has been exported, so that it can be imported on another computer |
+
+See also the [keyboard shortcuts](keyboard-shortcuts.md).
