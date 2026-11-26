@@ -1,11 +1,11 @@
 # Charts
 
-A **Chart** widget draws the data of a query as a picture: lines, bars, slices, a dial. It makes a trend, a share or an outlier
-visible at a glance, which a table of numbers does not.
+A **Chart** widget draws data as a picture: lines, bars, slices, a dial. It makes a trend, a share or an outlier visible at a
+glance, which a table of numbers does not.
 
-A chart is a widget like the others, so it is placed, sized and aligned as described in [Page widgets](../index.md). This
-section describes what is particular to charts: the types, the data that they read, their parts, and how their settings are
-inherited.
+A chart is a widget like the others: you place, size and align it as described in [Page widgets](../index.md). This page
+describes what all charts have in common. Each [chart type](#the-chart-types) then has a page of its own, with an example and
+every one of its parts and settings.
 
 ![A page with a bar chart, selected in the page set editor](images/widget-chart-editor.png)
 
@@ -36,67 +36,56 @@ The tutorial walks through a bar chart, in [Add a chart](../../../../tutorial/6-
 | [Gauge Chart](gauge.md) | One number, or several, on a dial. |
 | [Scatter Chart](scatter.md) | Points placed by two numbers, with an optional third for their size. |
 
-## Series and data
+## What all charts have in common
 
-A **series** is one set of data on the chart. A bar chart with one series draws one bar for each month. Under **Series** in the
-chart's settings, select **+ Add** to add one, the pencil beside a series to edit it, the eye to show or hide it, and the trash
-can to remove it.
+### Data comes from series
 
-The series window has three tabs: **Series**, **Data** and **Preview**.
+A chart has no data of its own. It draws its **series**, and each series reads **one query** of the report. A chart with no
+series has nothing to draw, and a series whose query has been deleted is left without data.
 
-### The Series tab
+Every kind of chart works this way, though some give the series another name:
 
-![The Series tab of the series window](images/chart-series-series-tab.png)
-
-| Setting | What it does |
+| Chart type | What a series is called |
 | --- | --- |
-| **Name (optional)** | The name that the legend shows for the series. Without one, the series is named after its values. |
-| **Query** | The query whose result the series draws. Each series chooses its own, so one chart can combine different queries. |
+| Line, Area, Bar, Horizontal Bar, Histogram, Heatmap, Treemap, Funnel, Radar, Waterfall, Scatter | **Series** (as in **Line Series** or **Bar Series**) |
+| Pie | **Pie Ring**: each series is one ring |
+| Gauge | **Gauge Value**: each series is one number on the dial |
 
-### The Data tab
+Because every series chooses its own query, one chart can bring together data from different queries. The **Page Components**
+list shows which queries a chart reads. A chart that reads one query is listed as `Bar Chart <Query 1>`, and one that reads
+several as `Bar Chart <2 queries>`.
 
-![The Data tab of the series window](images/chart-series-data-tab.png)
+A chart is drawn from the current results of its queries. When the report is refreshed, or its prompts are answered again, the
+chart is drawn again with the new data.
 
-On the left are the **Fields**: the columns of the query, each with its type, *text* or *number*. Drag a field into one of the
-boxes on the right, or use the box's menu. The boxes depend on the [chart type](#the-chart-types): each type's page lists what
-it asks for. For a bar chart:
+### Series ask for columns
 
-| Box | What it holds |
-| --- | --- |
-| **X axis** | The labels along the bottom, such as a month. Required. Its **Format** options say how a value is written. |
-| **Y axis** | The numbers to draw. Required. A column that is not a number can only be counted. |
-| **Combine rows** | How rows that share a category become one value: **As is**, **Sum**, **Average**, **Minimum**, **Maximum** or **Count**. |
-| **Side** | Whether the numbers are measured on the **Left** or the **Right** axis, so that two series of different sizes can share a chart. |
-| **Group by** | Draws one bar, line or shape for each different value of a field. |
+For each series, you say which column of the query plays each part. The parts, called *boxes* on the **Data** tab, depend on the
+chart type: a line chart needs the labels along the bottom and the numbers to draw, a heatmap needs the columns, the rows and
+the value of each cell. Each type's page lists them. Most have a **Group by** box, which splits one series into several.
 
-### Filters
+### The parts of a chart
 
-Below the boxes you can limit the data to the rows that you want:
+Under the chart in the **Page Components** list are its parts. Every chart has a **Title** and a **Series** part, and the other
+parts depend on the type:
 
-- **Filters** list the values of a field with a check box beside each. Only the rows whose value is ticked are drawn. **Search
-  values** finds one in a long list, **Include new values** decides whether a value that appears later is drawn, and **Clear
-  Filters** removes them.
-- **Advanced filters** keep the values that pass rules, such as *starts with*, *greater than* or *this week*. Select **Add a
-  rule**, choose a column and a rule, and switch on **Ignore case** for text. **Clear rules** removes them.
+| Chart type | Series is called | Parts |
+| --- | --- | --- |
+| [Line Chart](line.md) | Line Series | Title, Legend, Axes (X Axis, Y Axis), Grid, Data Labels |
+| [Area Chart](area.md) | Area Series | Title, Legend, Axes (X Axis, Y Axis), Areas, Grid, Data Labels |
+| [Bar Chart](bar.md) | Bar Series | Title, Legend, Axes (X Axis, Y Axis), Bars, Grid, Data Labels |
+| [Horizontal Bar Chart](horizontal-bar.md) | Bar Series | Title, Legend, Axes (X Axis, Y Axis), Bars, Grid, Data Labels |
+| [Histogram](histogram.md) | Histogram Series | Title, Legend, Axes (X Axis, Y Axis), Bins, Grid |
+| [Pie Chart](pie.md) | Pie Ring | Title, Legend, Pie, Data Labels |
+| [Funnel Chart](funnel.md) | Funnel Series | Title, Legend, Funnel, Data Labels |
+| [Heatmap](heatmap.md) | Heatmap Series | Title, Axes (X Axis, Y Axis), Heatmap |
+| [Treemap](treemap.md) | Treemap Series | Title, Legend, Treemap |
+| [Radar Chart](radar.md) | Radar Series | Title, Legend, Y Axis, Radar |
+| [Waterfall Chart](waterfall.md) | Waterfall Series | Title, Axes (X Axis, Y Axis), Bars, Grid, Data Labels |
+| [Gauge Chart](gauge.md) | Gauge Value | Title, Legend, Gauge, Data Labels |
+| [Scatter Chart](scatter.md) | Scatter Series | Title, Legend, Axes (X Axis, Y Axis), Scatter, Grid |
 
-### The Preview tab
-
-Shows how the chart will look with the data that you have chosen, before you apply it.
-
-### Entries
-
-When a series uses **Group by**, each different value becomes an *entry*: one region's line, one slice of a pie. Entries are
-listed under their series in the **Page Components** list. Select one to set its own **Colour**, give it a **Label (optional)**
-for the legend, hide it, or change its line settings. A list of all the entries of a series, including ones whose value has
-gone from the data, can also be opened; an entry that is no longer in the data can be deleted there.
-
-Some series have **Keep the current colours**, which gives each entry now in the
-data the colour that it has, so the colours stay put when values come and go.
-
-## The parts of a chart
-
-Under the chart in the **Page Components** list are its parts. Which ones there are depends on the chart type. The parts that
-most charts have are:
+The common parts are:
 
 | Part | What it is |
 | --- | --- |
@@ -107,16 +96,14 @@ most charts have are:
 | **Data Labels** | The values written on the data. |
 | **Series** | The data that is drawn. Each series is listed under it. |
 
-and each type adds its own, such as **Bars**, **Areas**, **Pie** or **Gauge**. Select a part to see its settings on the right.
+Select a part to see its settings on the right. Under the settings of every part is a **Reset style** button, which takes away
+every value that you set on that part.
 
 ![The Axes part of a bar chart, and the list of the chart's parts](images/chart-axes.png)
 
-Under the settings of every part is a **Reset style** button, which takes away every value that you set on that part, so that it
-goes back to what it inherits.
-
 ### The settings of the chart itself
 
-Select the chart itself, at the top of its list of parts, for the settings of the whole chart:
+Select the chart itself, at the top of its list of parts, for the settings of the whole chart. Every chart has:
 
 | Setting | What it does |
 | --- | --- |
@@ -126,7 +113,8 @@ Select the chart itself, at the top of its list of parts, for the settings of th
 | **Background** | The color behind the chart. |
 | **Border** | An outline around the chart. |
 
-Line and area charts, and radar charts, also have a **Line width** here, for every line in the chart.
+Line, area and radar charts also have a **Line width** here, for every line in the chart. A chart also has the settings that
+every widget has: its position, its size and its origin.
 
 ## Where a setting's value comes from
 
@@ -160,6 +148,59 @@ own takes the nearest one above it.
 ![The Series part, with its highlights](images/chart-series-component.png)
 
 If no value is set on any level, the theme's default is used.
+
+## Series and data
+
+Under **Series** in the chart's settings, select **+ Add** to add a series, the pencil beside a series to edit it, the eye to
+show or hide it, and the trash can to remove it. The series window has three tabs: **Series**, **Data** and **Preview**.
+
+### The Series tab
+
+![The Series tab of the series window](images/chart-series-series-tab.png)
+
+| Setting | What it does |
+| --- | --- |
+| **Name (optional)** | The name that the legend shows for the series. Without one, the series is named after its values. |
+| **Query** | The query whose result the series draws. |
+
+### The Data tab
+
+![The Data tab of the series window](images/chart-series-data-tab.png)
+
+On the left are the **Fields**: the columns of the query, each with its type, *text* or *number*. Drag a field into one of the
+boxes on the right, or use the box's menu. For a bar chart:
+
+| Box | What it holds |
+| --- | --- |
+| **X axis** | The labels along the bottom, such as a month. Required. Its **Format** options say how a value is written. |
+| **Y axis** | The numbers to draw. Required. A column that is not a number can only be counted. |
+| **Combine rows** | How rows that share a category become one value: **As is**, **Sum**, **Average**, **Minimum**, **Maximum** or **Count**. Every type has it except the scatter chart, where each row is a point. |
+| **Side** | Whether the numbers are measured on the **Left** or the **Right** axis, so that two series of different sizes can share a chart. |
+| **Group by** | Draws one bar, line or shape for each different value of a field. |
+
+### Filters
+
+Below the boxes you can limit the data to the rows that you want:
+
+- **Filters** list the values of a field with a check box beside each. Only the rows whose value is ticked are drawn. **Search
+  values** finds one in a long list, **Include new values** decides whether a value that appears later is drawn, and **Clear
+  Filters** removes them.
+- **Advanced filters** keep the values that pass rules, such as *starts with*, *greater than* or *this week*. Select **Add a
+  rule**, choose a column and a rule, and switch on **Ignore case** for text. **Clear rules** removes them.
+
+### The Preview tab
+
+Shows how the chart will look with the data that you have chosen, before you apply it.
+
+### Entries
+
+When a series uses **Group by**, each different value becomes an *entry*: one region's line, one slice of a pie. Entries are
+listed under their series in the **Page Components** list. Select one to set its own **Colour**, give it a **Label (optional)**
+for the legend, hide it, or change its line settings. A list of all the entries of a series, including ones whose value has
+gone from the data, can also be opened; an entry that is no longer in the data can be deleted there.
+
+Some series have **Keep the current colours**, which gives each entry now in the data the colour that it has, so the colours stay
+put when values come and go.
 
 ## The chart types in detail
 
