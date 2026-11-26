@@ -1,8 +1,10 @@
 # Table Layout settings
 
-The appearance of the table can also be changed in the settings. Choose **Edit** > **Preferences**, or press
+The appearance of the table on the screen is set here. Choose **Edit** > **Preferences**, or press
 {{ key:preferences }}, and select **Table Layout**. These settings are about how the table is shown on the screen. They do not
 change the page designs that you print or export.
+
+![The Table Layout settings](images/prefs-table-layout.png)
 
 | Group | Setting | What it does |
 | --- | --- | --- |
