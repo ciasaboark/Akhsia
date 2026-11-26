@@ -73,7 +73,7 @@ def page(T):
     s += f"To add one, choose **{T['ui']}** under **Chart type** in the [settings of a chart](index.md#adding-a-chart).\n\n"
     s += "## What it needs from the data\n\nOn the **Data** tab of the series window, drag the columns of the query into these boxes:\n\n| Box | Required | What it holds |\n| --- | --- | --- |\n"
     for r in T['roles']: s += f"| **{r[0]}** | {r[1]} | {r[2]} |\n"
-    s += "\nSee [Series and data](index.md#series-and-data) for the other settings on that tab: **Combine rows**, **Filters** and **Advanced filters**.\n\n"
+    s += "\nSee [Series and data](series-and-data.md) for the other settings on that tab: **Combine rows**, **Filters** and **Advanced filters**.\n\n"
     if len(T['examples']) > 1:
         s += "## More examples\n\n"
         for n, ex in enumerate(T['examples'][1:], 2):
@@ -81,7 +81,7 @@ def page(T):
     if T['notes']:
         s += "## Good to know\n\n" + ''.join(f"- {n}\n" for n in T['notes']) + "\n"
     # components
-    s += f"## The parts of a {T['ui'].lower()}\n\nThe **Page Components** list shows these parts under the chart. Select one to change its settings.\n\n"
+    s += f"## The parts of a {T['ui'].lower()}\n\nThe **Page Components** list shows these parts under the chart. Select one to change its settings. How a setting gets its value is explained in [Styling a chart](styling-a-chart.md#where-a-settings-value-comes-from).\n\n"
     both_axes = ('XAxis' in comps or 'XValueAxis' in comps) and 'YAxis' in comps
     listing = []
     for c in comps:

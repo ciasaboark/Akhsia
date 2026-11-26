@@ -5,7 +5,7 @@ This page describes the ordinary steps of building a page: adding widgets, placi
 ## Begin with a design
 
 You rarely need to start from nothing. When you [add a page set](../page-sets/adding-a-page-set.md), begin with a standard
-template or one of your own. It already has a title, the date, a table and a page number, and you change what you want. To
+[template](../templates/index.md) or one of your own. It already has a title, the date, a table and a page number, and you change what you want. To
 begin from an empty page, choose **Start with a blank page →**.
 
 ## Add a widget
@@ -62,8 +62,8 @@ To avoid moving a finished widget by accident, right-click it and choose **Lock*
 
 ## Check the result
 
-Leave the editor with the **X** at the left of its title. The page set opens in the page viewer, which shows the pages as they will
-be printed, with the real data. To see how a page set looks with different data, change the answer to a prompt with
+Leave the editor with the **X** at the left of its title. The [page set](../page-sets/index.md) opens in the page viewer, which shows the pages as they will
+be printed, with the real data. To see how a page set looks with different data, change the answer to a [prompt](../reports/prompts.md) with
 {{ key:show-prompt }}.
 
 Because a table can continue over several pages, look at all of them before you print. See [Tables that span several

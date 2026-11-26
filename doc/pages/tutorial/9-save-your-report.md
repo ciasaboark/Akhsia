@@ -1,6 +1,6 @@
 # Step 9: Save your report
 
-Saving keeps the report, including its query, its connection and its page design, so that you can open it again later.
+Saving keeps the report, including its [query](../manual/reports/queries.md), its [connection](../manual/connections/index.md) and its page design, so that you can open it again later.
 
 ## Save the report
 
@@ -30,9 +30,9 @@ choose **Open Report** on the start page. Akhsia opens the report and runs its q
 ## What next?
 
 You now have a PDF of the sales data, and a saved report that can make it again. If the numbers are needed regularly, say
-every Monday, you could open the report each week, answer the date prompt and export a fresh PDF.
+every Monday, you could open the report each week, answer the date [prompt](../manual/reports/prompts.md) and export a fresh PDF.
 
-A better way is to let Akhsia do that work. You can schedule the report to run automatically, and have the PDF waiting
+A better way is to let Akhsia do that work. You can [schedule](../manual/scheduling/index.md) the report to run automatically, and have the PDF waiting
 for you each time.
 
 [Continue to Step 10: Run the report on a schedule](10-run-on-a-schedule.md){ .md-button }

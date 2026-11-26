@@ -1,7 +1,7 @@
 # Saving, opening and sharing reports
 
-A report is saved in a file with the `.akh` extension. The file holds the whole report: its information, its queries, its
-prompts and its page designs, including the images that you have embedded. It does not hold the data itself.
+A report is saved in a file with the `.akh` extension. The file holds the whole report: its information, its [queries](queries.md), its
+[prompts](prompts.md) and its page designs, including the images that you have embedded. It does not hold the data itself.
 
 ## Save a report
 
@@ -33,7 +33,7 @@ sees the results of their own queries, run against their own database.
 
 !!! note "The connection must have the same name"
 
-    A report remembers the *name* of its connection, not the database itself. For the report to run, the other person needs a
+    A report remembers the *name* of its [connection](../connections/index.md), not the database itself. For the report to run, the other person needs a
     connection with the same name as yours, such as **Sample Shop**, that points to their own copy of the data.
 
     If they do not have one, Akhsia warns them when they open the report: **This report pulls data from the database

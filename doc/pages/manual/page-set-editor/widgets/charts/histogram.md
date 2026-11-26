@@ -17,7 +17,7 @@ On the **Data** tab of the series window, drag the columns of the query into the
 | **Values** | Yes | The numbers to count into ranges. Every row is one value, and the column must be numeric. |
 | **Group by** | No | Draws a histogram of its own for each different value. |
 
-See [Series and data](index.md#series-and-data) for the other settings on that tab: **Combine rows**, **Filters** and **Advanced filters**.
+See [Series and data](series-and-data.md) for the other settings on that tab: **Combine rows**, **Filters** and **Advanced filters**.
 
 ## More examples
 
@@ -40,7 +40,7 @@ See [Series and data](index.md#series-and-data) for the other settings on that t
 
 ## The parts of a histogram
 
-The **Page Components** list shows these parts under the chart. Select one to change its settings.
+The **Page Components** list shows these parts under the chart. Select one to change its settings. How a setting gets its value is explained in [Styling a chart](styling-a-chart.md#where-a-settings-value-comes-from).
 
 **Title**, **Legend**, **Axes**, with **X Axis** and **Y Axis** under it, **Bins**, **Grid** and **Series**.
 

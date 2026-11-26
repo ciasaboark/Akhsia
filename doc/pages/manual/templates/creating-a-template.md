@@ -1,6 +1,6 @@
 # Creating a template
 
-There are two ways to make a template. You can build one from scratch, or you can keep a page set that you have already
+There are two ways to make a [template](index.md). You can build one from scratch, or you can keep a [page set](../page-sets/index.md) that you have already
 designed.
 
 ## From a page set that you have designed

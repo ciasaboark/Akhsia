@@ -1,12 +1,12 @@
 # Safe Mode
 
-Akhsia is built to **read** data and present it. It is not designed to run queries that add, change or delete data. **Safe Mode**
+Akhsia is built to **read** data and present it. It is not designed to run [queries](queries.md) that add, change or delete data. **Safe Mode**
 is the safeguard that keeps a report to reading, and it is switched on for every new report.
 
 !!! danger "Do not use Akhsia to change data"
 
     A query that adds, updates or deletes rows runs **every time** the report refreshes: when you open it, press Refresh, answer its
-    prompts again, or when a [schedule](../scheduling/index.md) runs it. A query that inserts rows will insert them again each time,
+    [prompts](prompts.md) again, or when a [schedule](../scheduling/index.md) runs it. A query that inserts rows will insert them again each time,
     and leave duplicates. A query that deletes or updates rows will remove or change data each time, and it cannot be taken back.
 
     Use the tools that were made for changing data, such as your database's own client or a script, where you decide when a change
@@ -45,7 +45,7 @@ statements. The report is marked so that you cannot forget:
 ## Another layer: read-only connections
 
 Safe Mode works on the query. A [read-only connection](../connections/managing-connections.md#read-only-connections) works on the
-database, and is the stronger protection when the database supports it. A report that cannot write because its connection is
+database, and is the stronger protection when the database supports it. A report that cannot write because its [connection](../connections/index.md) is
 read-only is safe even if its query is not. The two together are the best protection.
 
 ## If a query is refused

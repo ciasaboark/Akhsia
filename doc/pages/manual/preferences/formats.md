@@ -5,9 +5,9 @@ Choose **Edit** > **Preferences**, or press {{ key:preferences }}, and select **
 ![The Formats settings](images/prefs-formats.png)
 
 These settings control how values are formatted in the **Table Layout**. They are not set per column there: every column of the
-Table Layout follows them.
+[Table Layout](../table-layout/index.md) follows them.
 
-They are also the **defaults** for the **Query Table** widgets on your page sets. In the page set editor, each column of a Query Table
+They are also the **defaults** for the **Query Table** [widgets](../page-set-editor/widgets/index.md) on your [page sets](../page-sets/index.md). In the [page set editor](../page-set-editor/index.md), each column of a [Query](../reports/queries.md) Table
 can override a default with a format of its own. A column set to **Default** follows the rules here, so changing them here changes
 it. A column with a format of its own ignores them, and only that column is affected. See
 [Query Table](../page-set-editor/widgets/query-table.md#data-type-and-format).

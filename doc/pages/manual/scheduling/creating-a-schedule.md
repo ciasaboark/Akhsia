@@ -3,7 +3,7 @@
 Choose **Schedule** > **Scheduled Jobs**, and select **New Schedule**. The **New Schedule** window has three tabs: **Report**,
 **Schedule** and **Output**. Fill in each, and select **Save Schedule**.
 
-**Save Schedule** stays unavailable until the schedule has a name, a report, and an existing folder to write to. Hold the pointer
+**Save Schedule** stays unavailable until the [schedule](index.md) has a name, a report, and an existing folder to write to. Hold the pointer
 over it to see what is missing.
 
 ## The Report tab
@@ -99,7 +99,7 @@ it off to run all of them, even if they write to the same file.
 | **File Format** | **Excel Workbook**, **CSV** or **PDF**. |
 | **Export raw values** | Writes values exactly as the database returned them, instead of using the formats that Akhsia applies. |
 
-An Excel workbook has a worksheet for each query of the report.
+An Excel workbook has a worksheet for each [query](../reports/queries.md) of the report.
 
 **CSV** writes the rows of one query, so it asks which:
 
@@ -111,7 +111,7 @@ An Excel workbook has a worksheet for each query of the report.
 | **CSV Separator** | What goes between values: **Comma**, **Tab**, **Semicolon** or **Pipe**. |
 | **Include CSV column headers** | Writes the column names as the first row. |
 
-**PDF** writes the report's pages, so it asks which page sets to include. A report with no page layout cannot be written as a PDF.
+**PDF** writes the report's pages, so it asks which [page sets](../page-sets/index.md) to include. A report with no page layout cannot be written as a PDF.
 
 ![The Output tab, writing a PDF](images/sched-editor-output-pdf.png)
 
@@ -129,7 +129,7 @@ Select the gear button beside **Page sets** to choose them. They are all include
 
 ### Filename templates
 
-A filename template is a name with placeholders in it, which are replaced for each run. Select the information button beside it for the list.
+A filename [template](../templates/index.md) is a name with placeholders in it, which are replaced for each run. Select the information button beside it for the list.
 
 ![The filename template help](images/sched-filename-help.png)
 
@@ -139,7 +139,7 @@ A filename template is a name with placeholders in it, which are replaced for ea
 | `${hour}`, `${minute}`, `${second}` | The parts of the time of the run |
 | `${date}` | The date of the run |
 | `${time}` | The time of the run |
-| `${schema}` | The selected schema |
+| `${schema}` | The selected [schema](../connections/schemas.md) |
 
 For example, `sales-${date}.pdf` makes a new file each day. Enter only a filename: the folder is chosen separately, and a path is not
 allowed.

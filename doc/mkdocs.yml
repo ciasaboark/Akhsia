@@ -89,7 +89,8 @@ nav:
   - User Manual:
       - Overview: manual/index.md
       - The main window:
-          - manual/main-window/index.md
+          - Overview: manual/main-window/index.md
+          - The menus: manual/main-window/menus.md
       - Connections:
           - Overview: manual/connections/index.md
           - Adding and managing connections: manual/connections/managing-connections.md
@@ -126,6 +127,8 @@ nav:
               - Query Table: manual/page-set-editor/widgets/query-table.md
               - Charts:
                   - Overview: manual/page-set-editor/widgets/charts/index.md
+                  - Series and data: manual/page-set-editor/widgets/charts/series-and-data.md
+                  - Styling a chart: manual/page-set-editor/widgets/charts/styling-a-chart.md
                   - Line: manual/page-set-editor/widgets/charts/line.md
                   - Area: manual/page-set-editor/widgets/charts/area.md
                   - Bar: manual/page-set-editor/widgets/charts/bar.md

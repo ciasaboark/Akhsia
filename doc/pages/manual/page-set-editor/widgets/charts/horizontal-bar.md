@@ -18,7 +18,7 @@ On the **Data** tab of the series window, drag the columns of the query into the
 | **Values** | Yes | The numbers to draw. A column that is not a number can only be counted. |
 | **Group by** | No | Draws one bar for each different value of a field. |
 
-See [Series and data](index.md#series-and-data) for the other settings on that tab: **Combine rows**, **Filters** and **Advanced filters**.
+See [Series and data](series-and-data.md) for the other settings on that tab: **Combine rows**, **Filters** and **Advanced filters**.
 
 ## More examples
 
@@ -37,7 +37,7 @@ See [Series and data](index.md#series-and-data) for the other settings on that t
 
 ## The parts of a horizontal bar chart
 
-The **Page Components** list shows these parts under the chart. Select one to change its settings.
+The **Page Components** list shows these parts under the chart. Select one to change its settings. How a setting gets its value is explained in [Styling a chart](styling-a-chart.md#where-a-settings-value-comes-from).
 
 **Title**, **Legend**, **Axes**, with **X Axis** and **Y Axis** under it, **Bars**, **Grid**, **Data Labels** and **Series**.
 

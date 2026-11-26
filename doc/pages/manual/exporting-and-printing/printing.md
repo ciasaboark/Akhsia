@@ -1,6 +1,6 @@
 # Printing
 
-Printing sends the pages of the Page Layout to a printer.
+Printing sends the pages of the [Page Layout](../page-sets/index.md#page-layout-and-table-layout) to a printer.
 
 1. Choose **View** > **Page Layout**.
 2. Choose **File** > **Print**, or press {{ key:print }}, or select the print button on the toolbar.

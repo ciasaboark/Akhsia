@@ -1,16 +1,16 @@
 # Step 5: Lay out the page
 
-The Table Layout is the place for raw data. It is the right choice when you only need to look at the results, export them
+The [Table Layout](../manual/table-layout/index.md) is the place for raw data. It is the right choice when you only need to look at the results, export them
 to a CSV or XLSX file, or copy values and paste them into another program. To share a report, you design a printable page
 for it. In this step you will start from a ready-made design, add the shop's logo, and style the table. It will be the
-second page set of the finished report: the table of sales, as it comes out of the query.
+second [page set](../manual/page-sets/index.md) of the finished report: the table of sales, as it comes out of the [query](../manual/reports/queries.md).
 
 ## Choose a page design
 
 1. Choose **View** > **Page Layout**, or press {{ key:page-layout }}.
 
     Akhsia offers to **Create a printable page layout**. You can start with a blank page, or with one of the standard
-    templates: **US Letter, portrait**, **11 x 17, landscape** and **A4, portrait**.
+    [templates](../manual/templates/index.md): **US Letter, portrait**, **11 x 17, landscape** and **A4, portrait**.
 
     ![The Page Layout start screen, with three standard templates](images/13-page-layout-start.png)
 

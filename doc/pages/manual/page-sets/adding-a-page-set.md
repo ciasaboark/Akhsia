@@ -1,7 +1,7 @@
 # Adding a page set
 
 1. Choose **View** > **Page Layout**, or press {{ key:page-layout }}.
-2. Select **Add Page Set**. In a report that has no page sets yet, the **Page Layout** shows the same choices on its start
+2. Select **Add Page Set**. In a report that has no [page sets](index.md) yet, the **Page Layout** shows the same choices on its start
    page, under **Create a printable page layout**.
 
    The **New Page Set** window opens.
@@ -28,7 +28,7 @@ If you start with a blank page, the window asks for the size of the page:
 
 Select **← Back to templates** to return to the choices of templates.
 
-A blank page set has no widgets, and its margins are set to start with: you can change them afterwards. New page sets are named **Page Set 2**, **Page Set 3** and
+A blank page set has no [widgets](../page-set-editor/widgets/index.md), and its margins are set to start with: you can change them afterwards. New page sets are named **Page Set 2**, **Page Set 3** and
 so on, and you can rename them.
 
 ## Changing a page set afterwards

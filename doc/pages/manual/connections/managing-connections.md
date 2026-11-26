@@ -1,6 +1,6 @@
 # Adding and managing connections
 
-Choose **Connection** > **Manage Connections** to open the list of connections. You can also open it from the start page.
+Choose **Connection** > **Manage Connections** to open the list of [connections](index.md). You can also open it from the start page.
 
 ![The Manage Connections window, showing the Sample Shop connection](images/connections-list.png)
 
@@ -32,7 +32,7 @@ user name and password. The **Advanced Properties** tab holds the driver's other
 
 ![The Add Connection window for an ODBC connection](images/connections-add-odbc.png)
 
-If the database has schemas, which are named groups of tables, select **This database supports schemas**. A report can then
+If the database has [schemas](schemas.md), which are named groups of tables, select **This database supports schemas**. A report can then
 be limited to the schemas that you want.
 
 ### Read-only connections
@@ -43,7 +43,7 @@ details, as **Read Only** or **Allow writes**.
 
 A report only reads data: it asks the database a question and shows the answer. You will rarely need to switch **Allow
 writes** on, and it is safest to leave it off. A connection that cannot write cannot change your database by accident, however
-a query is written.
+a [query](../reports/queries.md) is written.
 
 How firmly a connection is held to read-only depends on its type:
 
@@ -68,8 +68,6 @@ accidental change.
 Select a connection and then **Test Connection**. Akhsia tries to reach the database and tells you whether it could.
 **Connection valid** means that it did. If it could not, the message says why, such as a file that has moved or a password
 that was refused.
-
-![The result of testing a connection](images/connections-test-valid.png)
 
 ## Edit, clone and delete
 

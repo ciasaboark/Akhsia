@@ -1,7 +1,7 @@
 # Importing Cognos reports
 
-Akhsia can read reports made with Cognos Impromptu, and turn them into Akhsia reports. The import recovers the queries and
-the prompts. It does not recreate the page design, so you design the pages in Akhsia.
+Akhsia can read reports made with Cognos Impromptu, and turn them into Akhsia reports. The import recovers the [queries](queries.md) and
+the [prompts](prompts.md). It does not recreate the page design, so you design the pages in Akhsia.
 
 ## What can be imported
 
@@ -16,7 +16,7 @@ the prompts. It does not recreate the page design, so you design the pages in Ak
 2. Choose an `.iqd` or `.imr` file.
 
 Akhsia creates a new report from it. The report's description says which file it was imported from. Check the queries, give
-the report a connection, and save it as an `.akh` file.
+the report a [connection](../connections/index.md), and save it as an `.akh` file.
 
 ## What to expect
 

@@ -18,14 +18,14 @@ save the PDF for you.
 
     !!! note "The schedule keeps a frozen copy"
 
-        Akhsia keeps a frozen copy of the report with the schedule, so changing the original later does not change what
+        Akhsia keeps a frozen copy of the report with the [schedule](../manual/scheduling/index.md), so changing the original later does not change what
         the schedule produces.
 
         If you do improve the report, reopen the schedule: select it in the **Scheduled Jobs** window, select the menu
         button at the end of its row, and choose **Set Run Options / Edit**. On the **Report** tab, select **Choose
         Report…** again and choose the new version of the report. From then on, the schedule uses that version.
 
-4. Under **Set prompt parameters**, select the gear button. Nobody will be there to answer the date prompt when the report
+4. Under **Set prompt parameters**, select the gear button. Nobody will be there to answer the date [prompt](../manual/reports/prompts.md) when the report
    runs, so you answer it now: the date `2025-03-01` is used on every run. If you would rather have the date worked out on
    each run, tick **Automatic**. Select **Done**.
 

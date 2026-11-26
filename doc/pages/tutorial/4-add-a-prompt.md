@@ -3,7 +3,7 @@
 Look again at the table of results. It begins with January and February, but Harbor Street Goods starts its fiscal year
 in March. Those two months belong to the previous year, and they should not be in this report.
 
-You could change the query every time the dates change. A better way is to let the report **ask** for the date. A request for a
+You could change the [query](../manual/reports/queries.md) every time the dates change. A better way is to let the report **ask** for the date. A request for a
 value that a report makes each time it runs is called a **prompt**.
 
 ## Open the report for editing

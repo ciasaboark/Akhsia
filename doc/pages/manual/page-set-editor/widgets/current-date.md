@@ -1,6 +1,6 @@
 # Current Date
 
-The **Current Date** widget prints the date, and the time, at which the report was produced. The page of a report that is
+The **Current Date** [widget](index.md) prints the date, and the time, at which the report was produced. The page of a report that is
 printed or exported on Monday morning says so.
 
 ![The settings of a Current Date widget](images/widget-current-date.png)

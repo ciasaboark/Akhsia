@@ -1,6 +1,6 @@
 # The Table Layout
 
-The **Table Layout** shows the result of a query as a table, as the database returned it. It is the layout to use when you
+The **Table Layout** shows the result of a [query](../reports/queries.md) as a table, as the database returned it. It is the layout to use when you
 only need to look at the data, when you want to export it to a CSV or XLSX file, or when you want to copy values and paste
 them into another program. It is also where you check that a query returns what you expect, before you design a page for it.
 
@@ -65,4 +65,4 @@ Three options in the **View** menu change how the table looks. Each is switched 
 
 ## Table Layout settings
 
-The fonts, alternating row colors and minimap of the table are set in Preferences. See [Table Layout settings](../preferences/table-layout.md).
+The fonts, alternating row colors and minimap of the table are set in [Preferences](../preferences/index.md). See [Table Layout settings](../preferences/table-layout.md).

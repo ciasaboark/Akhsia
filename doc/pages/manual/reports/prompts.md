@@ -1,6 +1,6 @@
 # Prompts
 
-A **prompt** lets a report ask for a value each time it runs. Instead of writing a date, a region or a limit into a query,
+A **prompt** lets a report ask for a value each time it runs. Instead of writing a date, a region or a limit into a [query](queries.md),
 you let the query use a prompt, and whoever runs the report supplies the value.
 
 A report that shows the sales since a date is a good example. The query refers to the prompt, and Akhsia shows a small
@@ -117,7 +117,7 @@ the report as it was.
 
 ## Prompts in scheduled reports
 
-A report that is run by a schedule has nobody there to answer its prompts. When you
+A report that is run by a [schedule](../scheduling/index.md) has nobody there to answer its prompts. When you
 [schedule a report](../../tutorial/10-run-on-a-schedule.md), you decide in advance what each prompt is answered with:
 
 - **A fixed value**, which is used on every run.

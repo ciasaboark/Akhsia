@@ -17,7 +17,7 @@ On the **Data** tab of the series window, drag the columns of the query into the
 | **Tiles** | Yes | The name of each tile. |
 | **Values** | Yes | How much each tile holds, which is its area. A column that is not a number can only be counted. |
 
-See [Series and data](index.md#series-and-data) for the other settings on that tab: **Combine rows**, **Filters** and **Advanced filters**.
+See [Series and data](series-and-data.md) for the other settings on that tab: **Combine rows**, **Filters** and **Advanced filters**.
 
 ## More examples
 
@@ -31,7 +31,7 @@ See [Series and data](index.md#series-and-data) for the other settings on that t
 
 ## The parts of a treemap
 
-The **Page Components** list shows these parts under the chart. Select one to change its settings.
+The **Page Components** list shows these parts under the chart. Select one to change its settings. How a setting gets its value is explained in [Styling a chart](styling-a-chart.md#where-a-settings-value-comes-from).
 
 **Title**, **Legend**, **Treemap** and **Series**.
 

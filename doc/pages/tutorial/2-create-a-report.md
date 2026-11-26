@@ -25,7 +25,7 @@ The title, author and description are also stored in the PDF that you will creat
 
 1. Select the **Query** tab.
 2. Next to **Connection**, choose **Sample Shop**. Akhsia sets the **SQL Variant** to **SQLite** to match.
-3. Click in the editor and enter this query. To save typing, use the copy button at the top right of the box and paste it
+3. Click in the editor and enter this [query](../manual/reports/queries.md). To save typing, use the copy button at the top right of the box and paste it
    in.
 
     ```sql
@@ -55,7 +55,7 @@ can run it.
 
 !!! note "The Prompts tab"
 
-    A prompt lets a report ask for a value, such as a date, each time it runs. You will leave it empty for now and add a prompt in [Step 4](4-add-a-prompt.md).
+    A [prompt](../manual/reports/prompts.md) lets a report ask for a value, such as a date, each time it runs. You will leave it empty for now and add a prompt in [Step 4](4-add-a-prompt.md).
 
 ## Create the report
 

@@ -16,4 +16,4 @@ change the page designs that you print or export.
 | | **Sensitivity** | Adjusts how readily **Show Diff** marks a change. It is available when **Show Diff** is on. |
 
 The **Show Minimap**, **Freeze Headers** and **Show Row Numbers** options are in the View menu, because you often change them
-as you work. Preferences has other sections too, which the manual describes in its own section on settings.
+as you work. [Preferences](index.md) has other sections too, which the manual describes in its own section on settings.

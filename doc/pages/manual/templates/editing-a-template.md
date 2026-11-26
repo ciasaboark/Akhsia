@@ -1,12 +1,12 @@
 # Editing a template
 
-Open the **Manage Templates** window, hold the pointer over a template, and select **Edit**. The template opens in an editor
+Open the **Manage Templates** window, hold the pointer over a [template](index.md), and select **Edit**. The template opens in an editor
 window of its own, next to the report that you are working on.
 
 ![The template editor](images/template-editor.png)
 
 The editor is the same as the [page set editor](../page-set-editor/index.md): the **Page Components** on the left, the page in
-the middle, and the settings of what you select on the right. Everything described there, from adding widgets to the toolbar
+the middle, and the settings of what you select on the right. Everything described there, from adding [widgets](../page-set-editor/widgets/index.md) to the toolbar
 that helps you line them up, works here too.
 
 ## Differences from the page set editor
@@ -53,5 +53,5 @@ If the template was deleted while you had it open, Akhsia says so and suggests *
 
 ## Changing a template does not change reports
 
-A page set that was made from a template is its own copy. Changing the template afterwards does not alter page sets that you
+A [page set](../page-sets/index.md) that was made from a template is its own copy. Changing the template afterwards does not alter page sets that you
 already made from it, and changing a page set does not alter the template.

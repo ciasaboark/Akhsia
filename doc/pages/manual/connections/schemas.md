@@ -25,7 +25,7 @@ and choose the schema that the report uses. See [Queries](../reports/queries.md#
 
 ## Turning schemas on for a connection
 
-Schemas are a setting of a connection. For an [ODBC connection](managing-connections.md#odbc-connections), tick **This database
+Schemas are a setting of a [connection](index.md). For an [ODBC connection](managing-connections.md#odbc-connections), tick **This database
 supports schemas**. A **Schema** tab appears next to **Connection**. SQLite connections do not have it.
 
 ![The Schema tab of the Add Connection window](images/schema-add-tab.png)
@@ -51,8 +51,8 @@ schema. Then:
 - The **status bar** shows a **schema selector**, a drop-down beside the connection's name, listing the enabled schemas, with a
   check mark beside the one in use. Choose another to run the report against that schema. The report counts as changed, and is refreshed at once.
 - If a connection has no schemas, or no query uses the marker, the selector is not shown.
-- The Table Layout, the page layouts and the exports show the data of the selected schema.
-- Where Akhsia shows the database of a query, such as in the [Database Name](../page-set-editor/widgets/database-name.md) widget,
+- The [Table Layout](../table-layout/index.md), the page layouts and the exports show the data of the selected schema.
+- Where Akhsia shows the database of a query, such as in the [Database Name](../page-set-editor/widgets/database-name.md) [widget](../page-set-editor/widgets/index.md),
   the connection is followed by the schema in brackets, such as `Warehouse [main]`.
 - The schema that is selected is saved with the report, so the report opens on it again.
 

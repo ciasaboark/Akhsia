@@ -1,11 +1,11 @@
 # Running in the background
 
-A schedule only runs while Akhsia is running. This page describes the settings that help it stay available, and what to expect when
+A [schedule](index.md) only runs while Akhsia is running. This page describes the settings that help it stay available, and what to expect when
 you close it.
 
 ## The scheduler settings
 
-The master switch, the tray icon and starting at login are in Preferences. See [Scheduler settings](../preferences/scheduler.md).
+The master switch, the tray icon and starting at login are in [Preferences](../preferences/index.md). See [Scheduler settings](../preferences/scheduler.md).
 
 ## The system tray
 

@@ -1,6 +1,6 @@
 # Image
 
-An **Image** widget places a picture on the page, such as a company logo.
+An **Image** [widget](index.md) places a picture on the page, such as a company logo.
 
 ![The settings of an Image widget](images/widget-image.png)
 

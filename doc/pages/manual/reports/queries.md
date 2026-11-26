@@ -17,8 +17,8 @@ Query names must be different from each other.
 
 ### More than one query
 
-A report can have as many queries as it needs. Each table or chart in a report's pages chooses the query that it shows, so
-one report can bring together data from different tables, or even from different databases. In the Table Layout, each
+A report can have as many queries as it needs. Each table or [chart](../page-set-editor/widgets/charts/index.md) in a report's pages chooses the query that it shows, so
+one report can bring together data from different tables, or even from different databases. In the [Table Layout](../table-layout/index.md), each
 query has its own tab at the bottom of the window.
 
 ## The query editor
@@ -27,7 +27,7 @@ Select a query to edit its SQL on the right.
 
 At the top of the editor are three controls:
 
-- **Connection** is the connection that this query uses. Each query chooses its own, so queries in one report can read
+- **Connection** is the [connection](../connections/index.md) that this query uses. Each query chooses its own, so queries in one report can read
   from different databases. To use a connection that someone else chose, change it here.
 - **SQL Variant** is the dialect of SQL that the query is written in, such as **SQLite**. Akhsia uses it to check your SQL
   and to suggest names as you type.

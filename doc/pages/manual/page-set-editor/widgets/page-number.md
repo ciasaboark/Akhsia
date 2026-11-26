@@ -1,6 +1,6 @@
 # Page Number
 
-The **Page Number** widget prints the number of the page. Put it once in a page set, usually at the bottom, and every page of
+The **Page Number** [widget](index.md) prints the number of the page. Put it once in a [page set](../../page-sets/index.md), usually at the bottom, and every page of
 the set is numbered.
 
 ![The settings of a Page Number widget](images/widget-page-number.png)

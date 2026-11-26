@@ -19,7 +19,7 @@ On the **Data** tab of the series window, drag the columns of the query into the
 | **Size** | No | A number that sets how big each point is, which makes a bubble chart. Numeric. |
 | **Group by** | No | Draws a set of points, in a color of its own, for each different value. |
 
-See [Series and data](index.md#series-and-data) for the other settings on that tab: **Combine rows**, **Filters** and **Advanced filters**.
+See [Series and data](series-and-data.md) for the other settings on that tab: **Combine rows**, **Filters** and **Advanced filters**.
 
 ## More examples
 
@@ -42,7 +42,7 @@ See [Series and data](index.md#series-and-data) for the other settings on that t
 
 ## The parts of a scatter chart
 
-The **Page Components** list shows these parts under the chart. Select one to change its settings.
+The **Page Components** list shows these parts under the chart. Select one to change its settings. How a setting gets its value is explained in [Styling a chart](styling-a-chart.md#where-a-settings-value-comes-from).
 
 **Title**, **Legend**, **Axes**, with **X Axis** and **Y Axis** under it, **Scatter**, **Grid** and **Series**.
 

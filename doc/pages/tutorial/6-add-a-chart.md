@@ -1,7 +1,7 @@
 # Step 6: Add a chart
 
-The first page shows the numbers, but a chart shows the shape of the year at a glance: which months were strong, and which
-were quiet. In this step you will add a second page set with a chart on it, and move it to the front.
+The first page shows the numbers, but a [chart](../manual/page-set-editor/widgets/charts/index.md) shows the shape of the year at a glance: which months were strong, and which
+were quiet. In this step you will add a second [page set](../manual/page-sets/index.md) with a chart on it, and move it to the front.
 
 ## Add a page set from a blank page
 
@@ -29,7 +29,7 @@ The new page set is called **Page Set 2**. It starts out empty, so you decide ex
 A chart needs data. Under **Series**, select **+ Add**. The **Add Bar Series** window opens.
 
 1. On the **Series** tab, enter `Sales` as the **Name**, and choose **Query 1** as the **Query**.
-2. Select the **Data** tab. It lists the columns of the query on the left: `month`, `orders` and `sales`.
+2. Select the **Data** tab. It lists the columns of the [query](../manual/reports/queries.md) on the left: `month`, `orders` and `sales`.
 3. Set the **X axis**, the labels along the bottom, to `month`.
 4. Set the **Y axis**, the numbers that are drawn, to `sales`.
 

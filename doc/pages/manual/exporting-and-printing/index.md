@@ -26,7 +26,7 @@ A longer export shows a progress window, which you can cancel. Akhsia remembers 
 
 ![The PDF tab](images/export-pdf.png)
 
-A PDF holds the report's printable pages, as the Page Layout shows them. The window lists the report's page sets:
+A PDF holds the report's printable pages, as the Page Layout shows them. The window lists the report's [page sets](../page-sets/index.md):
 
 - Clear the check box of a page set to leave it out.
 - Under a page set's name, enter the pages to include, such as `1` or `1, 3, 5-10`. Leave it empty for all of its pages.
@@ -35,7 +35,7 @@ A PDF holds the report's printable pages, as the Page Layout shows them. The win
 
 The title, author and description of the report are stored in the PDF as its document properties.
 
-If the report has widgets that this version of Akhsia cannot draw, it asks **Continue without these widgets in the output?**
+If the report has [widgets](../page-set-editor/widgets/index.md) that this version of Akhsia cannot draw, it asks **Continue without these widgets in the output?**
 first. The widgets are left out of the PDF, and stay in the report.
 
 A report that has no page sets, or whose data has not been fetched, cannot be exported as a PDF. Akhsia says **No pages to
@@ -45,7 +45,7 @@ output**.
 
 ![The XLSX tab](images/export-xlsx.png)
 
-An XLSX file is an Excel workbook with a worksheet for each query of the report.
+An XLSX file is an Excel workbook with a worksheet for each [query](../reports/queries.md) of the report.
 
 | Option | What it does |
 | --- | --- |
@@ -58,7 +58,7 @@ An XLSX file is an Excel workbook with a worksheet for each query of the report.
 
 ![The CSV tab](images/export-csv.png)
 
-A CSV file holds the rows of **one query**: the one whose tab is selected at the bottom of the Table Layout. Choose the tab
+A CSV file holds the rows of **one query**: the one whose tab is selected at the bottom of the [Table Layout](../table-layout/index.md). Choose the tab
 before you open the export window.
 
 | Option | What it does |
@@ -69,8 +69,6 @@ before you open the export window.
 | **Encoding** | **UTF-8**, **UTF-16** or **ASCII**. |
 | **Include Byte Order Marker** | Adds a marker at the start of the file, which helps Excel to recognize its encoding. |
 | **Export Raw Values** | Writes the data exactly as returned, ignoring the formats of Akhsia. |
-
-![The delimiter choices](images/export-csv-delimiter.png)
 
 ## Formats of values
 

@@ -1,6 +1,6 @@
 # Text
 
-A **Text** widget is a piece of text that you write: a heading, a note, a caption, a line of explanation.
+A **Text** [widget](index.md) is a piece of text that you write: a heading, a note, a caption, a line of explanation.
 
 ![The settings of a Text widget](images/widget-text.png)
 

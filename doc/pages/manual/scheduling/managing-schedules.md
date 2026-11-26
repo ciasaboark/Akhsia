@@ -1,6 +1,6 @@
 # Managing schedules
 
-The **Scheduled Jobs** window ( **Schedule** > **Scheduled Jobs**) is where you look after your schedules and see what they have done.
+The **Scheduled Jobs** window ( **Schedule** > **Scheduled Jobs**) is where you look after your [schedules](index.md) and see what they have done.
 
 ## The Schedules tab
 

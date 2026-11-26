@@ -2,13 +2,13 @@
 
 The sales table fits comfortably on one page, but not every table does. When a table has more rows than fit on a page,
 Akhsia continues it on the next page. When it has more columns than fit across, Akhsia continues it on a sheet beside
-the first one. In this step you will see both, with a second query that returns the shop's shipments.
+the first one. In this step you will see both, with a second [query](../manual/reports/queries.md) that returns the shop's shipments.
 
 ## Add a second query
 
 The sample database has a table of shipments: one row for each parcel that the shop sent, with 15 columns of details such
-as the carrier, the weight and the cost. A report can have more than one query. Each table or chart on a page chooses the
-query that it shows, so a single page set can draw on several of them.
+as the carrier, the weight and the cost. A report can have more than one query. Each table or [chart](../manual/page-set-editor/widgets/charts/index.md) on a page chooses the
+query that it shows, so a single [page set](../manual/page-sets/index.md) can draw on several of them.
 
 1. Choose **Report** > **Edit Report**, or press {{ key:edit-report }}, and select the **Query** tab.
 2. Above the list of queries, select **+**. A second query, **Query 2**, is added.
@@ -22,7 +22,7 @@ query that it shows, so a single page set can draw on several of them.
 
     ![Query 2, which returns every shipment](images/27-new-query.png)
 
-4. Select **Apply Changes**. The report asks for its date again, because the prompt belongs to the whole report. Only
+4. Select **Apply Changes**. The report asks for its date again, because the [prompt](../manual/reports/prompts.md) belongs to the whole report. Only
    the first query uses the answer. Select **Run Report**.
 
 ## Add a page set for the shipments
@@ -50,7 +50,7 @@ Then select **+** and choose **Page Number**. It is placed under the table, in t
 
 ![The shipments table, filling its page, with the next sheet beginning on the right](images/28-shipments-editor.png)
 
-The second sheet is there because this page set has a Query Table that is too wide for one page. The first sheet has
+The second sheet is there because this page set has a [Query Table](../manual/page-set-editor/widgets/query-table.md) that is too wide for one page. The first sheet has
 room for ten of the table's 15 columns, so Akhsia continues the other five on a sheet beside it. The editor shows the
 sheets next to each other, so that you can see the whole table.
 
@@ -71,7 +71,7 @@ Select the **X** next to **Editing 'Page Set 3'** to leave the editor. The page 
 The table is **2 pages** tall: 36 of the 50 shipments fit on the first page, and the other 14 continue on the second.
 It is also two sheets wide, because the 15 columns do not fit across one sheet. That makes four sheets in all.
 
-The sheets are numbered in reading order: from left to right, and then from top to bottom. The Page Number that you added
+The sheets are numbered in reading order: from left to right, and then from top to bottom. The [Page Number](../manual/page-set-editor/widgets/page-number.md) that you added
 prints **Page 1** and **Page 2** on the sheets of the first row, and **Page 3** and **Page 4** on the second. In the PDF
 the numbers carry on from the page sets before this one, so the shipments are pages 3 to 6.
 

@@ -1,6 +1,6 @@
 # Report Title
 
-The **Report Title** widget shows the title of the report, so that a page always carries the name that the report has. If you
+The **Report Title** [widget](index.md) shows the title of the report, so that a page always carries the name that the report has. If you
 rename the report, the widget follows.
 
 ![The settings of a Report Title widget](images/widget-report-title.png)

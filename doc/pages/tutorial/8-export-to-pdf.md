@@ -1,6 +1,6 @@
 # Step 8: Export to PDF
 
-There are two ways to get your page sets onto paper or to someone else.
+There are two ways to get your [page sets](../manual/page-sets/index.md) onto paper or to someone else.
 
 - **Print** sends them straight from Akhsia to a printer. While the Page Layout is showing, choose **File** > **Print**,
   or press {{ key:print }}, and choose a printer in the print window.
@@ -36,7 +36,7 @@ For a longer report, a progress window shows how far the export has got, and you
 
 ## The finished PDF
 
-The PDF has the pages that you designed, in the order that the page sets are listed: first the chart page, with the shop's
+The PDF has the pages that you designed, in the order that the page sets are listed: first the [chart](../manual/page-set-editor/widgets/charts/index.md) page, with the shop's
 logo in the middle, then the table of sales with its logo, its date and its page number, and then the shipments. Their
 four sheets come last, in reading order: across the first page, and then across the second.
 
@@ -49,8 +49,8 @@ document properties. Most PDF viewers show them in a **Properties** or **Documen
 
 The other two formats are for working with the data, not for printing:
 
-- **CSV** writes the rows of a single query, for use in other programs. A report with several queries shows a tab for
-  each one at the bottom of the Table Layout, such as **Query 1** and **Query 2**. Akhsia exports the query whose tab is
+- **CSV** writes the rows of a single [query](../manual/reports/queries.md), for use in other programs. A report with several queries shows a tab for
+  each one at the bottom of the [Table Layout](../manual/table-layout/index.md), such as **Query 1** and **Query 2**. Akhsia exports the query whose tab is
   selected, so choose the tab you want before you choose **File** > **Export**.
 - **XLSX** writes an Excel workbook with one worksheet for each query in the report.
 

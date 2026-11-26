@@ -1,6 +1,6 @@
 # Query Table
 
-A **Query Table** shows the rows that a query returned, as a table on the page. It is the widget that brings the data of a
+A **Query Table** shows the rows that a [query](../../reports/queries.md) returned, as a table on the page. It is the [widget](index.md) that brings the data of a
 report onto its pages.
 
 ## Choosing the query
@@ -96,7 +96,7 @@ If Autodetect guesses wrong, or a column holds numbers or dates stored as text, 
 #### Format
 
 Choosing a type shows the formats available for it. The first is **Default**: the column follows the application's rules for that
-type, which you set in [Formats settings](../../preferences/formats.md). The same settings format the Table Layout, where columns
+type, which you set in [Formats settings](../../preferences/formats.md). The same settings format the [Table Layout](../../table-layout/index.md), where columns
 cannot be changed one by one. Choose another format and the column uses it instead, whatever the application default is. The change
 applies to that column only.
 

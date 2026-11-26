@@ -1,6 +1,6 @@
 # Moving connections to another computer
 
-A connection can be written to a file, so that you can give it to a colleague or keep a copy. The file has the `.akc`
+A [connection](index.md) can be written to a file, so that you can give it to a colleague or keep a copy. The file has the `.akc`
 extension.
 
 ## Export a connection

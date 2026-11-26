@@ -1,6 +1,6 @@
 # The page set editor
 
-The **page set editor** is where you design a page set: where you put the widgets of a page, and how they look.
+The **page set editor** is where you design a [page set](../page-sets/index.md): where you put the widgets of a page, and how they look.
 
 To open it, select a page set in the Page Layout and select **Edit Page Set**, or right-click the page set and choose **Edit
 Page Set**. The title of the editor, such as **Editing 'US Letter, portrait'**, names the page set that you are working on.
@@ -26,7 +26,7 @@ The editor has three parts, and a toolbar above them.
 | **Snap objects to the page margin guides** | Makes a widget that you move or resize jump to the margins. |
 | **Snap objects to the page grid** | Makes it jump to the lines of the grid. |
 | **Snap moving and resizing objects to nearby edges** | Makes it jump to the edges of the other widgets. |
-| **Save as Template** | Saves the page set as a template. See [Saving a page set as a template](../page-sets/saving-as-a-template.md). |
+| **Save as Template** | Saves the page set as a [template](../templates/index.md). See [Saving a page set as a template](../page-sets/saving-as-a-template.md). |
 
 ## Working in the editor
 

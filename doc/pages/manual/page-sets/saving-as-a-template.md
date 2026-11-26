@@ -1,11 +1,11 @@
 # Saving a page set as a template
 
-A page set that took some work to design can be kept as a **template**, so that you can start other reports from it. A
-template holds the design, without the data.
+A [page set](index.md) that took some work to design can be kept as a **template**, so that you can start other reports from it. A
+[template](../templates/index.md) holds the design, without the data.
 
 1. Select the page set in the list.
 2. Select **Save As Template** in the panel on the right, or right-click the page set and choose **Save As Template…**. In the
-   page set editor, the **Save as Template** button at the top right does the same.
+   [page set editor](../page-set-editor/index.md), the **Save as Template** button at the top right does the same.
 
    The **Save as Template** window opens.
 
@@ -21,7 +21,7 @@ Templates are saved with the `.akt` extension, and they appear in the window whe
 
 ## What the window shows
 
-On the left is a preview of the template. In its tables, the columns from your query are replaced with placeholders, because a
+On the left is a preview of the template. In its tables, the columns from your [query](../reports/queries.md) are replaced with placeholders, because a
 template has no data.
 
 On the right:
@@ -34,4 +34,4 @@ On the right:
 
 **Changes** lists what Akhsia alters when it makes the template. A template is a design without data, so the page set and its
 tables are **unlinked from Query 1**, and the columns that came from the query are removed. Everything else is kept: the
-widgets, their positions, colors, borders and images that were embedded.
+[widgets](../page-set-editor/widgets/index.md), their positions, colors, borders and images that were embedded.

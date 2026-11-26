@@ -1,6 +1,6 @@
 # Selecting a page set
 
-Every page set of a report is shown in two places: the **page set list**, where you manage them, and the **page viewer**,
+Every [page set](index.md) of a report is shown in two places: the **page set list**, where you manage them, and the **page viewer**,
 where you look at the pages of one.
 
 ## In the page set list
@@ -25,7 +25,7 @@ At the bottom of the panel are three buttons:
 | Button | What it does |
 | --- | --- |
 | **Edit Page Set** | Opens the [page set editor](../page-set-editor/index.md). |
-| **Save As Template** | Saves the design as a template. See [Saving a page set as a template](saving-as-a-template.md). |
+| **Save As Template** | Saves the design as a [template](../templates/index.md). See [Saving a page set as a template](saving-as-a-template.md). |
 | **Delete Page Set** | Removes the page set from the report. |
 
 You can also right-click a card to open a menu with the same three commands: **Edit Page Set**, **Save As Template…** and

@@ -1,7 +1,7 @@
 # Step 1: Connect to the sample database
 
 Every report starts with data. In Akhsia, a **connection** tells the program where your data is kept. This step creates a
-connection to the sample database.
+[connection](../manual/connections/index.md) to the sample database.
 
 The sample database is an SQLite file, which is a complete database stored in a single file. It holds five tables of
 information about the shop: its customers, its products, its orders, the items in each order, and the shipments that
