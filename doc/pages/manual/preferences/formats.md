@@ -4,9 +4,15 @@ Choose **Edit** > **Preferences**, or press {{ key:preferences }}, and select **
 
 ![The Formats settings](images/prefs-formats.png)
 
-Formats decide how values are written in the Table Layout, in tables on printed pages, and in exports that do not use **Export Raw
-Values**. Each kind of value has its own group. Where a group has a **Sample**, it shows an example and the result of your choice,
-so you can see the effect as you change it.
+These are the **default formatting rules** for the whole application. They decide how each kind of value is written in the Table
+Layout, in the tables of the page layouts, and in exports that do not use **Export Raw Values**.
+
+A default can be **overridden at the column level**. In the page set editor, each column of a Query Table has its own format
+setting. A column set to **Default** follows the rules here, so changing them here changes every such column. A column with a format
+of its own ignores these rules, and only that column is affected. See [Query Table](../page-set-editor/widgets/query-table.md).
+
+Each kind of value has its own group below. Where a group has a **Sample**, it shows an example and the result of your choice, so
+you can see the effect as you change it.
 
 | Group | What you choose |
 | --- | --- |
@@ -22,8 +28,3 @@ so you can see the effect as you change it.
 A custom **Pattern** is written with letters for the parts of a date or time. Select the question-mark button beside it for the
 reference window, which lists every part with examples. If a pattern is not valid, the **Sample** says so and shows which format is
 used in its place until you fix it.
-
-!!! note "Formats and the page designs"
-
-    A table column in the page set editor can have a format of its own, or **Default**, which inherits the one set here. A format set on a column applies to that column only;
-    the Formats settings are the default for everything else.

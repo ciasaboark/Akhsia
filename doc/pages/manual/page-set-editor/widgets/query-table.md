@@ -65,6 +65,16 @@ At the bottom of the settings:
 A column has the same font and color settings as a header cell, for the cells beneath it. **Apply Style to All Body Columns**
 copies this column's style to every other column.
 
+### Data type and format
+
+A column has a **Data** section with a **Data Type** and a **Format**. The data type is **Autodetect**, which has nothing more to set,
+or one of **String**, **Number**, **Boolean**, **Date**, **Time**, **Date-Time** or **Duration**. Choosing a type shows the formats
+available for it.
+
+The first format choice is **Default**. A column set to **Default** follows the application's rules for that type, which you set in
+[Formats settings](../../preferences/formats.md). Choose another format and the column uses it instead, whatever the application
+default is. The change applies to that column only.
+
 ### Borders
 
 Select the table itself and look at **Borders**. There are four separate borders, each switched on or off, with its own color,
