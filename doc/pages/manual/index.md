@@ -15,6 +15,7 @@ manual is the place to come back to when you want to know what something does.
 | [Page sets](page-sets/index.md) | The Page Layout, and adding, selecting and saving the page sets of a report |
 | [The page set editor](page-set-editor/index.md) | Designing a page, and each kind of widget that you can put on it |
 | [Exporting and printing](exporting-and-printing/index.md) | Writing PDF, Excel and CSV files, and printing pages |
+| [Preferences](preferences/index.md) | The settings of Akhsia: formats, author, analytics |
 | [Scheduling](scheduling/index.md) | Running reports by themselves, and keeping Akhsia available to do it |
 | [Templates](templates/index.md) | Keeping page designs, and creating and editing them |
 

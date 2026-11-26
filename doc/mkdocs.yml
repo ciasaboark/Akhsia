@@ -149,6 +149,8 @@ nav:
           - Overview: manual/templates/index.md
           - Creating a template: manual/templates/creating-a-template.md
           - Editing a template: manual/templates/editing-a-template.md
+      - Preferences:
+          - manual/preferences/index.md
       - Keyboard shortcuts: manual/keyboard-shortcuts.md
   - Installation:
       - install/index.md
