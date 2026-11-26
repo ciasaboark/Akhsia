@@ -67,13 +67,38 @@ copies this column's style to every other column.
 
 ### Data type and format
 
-A column has a **Data** section with a **Data Type** and a **Format**. The data type is **Autodetect**, which has nothing more to set,
-or one of **String**, **Number**, **Boolean**, **Date**, **Time**, **Date-Time** or **Duration**. Choosing a type shows the formats
-available for it.
+Every value that a query returns has a **data type**: a number, a date, text, and so on. The type decides how Akhsia writes the
+value, for example whether `1234.5` is shown as `1,234.50` and whether `2025-03-01` follows your [date format](../../preferences/formats.md).
+Each column of a Query Table has a **Data** section with a **Data Type** and a **Format**.
 
-The first format choice is **Default**. A column set to **Default** follows the application's rules for that type, which you set in
-[Formats settings](../../preferences/formats.md); the same settings format the Table Layout, where columns cannot be changed one by one. Choose another format and the column uses it instead, whatever the application
-default is. The change applies to that column only.
+#### Autodetect
+
+The data type starts as **Autodetect**, which has nothing more to set. Akhsia then works out the type for you:
+
+1. If the database reports a type for the column, Akhsia **uses the type that the database returned**.
+2. If the database gave no type information, Akhsia makes a **best effort guess** from the values themselves. It looks at a sample
+   of the column's values, and only gives the column a type if they all agree. A column of identifiers such as `00123`, whose leading
+   zeros matter, stays text.
+
+For most columns this is right, and you do not need to change it.
+
+#### Choosing a type yourself
+
+If Autodetect guesses wrong, or a column holds numbers or dates stored as text, choose **Number**, **Date**, **Time**, **Date-Time**,
+**Duration**, **Boolean** or **String**. Akhsia then **attempts to convert** (*coerce*) every value to that type.
+
+!!! warning "A conversion might not be possible"
+
+    Choosing a type does not change the data, and a value cannot always be converted: the word `unknown` is not a number, and a
+    time of day is not a date. A value that cannot be converted is **shown as it was returned**, not as an error. If a column looks
+    unformatted after you chose a type, check that its values really are of that type.
+
+#### Format
+
+Choosing a type shows the formats available for it. The first is **Default**: the column follows the application's rules for that
+type, which you set in [Formats settings](../../preferences/formats.md). The same settings format the Table Layout, where columns
+cannot be changed one by one. Choose another format and the column uses it instead, whatever the application default is. The change
+applies to that column only.
 
 ### Borders
 

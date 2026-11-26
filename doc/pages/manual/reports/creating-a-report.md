@@ -31,8 +31,8 @@ to [add a prompt](../../tutorial/4-add-a-prompt.md).
 
 ## Safe Mode
 
-**Safe Mode** is a check box at the top of the window. It is switched on by default. In Safe Mode, Akhsia rejects any query
-that would change what is stored in the database, so a report can only read data.
+**Safe Mode** is a check box at the top of the window, and it is switched on to begin with. It keeps the report to reading data.
+See [Safe Mode](safe-mode.md) for what it does, and why it should stay on.
 
 ## Create the report
 

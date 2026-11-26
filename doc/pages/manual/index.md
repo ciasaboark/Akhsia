@@ -10,14 +10,14 @@ manual is the place to come back to when you want to know what something does.
 | --- | --- |
 | [The main window](main-window/index.md) | The menus, the toolbar, the layouts and the status bar |
 | [Connections](connections/index.md) | Telling Akhsia where your data is kept, and moving connections between computers |
-| [The Table Layout](table-layout/index.md) | Looking at the results of a query, copying them, and the table's settings |
 | [Reports](reports/index.md) | Creating, editing, saving, opening and sharing reports, and importing reports from Cognos |
+| [The Table Layout](table-layout/index.md) | Looking at the results of a query, copying them, and the table's settings |
 | [Page sets](page-sets/index.md) | The Page Layout, and adding, selecting and saving the page sets of a report |
 | [The page set editor](page-set-editor/index.md) | Designing a page, and each kind of widget that you can put on it |
-| [Exporting and printing](exporting-and-printing/index.md) | Writing PDF, Excel and CSV files, and printing pages |
-| [Preferences](preferences/index.md) | The settings of Akhsia: formats, author, analytics |
-| [Scheduling](scheduling/index.md) | Running reports by themselves, and keeping Akhsia available to do it |
 | [Templates](templates/index.md) | Keeping page designs, and creating and editing them |
+| [Exporting and printing](exporting-and-printing/index.md) | Writing PDF, Excel and CSV files, and printing pages |
+| [Scheduling](scheduling/index.md) | Running reports by themselves, and keeping Akhsia available to do it |
+| [Preferences](preferences/index.md) | The settings of Akhsia: formats, author, analytics |
 
 ## The files Akhsia uses
 

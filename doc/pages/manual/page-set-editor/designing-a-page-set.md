@@ -45,9 +45,12 @@ The toolbar above the page has buttons that make placing things easier. Switch t
 
 ## Arrange the widgets
 
-Widgets can overlap, and the one that is in front hides the ones behind it. To change the order, right-click a widget and use
-**Stacking**: **Bring to Front**, **Raise**, **Lower** or **Send to Back**. The up and down arrows above the **Page Components**
-list do the same for the selected widget.
+Widgets can overlap, and the one that is in front hides the ones behind it. How far forward a widget is, is its **z-index**, which
+follows the order of the **Page Components** list: the widget at the top is in front. See
+[Which widget is in front](widgets/index.md#which-widget-is-in-front).
+
+To change the order, move the selected widget up or down with the arrows above the list, or right-click it and use **Stacking**:
+**Bring to Front**, **Raise**, **Lower** or **Send to Back**.
 
 To avoid moving a finished widget by accident, right-click it and choose **Lock**. **Unlock** frees it again.
 

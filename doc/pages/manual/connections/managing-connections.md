@@ -60,7 +60,7 @@ How firmly a connection is held to read-only depends on its type:
 
 Akhsia has a second safeguard of its own, which does not depend on the driver. Every report has a **Safe Mode**, which is on
 by default and which rejects any query that would change the database. Read more about it under
-[Safe Mode](../reports/queries.md#safe-mode). Together, a read-only connection and Safe Mode protect your data from an
+[Safe Mode](../reports/safe-mode.md). Together, a read-only connection and Safe Mode protect your data from an
 accidental change.
 
 ## Test a connection

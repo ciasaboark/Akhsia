@@ -35,16 +35,30 @@ At the top of the editor are three controls:
 
 ### Writing SQL
 
-The editor colors the SQL as you write it, numbers the lines, and suggests the names of tables and columns. A line under the
-editor tells you whether the SQL is valid, or what is wrong with it.
+The editor helps you write SQL in three ways.
 
-To find text in the query, press {{ key:find }} to open the find bar. It can also replace text, but only plain text: it
-does not understand regular expressions.
+**Syntax highlighting.** Keywords, names, numbers and text are shown in different colors, and the lines are numbered, which makes a
+query easier to read.
+
+![A query with syntax highlighting](images/sql-highlighting.png)
+
+**Suggestions.** As you type, the editor suggests the names of tables and columns that the connection has, and SQL keywords.
+Choose a suggestion with the arrow keys and Return, or with the mouse. The suggestions depend on the **SQL Variant**.
+
+![The editor suggesting a table name](images/sql-autocomplete.png)
+
+**Error checking.** Akhsia checks the SQL as you write it. A line under the editor says whether it is valid. When it is not, the
+message says what is wrong and where, and the place is underlined in red.
+
+![A mistake in a query, underlined, with the message under the editor](images/sql-error.png)
+
+To find text in the query, press {{ key:find }} to open the find bar. It can also replace text, but only plain text: it does not
+understand regular expressions.
 
 ### Prompts in a query
 
-A prompt asks for a value each time the report runs. A query uses the answer by name, written between double question marks,
-as in `??start_date??`:
+A [prompt](prompts.md) asks for a value each time the report runs. A query uses the answer by name, written between double
+question marks, as in `??start_date??`:
 
 ```sql
 WHERE o.ordered_on >= ??start_date??
@@ -52,12 +66,31 @@ WHERE o.ordered_on >= ??start_date??
 
 **Insert Prompt** lists the report's prompts, and puts the one that you choose into the query at the cursor.
 
+### The schema variable
+
+`??schema??` is a second marker that is built in. It stands for the [schema](../connections/schemas.md) that the report uses, so
+that one query can read the same tables from different schemas:
+
+```sql
+SELECT name, city
+FROM ??schema??.customers
+ORDER BY name
+```
+
+![A query that uses ??schema??, highlighted as a marker](images/schema-query.png)
+
+Three things to know:
+
+- **`schema` is reserved.** It is the name of this marker, so you cannot create a prompt with it as its variable name.
+- **It only works when schemas are enabled.** The report's connection needs **This database supports schemas** and at least one
+  enabled schema. Without them there is nothing to put in its place.
+- **You choose the schema outside the query.** A schema selector appears in the status bar of a report that uses the marker. See
+  [Schemas](../connections/schemas.md#what-you-see-in-a-report-that-uses-a-schema).
+
 ## Safe Mode
 
-**Safe Mode** is switched on by default. In Safe Mode, Akhsia rejects any query that would change what is stored in the
-database. A report that only reads data is also much safer to run on a schedule, when nobody is there to watch it.
+**Safe Mode** is a check box at the top of the window, and it is on for every new report. It keeps a report to reading data, by
+refusing any query that would add, change or delete it.
 
-!!! note "Reports that run on a schedule"
-
-    Queries that run on a schedule are always checked to make sure that they only read data. A query that fails the check is
-    not run, and the schedule says why.
+Akhsia is not designed to run queries that change data, and switching Safe Mode off is dangerous: such a query runs again every
+time the report refreshes. Read [Safe Mode](safe-mode.md) before you consider it.

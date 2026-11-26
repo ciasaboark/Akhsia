@@ -44,7 +44,7 @@ The list of **Page Components** has a toolbar of its own:
 | Control | What it does |
 | --- | --- |
 | **+** | Adds a widget to the page. See [Designing a page set](designing-a-page-set.md). |
-| The up and down arrows | Move the selected widget up or down the list, which changes which widget is in front of the others. |
+| The up and down arrows | Move the selected widget up or down the list. A widget higher in the list is in front of those below it. |
 
 Each widget is listed with an icon and its name. A table has a branch of its own, which lists its headers and columns, so that
 you can select one.

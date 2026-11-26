@@ -93,16 +93,18 @@ nav:
       - Connections:
           - Overview: manual/connections/index.md
           - Adding and managing connections: manual/connections/managing-connections.md
+          - Schemas: manual/connections/schemas.md
           - Moving connections: manual/connections/moving-connections.md
-      - The Table Layout:
-          - manual/table-layout/index.md
       - Reports:
           - Overview: manual/reports/index.md
           - Creating a report: manual/reports/creating-a-report.md
           - Queries: manual/reports/queries.md
           - Prompts: manual/reports/prompts.md
+          - Safe Mode: manual/reports/safe-mode.md
           - Saving, opening and sharing: manual/reports/saving-opening-and-sharing.md
           - Importing Cognos reports: manual/reports/importing-cognos.md
+      - The Table Layout:
+          - manual/table-layout/index.md
       - Page sets:
           - Overview: manual/page-sets/index.md
           - Adding a page set: manual/page-sets/adding-a-page-set.md
@@ -137,6 +139,10 @@ nav:
                   - Waterfall: manual/page-set-editor/widgets/charts/waterfall.md
                   - Gauge: manual/page-set-editor/widgets/charts/gauge.md
                   - Scatter: manual/page-set-editor/widgets/charts/scatter.md
+      - Templates:
+          - Overview: manual/templates/index.md
+          - Creating a template: manual/templates/creating-a-template.md
+          - Editing a template: manual/templates/editing-a-template.md
       - Exporting and printing:
           - Overview: manual/exporting-and-printing/index.md
           - Printing: manual/exporting-and-printing/printing.md
@@ -145,10 +151,6 @@ nav:
           - Creating a schedule: manual/scheduling/creating-a-schedule.md
           - Managing schedules: manual/scheduling/managing-schedules.md
           - Running in the background: manual/scheduling/running-in-the-background.md
-      - Templates:
-          - Overview: manual/templates/index.md
-          - Creating a template: manual/templates/creating-a-template.md
-          - Editing a template: manual/templates/editing-a-template.md
       - Preferences:
           - Overview: manual/preferences/index.md
           - Reports: manual/preferences/reports.md
