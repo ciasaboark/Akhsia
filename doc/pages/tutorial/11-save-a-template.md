@@ -34,6 +34,6 @@ Its table is not tied to a query yet, so you choose which query of the new repor
 
 ## What next?
 
-You have connected to a database, written a query, made it ask for a date, designed a two-page report with a logo, a
-styled table and a [chart](../manual/page-set-editor/widgets/charts/index.md), produced a PDF, set the report to run by itself, and kept a page design for the next report.
+In this tutorial you connected to a database, wrote a query, and made it ask for a date. You designed a report with a logo, a
+styled table and a [chart](../manual/page-set-editor/widgets/charts/index.md). You produced a PDF, set the report to run by itself, and kept a page design for the next report.
 The [user manual](../manual/index.md) describes everything else that Akhsia can do.

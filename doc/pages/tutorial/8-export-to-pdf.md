@@ -36,9 +36,9 @@ For a longer report, a progress window shows how far the export has got, and you
 
 ## The finished PDF
 
-The PDF has the pages that you designed, in the order that the page sets are listed: first the [chart](../manual/page-set-editor/widgets/charts/index.md) page, with the shop's
-logo in the middle, then the table of sales with its logo, its date and its page number, and then the shipments. Their
-four sheets come last, in reading order: across the first page, and then across the second.
+The PDF has the pages that you designed, in the order that the page sets are listed. First comes the [chart](../manual/page-set-editor/widgets/charts/index.md) page, with the
+shop's logo in the middle. Then comes the table of sales, with its logo, its date and its page number. The shipments come last.
+Their four sheets are in reading order: across the first page, and then across the second.
 
 ![The six pages of the exported PDF](images/32-pdf-result.png)
 

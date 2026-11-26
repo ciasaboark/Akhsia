@@ -13,8 +13,9 @@ A report is made of these parts:
 ## In this section
 
 - [Creating a report](creating-a-report.md): the New Report window, and editing a report afterwards.
-- [Queries](queries.md): writing SQL, using more than one query, and Safe Mode.
+- [Queries](queries.md): writing SQL, using more than one query, and the `??schema??` marker.
 - [Prompts](prompts.md): asking for a value each time a report runs.
+- [Safe Mode](safe-mode.md): how Akhsia keeps a report to reading data, and why it should stay on.
 - [Saving, opening and sharing reports](saving-opening-and-sharing.md): the `.akh` file, and what a colleague needs in order
   to open yours.
 - [Importing Cognos reports](importing-cognos.md): turning Cognos Impromptu files into Akhsia reports.

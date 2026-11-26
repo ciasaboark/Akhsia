@@ -13,6 +13,7 @@ Names must be unique. Akhsia will not let you give two connections the same name
 
 - [Adding and managing connections](managing-connections.md): the Manage Connections window, and testing, editing, cloning
   and deleting a connection.
+- [Schemas](schemas.md): named groups of tables, what databases call them, and how a report uses them.
 - [Moving connections to another computer](moving-connections.md): exporting a connection to an `.akc` file and importing
   it again.
 
