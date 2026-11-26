@@ -36,9 +36,10 @@ sees the results of their own queries, run against their own database.
     A report remembers the *name* of its [connection](../connections/index.md), not the database itself. For the report to run, the other person needs a
     connection with the same name as yours, such as **Sample Shop**, that points to their own copy of the data.
 
-    If they do not have one, Akhsia warns them when they open the report: **This report pulls data from the database
-    connection Sample Shop. This is a connection that we do not have defined.** They can choose **Load Report** anyway. The
-    report will open, but it cannot fetch any data until the connection is dealt with.
+    If they do not have one, Akhsia warns them when they open the report, and asks **Continue loading the report?** They can choose
+    **Load Report** anyway. The report will open, but it cannot fetch any data until the connection is dealt with.
+
+    ![The warning shown when a report's connection is missing](images/missing-connection.png)
 
     There are two ways to deal with it. They can create a connection with that name, or [import one that you export for
     them](../connections/moving-connections.md). Or they can point the report at a connection of their own: in **Report** >

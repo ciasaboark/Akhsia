@@ -31,8 +31,11 @@ edge, or the center.
 
 ### Align a widget
 
-Right-click a widget and choose **Align…** to put it in a corner, along an edge, or in the center, in one step. The window offers
-nine places, and says whether it aligns to the margins or to the edge of the page.
+Right-click a widget and choose **Align…** to put it in a corner, along an edge, or in the center, in one step. The **Align Widget**
+window shows the page with nine places to choose from, and says what the widget will do, such as *Center the widget within the margins*.
+Switch on **Ignore margins** to align to the edge of the page instead.
+
+![The Align Widget window](images/editor-align.png)
 
 ### Snapping and the grid
 

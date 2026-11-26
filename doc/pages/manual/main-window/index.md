@@ -1,6 +1,13 @@
 # The main window
 
-Everything in Akhsia happens in one window. This page describes its parts, and then lists every command in its menus.
+Everything in Akhsia happens in one window. This page describes its parts. [The menus](menus.md) lists every command.
+
+When you start Akhsia, with no report open, the window shows the **start page**. It has three cards: **Add Connection**, to tell Akhsia
+where your data is, **Create Report**, and **Open Report**. Once a report is open, the start page is replaced by the report.
+
+![The start page](images/start-page.png)
+
+A report that is open looks like this:
 
 ![The main window, showing a report in the Table Layout](images/main-window.png)
 
@@ -8,7 +15,7 @@ Everything in Akhsia happens in one window. This page describes its parts, and t
 
 - The **title bar** shows the name of the report that you are working on. An asterisk before the name, as in
   **[\* Monthly Sales]**, means that the report has changes that you have not saved.
-- The **menu bar** holds every command. The sections below list them.
+- The **menu bar** holds every command. See [The menus](menus.md).
 - The **toolbar** has buttons for the commands that you use most: creating, opening, saving and closing a report,
   printing, copying, undoing and redoing, showing a report's [prompts](../reports/prompts.md), and refreshing its data. Hold the pointer over a
   button to see its name.
