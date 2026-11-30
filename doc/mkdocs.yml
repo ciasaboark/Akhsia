@@ -160,7 +160,11 @@ nav:
           - Overview: manual/preferences/index.md
           - Reports: manual/preferences/reports.md
           - Table Layout: manual/preferences/table-layout.md
-          - Formats: manual/preferences/formats.md
+          - Formats:
+              - Overview: manual/preferences/formats.md
+              - Number formats: manual/preferences/formats-numbers.md
+              - Date and time formats: manual/preferences/formats-dates-and-times.md
+              - Other values: manual/preferences/formats-other-values.md
           - Scheduler: manual/preferences/scheduler.md
           - Notifications: manual/preferences/notifications.md
           - Analytics: manual/preferences/analytics.md
