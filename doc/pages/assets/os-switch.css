@@ -1,0 +1,112 @@
+/* Shows each keyboard shortcut for the reader's system. The page holds every version, marked with the systems it is
+   for (data-os-for); the script sets data-os on <html>. With no script, the Windows and Linux version is shown. */
+html[data-os="win"] .os-key:not([data-os-for~="win"]),
+html[data-os="mac"] .os-key:not([data-os-for~="mac"]),
+html[data-os="linux"] .os-key:not([data-os-for~="linux"]),
+html:not([data-os]) .os-key:not([data-os-for~="win"]) {
+  display: none;
+}
+
+/* The keys are a little larger than the theme's default, which is small in a table. */
+.os-key .keys {
+  font-size: 1.1em;
+}
+
+/* The Mac writes its keys without a plus between them, so they are given room instead. The letters keep the theme's
+   key style, so that a key is the same size on every system. The Mac's symbols come from the system font, which has
+   them, a little larger because the monospace font draws them very small. */
+.os-key .keys kbd + kbd {
+  margin-left: 0.4em;
+}
+
+.os-key[data-os-for~="mac"] .keys kbd {
+  min-width: 1.9em;
+  text-align: center;
+}
+
+.os-key[data-os-for~="mac"] .keys kbd.key-symbol {
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-size: 1.15em;
+  line-height: 1.045;
+  min-width: 1.3em;
+  /* The theme's padding is in em, which a larger font would stretch. */
+  padding: 0 0.3em;
+}
+
+/* The switch in the header. */
+.os-switch {
+  display: inline-flex;
+  align-items: center;
+  margin: 0 0.4rem 0 0.2rem;
+  border: 0.05rem solid currentcolor;
+  border-radius: 0.6rem;
+  overflow: hidden;
+  line-height: 1;
+  flex: none;
+}
+
+.os-switch button {
+  all: unset;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.1rem;
+  height: 1.7rem;
+  cursor: pointer;
+  opacity: 0.75;
+}
+
+/* The icons are masks, so that they take the colour of the text around them, in the light and the dark theme. */
+.os-icon {
+  display: block;
+  width: 0.95rem;
+  height: 0.95rem;
+  background-color: currentcolor;
+  -webkit-mask: var(--os-icon) center / contain no-repeat;
+  mask: var(--os-icon) center / contain no-repeat;
+}
+
+.os-icon-win {
+  --os-icon: url("os-windows.png");
+}
+
+.os-icon-mac {
+  --os-icon: url("os-macos.png");
+}
+
+.os-icon-linux {
+  --os-icon: url("os-linux.png");
+}
+
+.os-switch button:hover {
+  opacity: 1;
+}
+
+.os-switch button:focus-visible {
+  outline: 0.1rem solid currentcolor;
+  outline-offset: -0.2rem;
+}
+
+.os-switch button[aria-checked="true"] {
+  opacity: 1;
+  background: var(--md-primary-bg-color);
+  color: var(--md-primary-fg-color);
+}
+
+/* On a phone the title gives way, so that the switch and the search stay whole. */
+@media screen and (max-width: 30em) {
+  .md-header__title {
+    display: none;
+  }
+
+  .os-switch {
+    margin-left: auto;
+  }
+}
+
+@media print {
+  .os-switch {
+    display: none;
+  }
+}
