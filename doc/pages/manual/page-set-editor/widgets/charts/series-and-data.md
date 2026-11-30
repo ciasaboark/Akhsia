@@ -56,6 +56,15 @@ boxes on the right, or use the box's menu. For a bar chart:
 | **Side** | Whether the numbers are measured on the **Left** or the **Right** axis, so that two series of different sizes can share a chart. |
 | **Group by** | Draws one bar, line or shape for each different value of a field. |
 
+### The format of a field
+
+Each box has a **Format** section, closed to begin with. Open it to choose the **Data Type** of the field and how its values are written,
+with the same choices as a column of a [Query Table](../query-table.md#data-type-and-format). The type starts as the one that the database
+reported for the column. For a column with no reported type, Akhsia guesses it from the values. The format starts as **Default**, the
+rule from the [Formats settings](../../../preferences/formats.md). Once a type is set, the title of the section shows it, such as **Format · Date**.
+
+Choose a type yourself when the guess is wrong. A value that cannot be converted to the chosen type is shown as it came.
+
 ## Filters
 
 Below the boxes you can limit the data to the rows that you want:
