@@ -110,6 +110,7 @@ nav:
           - Overview: manual/page-sets/index.md
           - Adding a page set: manual/page-sets/adding-a-page-set.md
           - Selecting a page set: manual/page-sets/selecting-a-page-set.md
+          - The page viewer: manual/page-sets/the-page-viewer.md
           - Saving as a template: manual/page-sets/saving-as-a-template.md
       - The page set editor:
           - Overview: manual/page-set-editor/index.md

@@ -30,6 +30,7 @@ When you print or export the report, its page sets are produced in the order in 
 
 - [Adding a page set](adding-a-page-set.md)
 - [Selecting a page set](selecting-a-page-set.md): in the list, and in the viewer
+- [The page viewer](the-page-viewer.md): zooming, moving around, the minimap and the layouts
 - [Saving a page set as a template](saving-as-a-template.md)
 
 To change what is on a page set, see [The page set editor](../page-set-editor/index.md).

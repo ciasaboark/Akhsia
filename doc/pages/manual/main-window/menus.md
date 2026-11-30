@@ -34,6 +34,8 @@ layout.
 | **Show Minimap** | Shows a small overview of a long table beside it. |
 | **Freeze Headers** | Keeps the column headings in view as you scroll. It is on by default. |
 | **Show Row Numbers** | Numbers the rows of the table. |
+| **Layout** | Switches the page viewer between **Continuous** and **Single Page**. |
+| **Show Page Minimap** | Shows or hides page thumbnails in the page viewer. |
 
 ## Report
 

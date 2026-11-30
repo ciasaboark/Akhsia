@@ -72,18 +72,18 @@ WHERE o.ordered_on >= ??start_date??
 that one query can read the same tables from different schemas:
 
 ```sql
-SELECT name, city
-FROM ??schema??.customers
-ORDER BY name
+SELECT order_id, customer_name, ordered_on, total
+FROM ??schema??.orders
+ORDER BY order_id
 ```
 
-![A query that uses ??schema??, highlighted as a marker](images/schema-query.png)
+![A valid PostgreSQL query using the schema marker to qualify the orders table](images/schema-query.png)
 
 Three things to know:
 
 - **`schema` is reserved.** It is the name of this marker, so you cannot create a prompt with it as its variable name.
-- **It only works when schemas are enabled.** The report's connection needs **This database supports schemas** and at least one
-  enabled schema. Without them there is nothing to put in its place.
+- **It requires an ODBC connection with schemas enabled.** The query's connection needs **This database supports schemas** and
+  at least one enabled schema. For SQLite connections, write table names directly in the SQL.
 - **You choose the schema outside the query.** A schema selector appears in the status bar of a report that uses the marker. See
   [Schemas](../connections/schemas.md#what-you-see-in-a-report-that-uses-a-schema).
 

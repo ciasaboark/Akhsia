@@ -80,7 +80,7 @@ again:
 | --- | --- |
 | **Skip** | Does nothing. The next run is the next one that is due. This is the default. |
 | **Run Last** | Runs only the most recent of the runs that were missed. |
-| **Run All** | Runs every missed run. |
+| **Run All** | Queues up to 50 of the most recent missed runs per schedule. Catch-up runs already queued or running count toward that limit. |
 
 With **Run All** and a file output, **Avoid output collisions** appears. When it is on, which it is to begin with, Akhsia only runs
 the most recent missed job for each output filename, so that a catch-up does not write over the same file again and again. Switch

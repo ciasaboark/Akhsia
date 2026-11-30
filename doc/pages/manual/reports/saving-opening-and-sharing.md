@@ -26,6 +26,9 @@ If a report was made with a newer version of Akhsia, it may contain settings tha
 open it. If you then save it, Akhsia asks **Save using this version?**, because saving may discard those settings. Choose
 **Cancel** to keep the file as it was, or **Save Anyway** if you are sure.
 
+When you print or export a PDF, Akhsia warns you if it cannot draw some widgets. Choose **Continue** to produce the output
+with those widgets omitted. The widgets remain in the report.
+
 ## Sharing a report
 
 You can send an `.akh` file to a colleague. Because the file holds the design of the report and not its data, your colleague

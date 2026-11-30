@@ -53,6 +53,13 @@ the available width, or let you enter a zoom level as a percentage. You can also
 The table shows the data as it was when the query last ran. To run the queries again, choose **Report** > **Refresh**, or
 press {{ key:refresh }}. The time of the last run is in the status bar.
 
+While the queries run, **Fetching Data** shows their progress. Select **Cancel** to stop the fetch. If Akhsia has no data to
+show, select **Refresh** to fetch it, answering any prompts that appear.
+
+If a refresh fails, read the error and select **Retry** after fixing the cause. For example, check your network or VPN if the
+database cannot be reached, or check the connection's file path if a SQLite database is missing. If earlier results are
+available, you can close the error and return to them. Those results are from the earlier run.
+
 ## Options in the View menu
 
 Three options in the **View** menu change how the table looks. Each is switched on or off, and Akhsia remembers the choice.

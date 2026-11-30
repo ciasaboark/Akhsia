@@ -45,8 +45,8 @@ Passwords are masked as you type them.
 
 ![The Add Connection window for an ODBC connection](images/connections-add-odbc.png)
 
-If the database has [schemas](schemas.md), which are named groups of tables, select **This database supports schemas**. A report can then
-be limited to the schemas that you want.
+Use **This database supports schemas** when the ODBC connection is to a database that supports schemas. Akhsia preselects it
+for recognized schema-capable driver names. See [Schemas](schemas.md) for how to enable the schemas a report can use.
 
 #### Snowflake authentication
 

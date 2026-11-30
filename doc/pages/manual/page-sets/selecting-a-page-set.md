@@ -45,6 +45,5 @@ The name of the page set is at the top, with the number of pages that it makes, 
 also a drop-down: select it to list every page set of the report, with a check mark beside the one that you are viewing, and
 select another to move to it. This is the quickest way to go through the page sets of a report one after another.
 
-The status bar under the page shows where you are: the page and sheet that is in view, such as **Page 1A · sheet 1 of 4**.
-
-The buttons in the toolbar zoom the view out and in, return it to its original size, and fit a page to the window.
+The toolbar has buttons to zoom, and the status line under the pages shows which sheet you are on. [The page viewer](the-page-viewer.md) describes
+them, with the minimap and the two layouts.
