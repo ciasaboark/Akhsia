@@ -15,5 +15,23 @@ change the page designs that you print or export.
 | | **Show Diff** | Highlights the bands where the rows change. |
 | | **Sensitivity** | Adjusts how readily **Show Diff** marks a change. It is available when **Show Diff** is on. |
 
+## Custom fonts
+
+Switch on **Custom Header Font** or **Custom Body Font** and select the arrow beside the switch to open its choices. The header and the
+body have the same ones:
+
+![The choices under Custom Header Font](images/prefs-table-font.png)
+
+| Choice | What it does |
+| --- | --- |
+| **Font** | The typeface. **System default** uses your system's. |
+| **Size (pt)** | The size of the text, in points. |
+| **Style** | **B** for bold, **I** for italic and **U** for underline. They can be combined. |
+| **Font color** | The color of the text. |
+| **Alignment** | Left, centered or right. |
+| **Background color** | The color behind the text. |
+
+Switch the font off again to return to the system's own.
+
 The **Show Minimap**, **Freeze Headers** and **Show Row Numbers** options are in the View menu, because you often change them
-as you work. [Preferences](index.md) has other sections too, which the manual describes in its own section on settings.
+as you work.
