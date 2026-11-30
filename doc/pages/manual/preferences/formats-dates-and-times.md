@@ -42,8 +42,12 @@ the locale (`w` and `gg`) are not supported. The tokens follow [Moment.js](https
 
 ### The reference window
 
-Beside every custom pattern is a question-mark button. It opens the **Date and Time Format Reference**, a window that lists every token,
-what it writes, and a live example. There is one reference window, and pressing the button again brings it to the front. The same button is
+Beside every custom pattern is a pencil, to edit it, and a question-mark button. The button opens the **Date and Time Format Reference**, a window that lists every token,
+what it writes, and a live example.
+
+![The Date and Time Format Reference window](images/formats-date-reference.png)
+
+ There is one reference window, and pressing the button again brings it to the front. The same button is
 beside the patterns of a table column and of a Current Date widget.
 
 ## Time zones

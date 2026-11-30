@@ -12,7 +12,13 @@ The **Numbers** group of the [Formats settings](formats.md) decides how numbers 
 
 ## Templates
 
-A template is the shape of the number. The digits that you write decide how the result looks.
+A template is the shape of the number. The digits that you write decide how the result looks. When the **Format** is **Number**, **Currency**
+or **Percentage**, a **Template** row appears, with the template and a **Sample** that shows its effect. Select the pencil to edit the template.
+The question-mark button beside it opens the **Number Format Reference**.
+
+![The Formats settings, with a currency template and a custom date pattern](images/prefs-formats-date-custom.png)
+
+![The Number Format Reference window](images/formats-number-reference.png)
 
 | Character | Meaning |
 | --- | --- |

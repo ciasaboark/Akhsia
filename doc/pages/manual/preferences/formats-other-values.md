@@ -2,6 +2,8 @@
 
 The **Durations**, **Booleans**, **Strings** and **Null Values** groups of the [Formats settings](formats.md).
 
+![The Booleans, Strings and Null Values groups of the Formats settings](images/prefs-formats-lower.png)
+
 ## Durations
 
 A duration is a length of time, such as `36:05:00`. The **Format** is **As is**, a common format, or **Custom**, with a **Template**.
