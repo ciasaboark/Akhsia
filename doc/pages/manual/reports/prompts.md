@@ -69,8 +69,25 @@ Asks for a date. The **Default Date Type** decides what the box starts with:
 | **Beginning of Week** | The most recent Sunday. |
 | **End of Week** | The next Saturday, or today if today is Saturday. |
 
-The calendar button beside the box opens a calendar to choose from. The **Date Format** decides how a date is written: by
-default `YYYY-MM-DD`, as in `2025-03-01`.
+The calendar button beside the box opens a calendar to choose from. The **Date Format** decides how a date is written and read:
+by default `YYYY-MM-DD`, as in `2025-03-01`.
+
+#### Writing a date format
+
+A date format is made of three **blocks**, one each for the year, the month and the day, and any text between them:
+
+| Block | Meaning | Example |
+| --- | --- | --- |
+| `YYYY` or `YY` | The year, in four digits or two | `2026`, `26` |
+| `MM` or `M` | The month, with or without a leading zero | `05`, `5` |
+| `DD` or `D` | The day, with or without a leading zero | `02`, `2` |
+
+Anything that is not one of these letters is kept as it is, so you can use any separator: `MM/DD/YYYY` is `05/02/2026`, `D.M.YY` is
+`2.5.26`, and `YYYYMMDD` is `20260502`. Each block must appear exactly once. A format that does not follow the rules is not accepted,
+and the window says which rule it breaks, such as **Month block must be M or MM**.
+
+The same format is used to read a value that you type, so the **Default Value** must match it. A value that does not, such as `13/45/2026`,
+is refused.
 
 ![The New Prompt window for a date](images/prompt-type-date.png)
 
@@ -78,12 +95,28 @@ default `YYYY-MM-DD`, as in `2025-03-01`.
 
 Asks for a time of day. You can give it a **Default Value**, and set the **Time Format**, which is `HH:mm:ss` by default.
 
+A time format is made of these blocks:
+
+| Block | Meaning |
+| --- | --- |
+| `HH` or `H` | The hour on a 24-hour clock |
+| `hh` or `h` | The hour on a 12-hour clock |
+| `mm` or `m` | The minute |
+| `ss` or `s` | The second. It is optional. |
+| `a` or `aa` | AM or PM |
+
+Use exactly one hour block and one minute block. The second block is optional. A format with a 12-hour clock (`hh:mm a`) must also have an AM/PM
+block, and a 24-hour format must not. As with dates, any other text is kept as it is.
+
 ![The New Prompt window for a time](images/prompt-type-time.png)
 
 ### Date-Time
 
 Asks for a date and a time together. It has the **Default Date Type** and **Default Date** of a date prompt, a **Default
 Time**, and a **Date-Time Format**, which is `YYYY-MM-DD HH:mm:ss` by default.
+
+The date-time format is a date format followed by a time format, as in `MM/DD/YYYY hh:mm a`. All of the date blocks must come before the time
+blocks.
 
 ![The New Prompt window for a date and time](images/prompt-type-datetime.png)
 
