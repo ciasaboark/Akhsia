@@ -126,3 +126,57 @@ to load them all.
 Windows offers a visual theme chooser (Windows 11, 10, 95/98) under Edit → Preferences → Appearance.
 See `docs/windows-themes.md`.
 
+## Package a release (optional)
+
+Only needed to produce the portable folder or the installer. Both use the release build, so they take
+a while the first time.
+
+### Install NSIS (installer only)
+
+The installer is compiled with NSIS 3.x. The portable folder does not need it.
+
+1. Install NSIS from <https://nsis.sourceforge.io/Download>, or with
+   `winget install NSIS.NSIS`.
+2. Add NSIS's folder (by default `C:\Program Files (x86)\NSIS`) to your user `PATH`. The NSIS installer
+   does not do this, and the build script stops with "Missing NSIS compiler" without it:
+
+   ```powershell
+   $nsis = "C:\Program Files (x86)\NSIS"
+   $path = [Environment]::GetEnvironmentVariable("Path", "User")
+   if ($path -notlike "*$nsis*") {
+       [Environment]::SetEnvironmentVariable("Path", "$path;$nsis", "User")
+   }
+   ```
+
+3. Open a new terminal (the change does not reach terminals that are already open) and check:
+
+   `makensis /VERSION`
+
+### Prepare the GTK runtime
+
+The packager expects a folder with the GTK DLLs at its root, but gvsbuild keeps them under `bin\`.
+Flatten the layout (the default is `%TEMP%\akhsia-runtime`; pass `-GtkPrefix` or `-Destination` to
+change either) and point the packager at it:
+
+```powershell
+.\scripts\prepare-windows-runtime.ps1
+$env:AKHSIA_WINDOWS_RUNTIME_DIR = "$env:TEMP\akhsia-runtime"
+```
+
+The script copies the Visual C++ runtime DLLs from `System32`, which is fine for testing. For a
+release you distribute, copy them from Visual Studio's redistributable folder instead.
+
+### Build
+
+The packager always builds into `target\release`, so clear `CARGO_TARGET_DIR` first if you set it.
+
+```powershell
+. .\scripts\windows-env.ps1
+Remove-Item Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue
+scripts\build-windows-portable-x64.bat   # folder: dist\windows-portable\Akhsia
+scripts\build-windows-nsis-x64.bat       # installer, needs makensis on PATH
+```
+
+Both scripts also need `cargo-about` (installed above). Installed builds keep settings in the user
+profile; portable builds keep them beside the executable.
+

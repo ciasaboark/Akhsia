@@ -1,3 +1,7 @@
+// Release builds on Windows are GUI programs so no console window opens beside
+// the application. Debug builds keep the console for `cargo run` output.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod akh_wrapper;
 mod app;
 mod app_settings;
@@ -45,11 +49,36 @@ use relm4::gtk::prelude::*;
 /// Delivers document-open requests even when they arrive before the root model exists.
 static DOCUMENT_MESSAGES: relm4::MessageBroker<app::AppInput> = relm4::MessageBroker::new();
 
+/// Reports a failure that prevents the application from starting, then exits.
+///
+/// A Windows release build has no console, so the message is also shown in a
+/// GTK alert; otherwise the application would silently fail to open.
+fn exit_with_startup_error(message: &str) -> ! {
+    eprintln!("{message}");
+    if relm4::gtk::init().is_ok() {
+        let main_loop = glib::MainLoop::new(None, false);
+        let dialog = relm4::gtk::AlertDialog::builder()
+            .message("Akhsia could not start")
+            .detail(message)
+            .buttons(["Close"])
+            .cancel_button(0)
+            .default_button(0)
+            .build();
+        let quit = main_loop.clone();
+        dialog.choose(
+            None::<&relm4::gtk::Window>,
+            None::<&relm4::gtk::gio::Cancellable>,
+            move |_| quit.quit(),
+        );
+        main_loop.run();
+    }
+    std::process::exit(1);
+}
+
 /// Starts the Akhsia desktop application using the Relm4 component tree.
 fn main() {
     if let Err(error) = platform::initialize_runtime() {
-        eprintln!("Unable to initialize bundled runtime: {error}");
-        std::process::exit(1);
+        exit_with_startup_error(&format!("Unable to initialize bundled runtime: {error}"));
     }
     /*
      * GTK reads this before window creation to decide whether to use
@@ -70,8 +99,7 @@ fn main() {
         .visible_on_activate(false);
     window_chrome::install();
     if let Err(error) = fonts::initialize() {
-        eprintln!("Unable to initialize report fonts: {error}");
-        std::process::exit(1);
+        exit_with_startup_error(&format!("Unable to initialize report fonts: {error}"));
     }
     let gtk_application = relm4::main_application();
     gtk_application.set_flags(
