@@ -2,7 +2,9 @@
 // the application. Debug builds keep the console for `cargo run` output.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-mod akh_wrapper;
+// The report file container and the thumbnail code live in `akhsia-core`, which the thumbnailers share. They are
+// named here so that `crate::akh_wrapper` and `crate::thumbnail` keep working throughout the application.
+use akhsia_core::{akh_wrapper, thumbnail};
 mod app;
 mod app_settings;
 mod appimage_desktop_integration;
@@ -15,7 +17,6 @@ mod chart_rules;
 mod chart_style;
 mod connection_storage;
 mod analytics;
-mod thumbnail;
 mod thumbnail_cache;
 mod window_state;
 mod crash_reporting;

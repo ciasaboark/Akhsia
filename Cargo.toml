@@ -5,6 +5,9 @@ edition = "2024"
 build = "build.rs"
 license = "BSD-3-Clause"
 
+[workspace]
+members = ["crates/akhsia-core"]
+
 [features]
 portable_config = []
 
@@ -15,6 +18,7 @@ name = "akhsia-thumbnailer"
 path = "src/bin/akhsia_thumbnailer.rs"
 
 [dependencies]
+akhsia-core = { path = "crates/akhsia-core" }
 cfb = "0.10"
 directories = "6"
 csv = "1"
