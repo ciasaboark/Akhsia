@@ -68,6 +68,11 @@ fn build_sections(
         // What leaves the computer.
         Section { page: build_analytics_page(settings, on_change), separator_above: true },
     ]);
+    // A portable Windows copy registers itself with Explorer only when asked; the installer does it automatically.
+    #[cfg(windows)]
+    if cfg!(feature = "portable_config") {
+        sections.push(Section { page: build_windows_integration_page(), separator_above: true });
+    }
     if appimage {
         sections.push(Section {
             page: build_desktop_integration_page(settings, on_install_desktop_integration, on_set_default_desktop_application),
@@ -544,6 +549,79 @@ fn build_desktop_integration_page(
     }
     page.add(&group);
     page
+}
+
+/// Builds the Windows Integration page of a portable copy: what to register with Windows for the current user.
+///
+/// Each switch shows what is registered right now, and turning it on or off changes the registry at once. If that
+/// fails, the switch goes back and the reason is shown under it.
+#[cfg(windows)]
+fn build_windows_integration_page() -> adw::PreferencesPage {
+    use crate::windows_integration as registration;
+
+    let page = adw::PreferencesPage::builder().title("Windows Integration").icon_name("computer-symbolic").build();
+    let group = adw::PreferencesGroup::builder()
+        .title("Windows Explorer")
+        .description("These are registered for your user account only, and can be turned off again. The installed version does this automatically.")
+        .build();
+
+    let thumbnails_available = registration::bundled_thumbnail_dll().is_some();
+    let thumbnails_subtitle = if thumbnails_available {
+        "Shows the saved preview of a report as the icon of its file."
+    } else {
+        "Not available: akhsia_thumbnail.dll was not found beside Akhsia.exe."
+    };
+    let rows = [
+        build_registration_row(
+            "Show report previews in Explorer",
+            thumbnails_subtitle,
+            thumbnails_available,
+            registration::thumbnails_enabled(),
+            registration::set_thumbnails,
+        ),
+        build_registration_row(
+            "Offer Akhsia for .akh files",
+            "Adds Akhsia to Open with for report files. Windows keeps your default program; choose Akhsia in Settings to make it the default.",
+            true,
+            registration::file_type_enabled(),
+            registration::set_file_type,
+        ),
+    ];
+    for row in rows {
+        group.add(&row);
+    }
+    page.add(&group);
+    page
+}
+
+/// One switch that registers something with Windows when it is turned on, and removes it when it is turned off.
+#[cfg(windows)]
+fn build_registration_row(
+    title: &str,
+    subtitle: &str,
+    available: bool,
+    active: bool,
+    apply: fn(bool) -> Result<(), String>,
+) -> adw::SwitchRow {
+    let row = adw::SwitchRow::builder().title(title).subtitle(subtitle).active(active && available).sensitive(available).build();
+    let normal_subtitle = subtitle.to_string();
+    // Putting the switch back after a failure must not try to apply the change a second time.
+    let reverting = Rc::new(std::cell::Cell::new(false));
+    row.connect_active_notify(move |row| {
+        if reverting.get() {
+            return;
+        }
+        match apply(row.is_active()) {
+            Ok(()) => row.set_subtitle(&normal_subtitle),
+            Err(error) => {
+                reverting.set(true);
+                row.set_active(!row.is_active());
+                reverting.set(false);
+                row.set_subtitle(&format!("Could not change this: {error}"));
+            }
+        }
+    });
+    row
 }
 
 /// Builds one text-entry preference row.

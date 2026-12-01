@@ -363,6 +363,36 @@ two ways, and Akhsia supports both:
 
 To try the program by hand: `akhsia-thumbnailer -s 256 "My Report.akh" /tmp/thumbnail.png`.
 
+### One backend for every platform
+
+Reading the preview out of a report file and scaling it is done once, in the `akhsia-core` crate
+(`crates/akhsia-core`). It has no GTK and no operating system code. Each platform adds a thin front end that turns
+its file manager's request into a call there: `akhsia-thumbnailer` for Linux, and the handler below for Windows.
+
+## Thumbnails of Report Files (Windows)
+
+Windows Explorer asks a registered COM handler for the thumbnail of a file. Akhsia's is
+`akhsia_thumbnail.dll` (`crates/akhsia-thumbnail-windows`). Explorer gives it the file as a stream, and it returns a
+bitmap of the saved preview. A report saved without a preview, a template, or a damaged file gets no thumbnail, and
+Explorer shows the ordinary icon.
+
+- **The installer** registers the handler, and offers Akhsia for `.akh` files, for the current user, without asking.
+  Uninstalling removes both. It needs no administrator rights.
+- **The portable folder** contains the DLL but registers nothing by itself. Preferences > Windows Integration has two
+  switches: **Show report previews in Explorer** and **Offer Akhsia for .akh files**. They write the same keys as
+  the installer, under `HKCU\Software\Classes`, and turning a switch off removes them. If the portable folder is
+  moved, the registrations that are on follow it the next time Akhsia starts. Turn the switches off before deleting
+  the folder, or Explorer is left pointing at a DLL that is gone (it then shows the ordinary icon).
+- **Windows decides the default program.** The file type switch adds Akhsia to "Open with"; making it the default for
+  `.akh` is the user's choice in Windows Settings.
+- **While developing**, the page appears only in portable builds: `cargo run --features portable_config`, with
+  `cargo build --release -p akhsia-thumbnail-windows` so that `akhsia_thumbnail.dll` sits beside the executable.
+- The keys are written in three places that must stay in step: `src/windows_integration.rs`,
+  `packaging/windows.nsi` and the class id in `crates/akhsia-thumbnail-windows`.
+
+Explorer keeps thumbnails it has made. Registering the handler asks it to look again, but a folder that was open
+before may need a refresh (F5). To clear all cached thumbnails, use Disk Cleanup ("Thumbnails").
+
 ## Crash Reporting
 
 Akhsia can report crashes to Sentry, as part of its analytics. It is off until the user turns on

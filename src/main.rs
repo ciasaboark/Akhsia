@@ -45,6 +45,8 @@ mod template_storage;
 mod uat_data;
 mod ui;
 mod window_chrome;
+#[cfg(windows)]
+mod windows_integration;
 mod windows_theme;
 
 use app::AppModel;
@@ -89,6 +91,9 @@ fn main() {
     crash_reporting::apply(&settings.analytics);
     analytics::apply(&settings.analytics);
     analytics::settings_snapshot(&settings);
+    // A portable folder can be moved. Registrations the user turned on follow it; nothing new is registered.
+    #[cfg(all(windows, feature = "portable_config"))]
+    windows_integration::repair_registrations();
     if let Err(error) = platform::initialize_runtime() {
         // Report before the alert: the alert waits for the user to close it.
         crate::crash_reporting::report("startup.runtime", "failed");

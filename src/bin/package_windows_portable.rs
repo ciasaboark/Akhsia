@@ -8,6 +8,7 @@ use std::process::{Command, ExitCode};
 mod windows_runtime;
 
 const RELEASE_BINARY: &str = "target/release/akhsia.exe";
+const THUMBNAIL_HANDLER: &str = "target/release/akhsia_thumbnail.dll";
 const STAGE_DIR: &str = "dist/windows-portable/Akhsia";
 const UNINSTALL_INCLUDE: &str = "dist/windows-portable/uninstall-files.nsh";
 
@@ -49,8 +50,16 @@ fn package_windows_portable() -> Result<(), String> {
         "generate credits and build the Windows release binary",
     )?;
 
+    // The Explorer thumbnail handler is a separate DLL with no GTK, so it is built on its own.
+    run_command(
+        Command::new("cargo").args(["build", "--release", "-p", "akhsia-thumbnail-windows"]),
+        "build the Windows thumbnail handler",
+    )?;
+
     reset_stage_dir(Path::new(STAGE_DIR))?;
     copy_file(RELEASE_BINARY, Path::new(STAGE_DIR).join("Akhsia.exe"))?;
+    // The installer registers the handler itself. A portable copy offers it as a switch in Preferences.
+    copy_file(THUMBNAIL_HANDLER, Path::new(STAGE_DIR).join("akhsia_thumbnail.dll"))?;
     copy_file("LICENSE.md", Path::new(STAGE_DIR).join("LICENSE.md"))?;
     copy_optional_runtime_files(Path::new(STAGE_DIR))?;
     stage_locale_catalogs(Path::new("target/locale"), Path::new(STAGE_DIR))?;
