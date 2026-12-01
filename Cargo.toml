@@ -19,6 +19,8 @@ path = "src/bin/akhsia_thumbnailer.rs"
 
 [dependencies]
 akhsia-core = { path = "crates/akhsia-core" }
+# Local sockets (a named pipe on Windows, a Unix socket elsewhere): a second launch hands its files to the first.
+interprocess = "2"
 cfb = "0.10"
 directories = "6"
 csv = "1"

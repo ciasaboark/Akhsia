@@ -44,6 +44,7 @@ mod template_storage;
 #[cfg(test)]
 mod uat_data;
 mod ui;
+mod single_instance;
 mod window_chrome;
 #[cfg(windows)]
 mod windows_integration;
@@ -83,8 +84,52 @@ fn exit_with_startup_error(message: &str) -> ! {
     std::process::exit(1);
 }
 
+/// Whether the GTK application exists yet, so that a request from a later launch does not reach for it too early.
+static APPLICATION_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Acts, in the running instance, on what a later launch handed over: opens its files and brings the window forward.
+fn handle_forwarded_launch(request: single_instance::Request) {
+    if request.activate && APPLICATION_READY.load(std::sync::atomic::Ordering::SeqCst) {
+        relm4::main_application().activate();
+    }
+    // The broker queues these until the root model can receive them, as it does for a launch with files.
+    for path in request.files {
+        DOCUMENT_MESSAGES.send(app::AppInput::OpenReport { path });
+    }
+}
+
+/// Makes the first launch for this data directory the running instance. A later launch hands its files to that
+/// instance and ends here, instead of starting a second copy that would fail on the application database.
+fn claim_single_instance() -> Option<single_instance::Instance> {
+    let directory = application_database::ApplicationDatabase::data_directory().ok()?;
+    // A launch at login only finds out whether Akhsia is running; it must not bring a hidden window back.
+    let autostart = std::env::args_os().any(|arg| arg == "--autostart");
+    let request = (!autostart).then(|| single_instance::Request {
+        files: std::env::args_os()
+            .skip(1)
+            .filter(|arg| !arg.to_string_lossy().starts_with('-'))
+            // Resolves relative names against this launch's folder, and addresses such as file:///.
+            .filter_map(|arg| relm4::gtk::gio::File::for_commandline_arg(arg).path())
+            .collect(),
+        activate: true,
+    });
+    match single_instance::claim(&directory, request.as_ref(), single_instance::FORWARD_PATIENCE) {
+        single_instance::Claim::Primary(instance) => {
+            // The request runs on the main thread, where GTK may be used.
+            let _ = instance.listen(|request| {
+                glib::MainContext::default().invoke(move || handle_forwarded_launch(request));
+            });
+            Some(instance)
+        }
+        single_instance::Claim::Forwarded => std::process::exit(0),
+        single_instance::Claim::Unavailable => None,
+    }
+}
+
 /// Starts the Akhsia desktop application using the Relm4 component tree.
 fn main() {
+    // First of all, so that a launch that only hands its files to the running copy does no other work.
+    let _single_instance = claim_single_instance();
     // Reporting starts first, if the user allowed it, so that a crash while starting is reported too.
     analytics::mark_started();
     let settings = app_settings::PreferenceStore::open_or_default().settings().clone();
@@ -124,6 +169,7 @@ fn main() {
         exit_with_startup_error(&format!("Unable to initialize report fonts: {error}"));
     }
     let gtk_application = relm4::main_application();
+    APPLICATION_READY.store(true, std::sync::atomic::Ordering::SeqCst);
     gtk_application.set_flags(
         relm4::gtk::gio::ApplicationFlags::HANDLES_OPEN
             | relm4::gtk::gio::ApplicationFlags::HANDLES_COMMAND_LINE,
