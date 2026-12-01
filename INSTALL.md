@@ -336,6 +336,50 @@ cargo run --bin generate_about_credits
 
 Release packaging regenerates `src/generated/about_credits.json` automatically.
 
+## Thumbnails of Report Files (Linux)
+
+A saved `.akh` file carries a small preview of its report. Linux file managers show it as the file's thumbnail in
+two ways, and Akhsia supports both:
+
+- **`akhsia-thumbnailer`**, a small program built with Akhsia (`cargo build --release` makes it next to `akhsia`),
+  that file managers run to make a thumbnail: `akhsia-thumbnailer -s SIZE INPUT OUTPUT`. It needs no display and no
+  GTK. A report saved without a preview, or a damaged file, gets no thumbnail (it exits with 1). To use it, a package
+  installs three files:
+
+  | File | Installed as |
+  | --- | --- |
+  | `akhsia-thumbnailer` | `/usr/bin/akhsia-thumbnailer` |
+  | `packaging/linux/akhsia.thumbnailer` | `/usr/share/thumbnailers/akhsia.thumbnailer` |
+  | `packaging/linux/application-vnd.akhsia.akh.xml` | `/usr/share/mime/packages/application-vnd.akhsia.akh.xml`, then run `update-mime-database /usr/share/mime` |
+
+  The program has to be under `/usr`. GNOME Files (and file managers that use the same library) run thumbnailers in
+  a sandbox that can only see `/usr`, so a copy in a home folder, or inside an AppImage, is not found there.
+- **The shared thumbnail cache.** Whenever Akhsia opens or saves a report, and whenever it draws one or the layout is
+  switched, it writes the thumbnails of that file (128 and 256 pixels) into `~/.cache/thumbnails`, following the
+  freedesktop thumbnail specification. A file manager that finds them there shows them, which is how an AppImage
+  gets thumbnails. They only cover the files that Akhsia has opened or saved. A file manager that can also run the
+  program decides for itself which to use. This is Linux only, and nothing is written for a report that shows
+  nothing.
+
+To try the program by hand: `akhsia-thumbnailer -s 256 "My Report.akh" /tmp/thumbnail.png`.
+
+## Crash Reporting
+
+Akhsia can report crashes to Sentry, as part of its analytics. It is off until the user turns on
+**Send analytics** under Preferences > Analytics, which also shows the random Analytics ID that
+reports carry and has a button to generate a new one. Development builds (debug builds) never send, so
+that testing the program does not fill the project with crashes that are being worked on.
+To try reporting from a development build, turn the preference on and start the program
+with `AKHSIA_SENTRY=1`. The crate is built with the `ureq` transport and `rustls`, so it
+needs no OpenSSL or CMake. See `src/crash_reporting.rs` for what is removed from a report.
+
+The same **Send analytics** switch also lets the program send usage events to PostHog under the Analytics
+ID (`src/analytics.rs`): how long exports, queries, opening reports and scheduled runs take and how big they
+are, how long the program is open and in use, which features are used, which error dialogs appear and a coarse
+description of the computer. Events never carry names or contents of reports, queries, connections or files. It follows the same rules for development
+builds and `AKHSIA_SENTRY=1`. The PostHog client is built without its default TLS provider and uses
+`rustls` with `ring`, so it needs no CMake either.
+
 ## Notes
 
 - `target/`, `dist/`, and release artifact files are intentionally ignored by

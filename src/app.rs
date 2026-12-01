@@ -40,7 +40,7 @@ use crate::query_execution::{
     build_executable_query_for_query, initial_query_execution_order, refresh_query_execution_order,
 };
 use crate::report_storage::{
-    PersistedReportPreview, import_report, normalize_report_path, save_report,
+    PersistedReportPreview, import_report_with_version, normalize_report_path, save_report,
 };
 use crate::sql_completion::SqlMetadataCache;
 use crate::state::{
@@ -293,6 +293,8 @@ pub(crate) struct AppModel {
     connection_profiles: Rc<RefCell<Vec<crate::state::ConnectionProfile>>>,
     connection_manager: ConnectionManager,
     preference_store: PreferenceStore,
+    /// Follows the size and state of the main window, to remember them.
+    window_tracker: Rc<crate::window_state::Tracker>,
     sql_metadata_cache: Rc<RefCell<SqlMetadataCache>>,
     next_connection_id: Rc<Cell<u64>>,
     next_report_id: u64,
@@ -380,6 +382,8 @@ pub(crate) enum AppInput {
     },
     /// Starts the dirty-close flow for the whole application.
     RequestExitApplication,
+    /// The main window was resized or maximized, or the other way round.
+    MainWindowChanged(crate::app_settings::MainWindowSettings),
     /// Completes the asynchronous scheduled-job check before the normal dirty-report flow.
     SchedulerExitChecked(Result<bool, String>),
     /// Confirms application exit after the scheduler warning.
@@ -1923,7 +1927,8 @@ impl SimpleComponent for AppModel {
             .launch(state.clone())
             .forward(sender.input_sender(), AppInput::Shell);
 
-        let model = AppModel {
+        let state_window_at_start = state.settings.window.main;
+        let mut model = AppModel {
             services,
             scheduler_exit_pending: false,
             state,
@@ -1931,6 +1936,7 @@ impl SimpleComponent for AppModel {
             accelerators,
             connection_profiles: Rc::new(RefCell::new(loaded_connection_profiles)),
             connection_manager: ConnectionManager::default(),
+            window_tracker: Rc::new(crate::window_state::Tracker::new(state_window_at_start)),
             preference_store,
             sql_metadata_cache: Rc::new(RefCell::new(SqlMetadataCache::new(
                 SQL_METADATA_CACHE_TTL,
@@ -1950,6 +1956,17 @@ impl SimpleComponent for AppModel {
             undrawn_widgets_accepted: None,
         };
         let widgets = view_output!();
+        // The window opens as it was left, as far as that fits.
+        crate::window_state::restore(&root, &state_window_at_start);
+        {
+            let (tracker, window, input) = (model.window_tracker.clone(), root.clone(), sender.input_sender().clone());
+            glib::timeout_add_seconds_local(1, move || {
+                if let Some(main) = tracker.sample(&window) {
+                    input.emit(AppInput::MainWindowChanged(main));
+                }
+                glib::ControlFlow::Continue
+            });
+        }
         model
             .connection_manager
             .retain_report_connections(&HashSet::new());
@@ -1960,7 +1977,10 @@ impl SimpleComponent for AppModel {
          * concerns, such as dialogs or background workers, can evolve without
          * turning the window component into a monolith.
          */
-        root.set_child(Some(model.shell.widget()));
+        // The shell sits in an overlay, so that cards can slide in over the whole window.
+        let window_overlay = gtk::Overlay::new();
+        window_overlay.set_child(Some(model.shell.widget()));
+        root.set_child(Some(&window_overlay));
         model
             .services
             .attach_shell(&root, sender.input_sender().clone());
@@ -1992,6 +2012,8 @@ impl SimpleComponent for AppModel {
             });
         }
 
+        model.offer_analytics(&root, &window_overlay, sender.input_sender());
+        crate::analytics::startup_ready();
         ComponentParts { model, widgets }
     }
 
@@ -2132,7 +2154,16 @@ impl SimpleComponent for AppModel {
             AppInput::RunReportAfterUnsafeReview { report_id, consent } => {
                 self.start_report_execution_after_review(report_id, Some(consent), &sender);
             }
+            AppInput::MainWindowChanged(main) => {
+                if let Err(error) = self.preference_store.set_main_window(main) {
+                    eprintln!("{error}");
+                }
+            }
             AppInput::RequestExitApplication => {
+                // What the window looks like now, so that a change in the last second is not lost.
+                if let Some(main) = self.window_tracker.sample(&self.shell_root_window()) {
+                    let _ = self.preference_store.set_main_window(main);
+                }
                 if self.services.tray_available() {
                     self.shell_root_window().set_visible(false);
                 } else {
@@ -2295,6 +2326,14 @@ impl SimpleComponent for AppModel {
                     eprintln!("{error}");
                 } else {
                     self.state.settings = self.preference_store.settings().clone();
+                    if key.starts_with("analytics.") {
+                        crate::crash_reporting::apply(&self.state.settings.analytics);
+                        crate::analytics::apply(&self.state.settings.analytics);
+                        if key == "analytics.enabled" {
+                            crate::analytics::settings_snapshot(&self.state.settings);
+                            crate::analytics::environment_snapshot();
+                        }
+                    }
                     crate::formatting::set_app_formats(self.state.settings.formats.clone());
                     self.sync_shell_state();
                 }
@@ -2565,8 +2604,43 @@ impl AppModel {
             .set_enabled(has_loaded_report);
     }
 
+    /// Asks the user once whether analytics may be sent, unless they already said so by turning it on.
+    fn offer_analytics(
+        &mut self,
+        window: &gtk::ApplicationWindow,
+        overlay: &gtk::Overlay,
+        input: &relm4::Sender<AppInput>,
+    ) {
+        let analytics = &self.state.settings.analytics;
+        if analytics.prompt_shown {
+            return;
+        }
+        if analytics.enabled {
+            // Whoever turned it on by hand has answered already.
+            let _ = self.preference_store.set("analytics.prompt_shown", PreferenceValue::Bool(true));
+            self.state.settings = self.preference_store.settings().clone();
+            return;
+        }
+        let input = input.clone();
+        crate::ui::analytics_prompt::show_later(window, overlay, move |allowed| {
+            if allowed {
+                input.emit(AppInput::PreferenceChanged {
+                    key: String::from("analytics.enabled"),
+                    value: PreferenceValue::Bool(true),
+                });
+            }
+            input.emit(AppInput::PreferenceChanged {
+                key: String::from("analytics.prompt_shown"),
+                value: PreferenceValue::Bool(true),
+            });
+        });
+    }
+
     /// Applies a shell or accelerator command to the running application state.
     fn handle_command(&mut self, command: ShellCommand, sender: &ComponentSender<Self>) {
+        if let Some(name) = feature_name(&command) {
+            crate::analytics::track("feature_used", serde_json::json!({ "name": name }));
+        }
         match command {
             ShellCommand::Connect => {
                 self.connect_footer_connection(sender);
@@ -2778,6 +2852,7 @@ impl AppModel {
                 });
 
                 if let Some((file_path, report_definition, preview)) = active_report_snapshot {
+                    let preview_png = preview.as_ref().map(|preview| preview.png_bytes.to_vec());
                     if let Err(error) = save_report(&file_path, &report_definition, preview) {
                         eprintln!("{error}");
                         show_save_failed_dialog(
@@ -2789,6 +2864,10 @@ impl AppModel {
                         return;
                     }
 
+                    // The file has a new modification time, so its thumbnail is written again.
+                    if let Some(png) = preview_png {
+                        crate::thumbnail_cache::update_from_png(&file_path, png);
+                    }
                     if let Some(active_report) = self.state.active_report_mut() {
                         apply_saved_runtime_fields(active_report, &report_definition);
                         active_report.mark_saved();
@@ -3069,7 +3148,10 @@ impl AppModel {
                 Err(TryRecvError::Disconnected) => {
                     input_sender.emit(AppInput::ConnectionConnectFinished {
                         connection_name: connection_name.clone(),
-                        result: Err(String::from("Connection worker stopped before connecting.")),
+                        result: {
+                            crate::crash_reporting::report("connection.worker_stopped", "connecting");
+                            Err(String::from("Connection worker stopped before connecting."))
+                        },
                     });
                     glib::ControlFlow::Break
                 }
@@ -3507,6 +3589,10 @@ impl AppModel {
          * should not mark the report dirty, but the shell still needs the new
          * texture so future preview-driven navigation can stay current.
          */
+        // How the report looks now is how its file is shown too, so that the thumbnail follows what is drawn.
+        if let Some(path) = report.file_path() {
+            crate::thumbnail_cache::update_from_png(path, preview.disk_png.clone());
+        }
         report.preview = Some(preview);
         self.sync_shell_state();
     }
@@ -3576,8 +3662,10 @@ impl AppModel {
             return;
         }
 
-        match import_report(&path) {
-            Ok(report_definition) => {
+        let started = std::time::Instant::now();
+        match import_report_with_version(&path) {
+            Ok((report_definition, file_version)) => {
+                track_report_opened(&report_definition, file_version, started.elapsed());
                 self.check_connections_and_open_report(path, report_definition, sender);
             }
             Err(error) => {
@@ -3636,6 +3724,8 @@ impl AppModel {
         sender: &ComponentSender<Self>,
     ) {
         self.remember_file_dialog_parent("files.last_open_report_dir", &path);
+        // The thumbnail of the file is as good as the preview that was saved in it, until the report is drawn.
+        crate::thumbnail_cache::update_from_file(&path);
         let report_id = self.next_report_id;
         self.next_report_id += 1;
         let connection_name = initial_report_connection_name(&report_definition);
@@ -3816,6 +3906,7 @@ impl AppModel {
                         }
                         Err(TryRecvError::Empty) => return glib::ControlFlow::Continue,
                         Err(TryRecvError::Disconnected) => {
+                            crate::crash_reporting::report("export.worker_stopped", "disconnected");
                             let result = Err(String::from("The export operation did not complete."));
                             let _ = result_sender.send(ExportEvent::Finished(result.clone()));
                             input_sender.emit(AppInput::ExportReportFinished {
@@ -4123,7 +4214,11 @@ impl AppModel {
             .preview
             .as_ref()
             .and_then(PersistedReportPreview::from_report_preview);
+        let preview_png = preview.as_ref().map(|preview| preview.png_bytes.to_vec());
         save_report(&path, &report_definition, preview)?;
+        if let Some(png) = preview_png {
+            crate::thumbnail_cache::update_from_png(&path, png);
+        }
         let remembered_path = path.clone();
 
         if let Some(report) = self
@@ -4702,6 +4797,13 @@ impl AppModel {
             return;
         }
 
+        // Which kind of database it is, for analytics; the connection's name is not sent.
+        let driver = self
+            .state
+            .connection_profiles
+            .iter()
+            .find(|profile| profile.name == event.connection_name)
+            .map_or("unknown", |profile| connection_type_word(profile.connection_type));
         let report = &mut self.state.loaded_reports[report_index];
         let active_connection_name = report.active_connection_name.clone();
         let query_name = report_query_name(report, query_index);
@@ -4767,6 +4869,18 @@ impl AppModel {
                     });
                 // The column types are settled once, here, with the whole result in hand.
                 let result = Arc::new(result.finish());
+                crate::analytics::track(
+                    "query_finished",
+                    serde_json::json!({
+                        "source": "interactive",
+                        "result": "ok",
+                        "driver": driver,
+                        "duration_ms": duration_ms,
+                        "row_count": row_count,
+                        "row_range": crate::analytics::row_bucket(row_count),
+                        "column_count": result.columns.len(),
+                    }),
+                );
                 if let Some(query_state) = report.query_states.get_mut(query_index) {
                     query_state.current_result = Some(result.clone());
                     query_state.execution_state = ExecutionState::Succeeded {
@@ -4833,6 +4947,18 @@ impl AppModel {
                 kind,
                 ..
             } => {
+                crate::analytics::track(
+                    "query_finished",
+                    serde_json::json!({
+                        "source": "interactive",
+                        "result": "failed",
+                        "driver": driver,
+                        "cause": kind.map_or("other", |kind| match kind {
+                            crate::state::FailureKind::Network => "network",
+                            crate::state::FailureKind::DatabaseFileMissing => "database file missing",
+                        }),
+                    }),
+                );
                 self.inflight_results.remove(&result_key);
                 self.inflight_query_indices.remove(&event_key);
                 let has_pending_batches = apply_batch_failure_policy_to_view_model(
@@ -4893,6 +5019,10 @@ impl AppModel {
                 }
             }
             ReportExecutionUpdate::QueryCancelled => {
+                crate::analytics::track(
+                    "query_finished",
+                    serde_json::json!({ "source": "interactive", "result": "cancelled", "driver": driver }),
+                );
                 self.inflight_results.remove(&result_key);
                 self.inflight_query_indices.remove(&event_key);
                 clear_pending_execution_batches(
@@ -6170,6 +6300,8 @@ fn save_failed_message(report_title: &str, path: &Path, error: &str) -> String {
 }
 
 fn show_error_dialog(parent: &gtk::ApplicationWindow, title: &str, message: &str) {
+    // Only which dialog it was: the message can name files and connections.
+    crate::analytics::track("error_shown", serde_json::json!({ "dialog": title }));
     AkhErrorDialog::new(message)
         .with_title(title)
         .with_button_label(trc("dialog.error.close", "Close"))
@@ -6182,6 +6314,24 @@ fn export_active_report_result(
     path: &Path,
     request: &ExportRequest,
     progress: &crate::export::progress::ProgressSink,
+) -> Result<(), String> {
+    export_active_report_timed(state, path, request, progress, &mut None)
+}
+
+/// Where the time of a PDF export went: drawing and joining the pages, and writing the file.
+#[derive(Clone, Copy, Debug)]
+struct PdfPhases {
+    timings: crate::ui::workspace::page_layout::renderer::pdf_parallel::PdfTimings,
+    write: Duration,
+}
+
+/// The same, also saying where the time went when the export was a PDF.
+fn export_active_report_timed(
+    state: &AppState,
+    path: &Path,
+    request: &ExportRequest,
+    progress: &crate::export::progress::ProgressSink,
+    phases: &mut Option<PdfPhases>,
 ) -> Result<(), String> {
     match request {
         ExportRequest::Csv { options } => {
@@ -6207,7 +6357,7 @@ fn export_active_report_result(
             .ok_or_else(|| String::from("This report has no page layout to export."))?;
             // Selected numbers are grid rows; each row prints all of its sheets (3A, 3B, ...).
             let sheet_indexes = pages.as_ref().map(|rows| plan.page_indexes_for_rows(rows));
-            let bytes = crate::ui::workspace::page_layout::renderer::pdf_parallel::render_plan_pages_to_pdf_parallel(
+            let (bytes, timings) = crate::ui::workspace::page_layout::renderer::pdf_parallel::render_plan_pages_to_pdf_timed(
                 &plan,
                 sheet_indexes.as_deref(),
                 progress,
@@ -6215,7 +6365,10 @@ fn export_active_report_result(
             // The message as it is, so that an export the user stopped can be told from one that failed.
             .map_err(|error| error.message)?;
             progress.report_line("Writing the file…");
-            std::fs::write(path, bytes).map_err(|error| error.to_string())
+            let write_started = std::time::Instant::now();
+            let written = std::fs::write(path, bytes).map_err(|error| error.to_string());
+            *phases = Some(PdfPhases { timings, write: write_started.elapsed() });
+            written
         }
         ExportRequest::Xlsx { raw_values } => {
             let Some(active_report) = state.active_report() else {
@@ -6233,6 +6386,139 @@ fn export_active_report_result(
     }
 }
 
+/// The name that analytics knows a command by, if it is one worth counting. Commands that carry anything of the
+/// user's, and the small editing ones, are left out.
+fn feature_name(command: &ShellCommand) -> Option<&'static str> {
+    Some(match command {
+        ShellCommand::New => "new_report",
+        ShellCommand::Open => "open_report",
+        ShellCommand::Import => "import_report",
+        ShellCommand::Save => "save_report",
+        ShellCommand::SaveAs => "save_report_as",
+        ShellCommand::Export => "export_dialog",
+        ShellCommand::Print => "print",
+        ShellCommand::Preferences => "preferences",
+        ShellCommand::EditQuery | ShellCommand::EditQueryAtTab(_) => "edit_query",
+        ShellCommand::RefreshData => "refresh_data",
+        ShellCommand::ManageConnections => "manage_connections",
+        ShellCommand::ManageSchedules => "manage_schedules",
+        ShellCommand::ManagePrompts => "manage_prompts",
+        ShellCommand::ManageTemplates => "manage_templates",
+        ShellCommand::CopyWithFormatting => "copy_with_formatting",
+        ShellCommand::CopyRawValues => "copy_raw_values",
+        ShellCommand::Manual => "manual",
+        ShellCommand::About => "about",
+        _ => return None,
+    })
+}
+
+/// The kind of database a connection reaches, as a word for analytics.
+fn connection_type_word(connection_type: crate::state::ConnectionType) -> &'static str {
+    match connection_type {
+        crate::state::ConnectionType::Sqlite => "sqlite",
+        crate::state::ConnectionType::Odbc => "odbc",
+    }
+}
+
+/// Tells analytics that a report was opened: the version of its file, how long it took and how big it is.
+fn track_report_opened(report: &ReportDefinition, file_version: u64, duration: Duration) {
+    use crate::state::PageObjectKindV1;
+    let objects = report.page_layout.as_ref().map_or(&[][..], |layout| layout.objects.as_slice());
+    let count = |wanted: fn(&PageObjectKindV1) -> bool| objects.iter().filter(|object| wanted(&object.kind)).count();
+    crate::analytics::track(
+        "report_opened",
+        serde_json::json!({
+            "file_version": file_version,
+            "current_file_version": crate::report_storage::current_report_format_version(),
+            "is_current_version": file_version == u64::from(crate::report_storage::current_report_format_version()),
+            "duration_ms": crate::analytics::millis(duration),
+            "query_count": report.queries.len(),
+            "prompt_count": report.prompts.len(),
+            "page_count": report.page_layout.as_ref().map_or(0, |layout| layout.page_definitions.len()),
+            "widget_count": objects.len(),
+            "table_count": count(|kind| matches!(kind, PageObjectKindV1::QueryTable(_))),
+            "chart_count": count(|kind| matches!(kind, PageObjectKindV1::Chart(_))),
+        }),
+    );
+}
+
+/// Tells analytics how long an export took and how big it was, without saying what was in it.
+fn track_export(
+    state: &AppState,
+    request: &ExportRequest,
+    path: &Path,
+    duration: Duration,
+    phases: Option<PdfPhases>,
+    result: &Result<(), String>,
+) {
+    let result_word = match result {
+        Ok(()) => "ok",
+        Err(message) if message == crate::export::progress::CANCELLED_MESSAGE => "cancelled",
+        Err(_) => "failed",
+    };
+    let mut properties = serde_json::json!({
+        "duration_ms": crate::analytics::millis(duration),
+        "result": result_word,
+    });
+    if let Some(object) = properties.as_object_mut() {
+        let mut insert = |key: &str, value: serde_json::Value| {
+            object.insert(key.to_string(), value);
+        };
+        match request {
+            ExportRequest::Csv { .. } => {
+                insert("format", "csv".into());
+                if let Some(result) = state.active_report().and_then(|report| report.active_query_result()) {
+                    insert("row_count", result.row_count.into());
+                    insert("column_count", result.columns.len().into());
+                }
+            }
+            ExportRequest::Xlsx { .. } => {
+                insert("format", "xlsx".into());
+                if let Some(report) = state.active_report()
+                    && let Ok(sheets) = xlsx_worksheets_for_report(report)
+                {
+                    insert("sheet_count", sheets.len().into());
+                    insert("row_count", sheets.iter().map(|sheet| sheet.query_result.row_count).sum::<usize>().into());
+                }
+            }
+            ExportRequest::Pdf { pages } => {
+                insert("format", "pdf".into());
+                if let Some(report) = state.active_report()
+                    && let Some(plan) =
+                        crate::ui::workspace::page_layout::renderer::output::plan_for_report(state, report)
+                {
+                    let count = pages.as_ref().map_or_else(
+                        || plan.pages.len(),
+                        |rows| plan.page_indexes_for_rows(rows).len(),
+                    );
+                    insert("page_count", count.into());
+                }
+                if let Some(phases) = phases {
+                    insert("render_ms", crate::analytics::millis(phases.timings.render).into());
+                    insert("merge_ms", crate::analytics::millis(phases.timings.merge).into());
+                    insert("write_ms", crate::analytics::millis(phases.write).into());
+                    insert("parts", phases.timings.parts.into());
+                    insert("workers", phases.timings.workers.into());
+                }
+            }
+        }
+        if result.is_ok()
+            && let Ok(metadata) = std::fs::metadata(path)
+        {
+            insert("file_size", crate::analytics::size_bucket(metadata.len()).into());
+        }
+    }
+    crate::analytics::track("export_finished", properties);
+    if result_word == "failed" {
+        let format = match request {
+            ExportRequest::Csv { .. } => "csv",
+            ExportRequest::Xlsx { .. } => "xlsx",
+            ExportRequest::Pdf { .. } => "pdf",
+        };
+        crate::crash_reporting::report("export.failed", format);
+    }
+}
+
 /// Starts one export worker thread and returns a receiver that yields what the export is doing and, last, how it went.
 fn spawn_export_worker(
     state: AppState,
@@ -6245,8 +6531,13 @@ fn spawn_export_worker(
 
     thread::spawn(move || {
         let progress = ProgressSink::with_cancel(worker_sender.clone(), cancel);
-        let result = export_active_report_result(&state, path.as_path(), &request, &progress);
-        let _ = worker_sender.send(ExportEvent::Finished(result));
+        let started = std::time::Instant::now();
+        let mut phases = None;
+        let result = export_active_report_timed(&state, path.as_path(), &request, &progress, &mut phases);
+        let duration = started.elapsed();
+        let _ = worker_sender.send(ExportEvent::Finished(result.clone()));
+        // After the window was told, so that working out the sizes does not keep it waiting.
+        track_export(&state, &request, path.as_path(), duration, phases, &result);
     });
 
     worker_receiver

@@ -70,7 +70,20 @@ impl PrintRender {
             let (plan, finished) = (plan.clone(), finished.clone());
             std::thread::spawn(move || {
                 let sink = ProgressSink::with_cancel(sender.clone(), cancel);
+                let started = std::time::Instant::now();
                 let bytes = render_plan_pages_to_pdf_parallel(&plan, Some(&sheets), &sink).map_err(|error| error.message);
+                crate::analytics::track(
+                    "print_pages_ready",
+                    serde_json::json!({
+                        "result": match &bytes {
+                            Ok(_) => "ok",
+                            Err(message) if message == crate::export::progress::CANCELLED_MESSAGE => "cancelled",
+                            Err(_) => "failed",
+                        },
+                        "duration_ms": crate::analytics::millis(started.elapsed()),
+                        "page_count": sheets.len(),
+                    }),
+                );
                 let outcome = bytes.as_ref().map(|_| ()).map_err(Clone::clone);
                 if let Ok(mut slot) = finished.lock() {
                     *slot = Some(bytes);
@@ -97,7 +110,10 @@ impl PrintRender {
                                 .lock()
                                 .ok()
                                 .and_then(|mut slot| slot.take())
-                                .unwrap_or_else(|| Err(String::from("The pages were not drawn.")))
+                                .unwrap_or_else(|| {
+                                    crate::crash_reporting::report("print.pages_missing", "no_result");
+                                    Err(String::from("The pages were not drawn."))
+                                })
                                 .map(Rc::new),
                             Err(message) => Err(message),
                         };
@@ -106,6 +122,7 @@ impl PrintRender {
                     }
                     Err(std::sync::mpsc::TryRecvError::Empty) => return glib::ControlFlow::Continue,
                     Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        crate::crash_reporting::report("print.worker_stopped", "disconnected");
                         PrintRender { shared: shared.clone() }.finish(Err(String::from("The pages were not drawn.")));
                         return glib::ControlFlow::Break;
                     }

@@ -51,6 +51,7 @@ pub(crate) fn build_font_family_selector(
                     "font family change '{}' was not recorded: font style state was already borrowed",
                     family
                 );
+                crate::crash_reporting::report("font_style.borrowed", "family");
                 return;
             };
 

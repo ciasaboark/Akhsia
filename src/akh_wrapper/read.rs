@@ -123,17 +123,22 @@ fn recover_header(
 /// Read an unversioned `.akh` file, falling back from the wrapper to legacy JSON.
 pub fn read_unversioned_akh(path: &std::path::Path) -> Result<WrappedReadResult, WrapperError> {
     let bytes = std::fs::read(path).map_err(|_| WrapperError::Io)?;
+    read_unversioned_akh_bytes(&bytes)
+}
 
+/// The same for the bytes of a file that were read already, or that come from somewhere other than a path, such as
+/// the stream that a file manager hands over.
+pub fn read_unversioned_akh_bytes(bytes: &[u8]) -> Result<WrappedReadResult, WrapperError> {
     // Prefer the wrapper path when either boundary looks like the v1 format.
     // That lets us recover files whose header magic byte has been damaged while
     // still avoiding false positives for legacy JSON.
-    if looks_like_v1_wrapper(&bytes) {
-        return read_v1_akh(path);
+    if looks_like_v1_wrapper(bytes) {
+        return read_v1_akh_bytes(bytes);
     }
 
-    if is_valid_legacy_report_json(&bytes) {
+    if is_valid_legacy_report_json(bytes) {
         return Ok(WrappedReadResult {
-            payload: bytes,
+            payload: bytes.to_vec(),
             status: ReadStatus::Clean,
             repaired_groups: Vec::new(),
             repaired_shards: Vec::new(),
@@ -148,7 +153,11 @@ pub fn read_unversioned_akh(path: &std::path::Path) -> Result<WrappedReadResult,
 /// Read a v1 wrapped file from disk and recover any damaged shard groups.
 pub fn read_v1_akh(path: &std::path::Path) -> Result<WrappedReadResult, WrapperError> {
     let bytes = std::fs::read(path).map_err(|_| WrapperError::Io)?;
+    read_v1_akh_bytes(&bytes)
+}
 
+/// The same for the bytes of a v1 wrapped file that were read already.
+pub fn read_v1_akh_bytes(bytes: &[u8]) -> Result<WrappedReadResult, WrapperError> {
     if bytes.len() < crate::akh_wrapper::AKH_V1_HEADER_SIZE as usize + AKH_V1_FOOTER_SIZE as usize {
         return Err(WrapperError::InvalidHeader);
     }
@@ -300,10 +309,11 @@ pub fn read_v1_akh(path: &std::path::Path) -> Result<WrappedReadResult, WrapperE
     // Bits this version does not know are ignored, but not silently.
     let unknown_flags = header.flags & !AKH_KNOWN_FLAGS;
     if unknown_flags != 0 {
-        eprintln!(
-            "{}: the file sets header flag bits this version does not know (0x{unknown_flags:08x}); they are ignored.",
-            path.display()
+        let message = format!(
+            "the file sets header flag bits this version does not know (0x{unknown_flags:08x}); they are ignored."
         );
+        eprintln!("{message}");
+        warnings.push(message);
     }
 
     Ok(WrappedReadResult {

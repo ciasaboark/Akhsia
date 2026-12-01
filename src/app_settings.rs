@@ -43,8 +43,53 @@ pub(crate) struct AppSettings {
     pub(crate) export_dialog: ExportDialogSettings,
     /// The colors the user saved or used, and where the color picker was left.
     pub(crate) colors: ColorSettings,
+    /// Crash reports and other analytics, which the user has to turn on.
+    pub(crate) analytics: AnalyticsSettings,
+    /// How the windows were left.
+    pub(crate) window: WindowSettings,
     /// Stores the saved DSN-less connection definitions.
     pub(crate) connection_profiles: Vec<ConnectionProfile>,
+}
+
+/// How the windows were left, to put them back the same at the next start.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub(crate) struct WindowSettings {
+    /// The main window.
+    pub(crate) main: MainWindowSettings,
+}
+
+/// The size and the state of the main window when it was last used.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub(crate) struct MainWindowSettings {
+    /// The width of the window when it was not maximized, in logical pixels. Nothing is saved yet while it is 0.
+    pub(crate) width: i32,
+    /// The height of the window when it was not maximized, in logical pixels.
+    pub(crate) height: i32,
+    /// Whether the window was maximized.
+    pub(crate) maximized: bool,
+}
+
+/// What the user has allowed to leave this machine. Nothing is sent until they turn it on.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub(crate) struct AnalyticsSettings {
+    /// Whether crash reports and other analytics may be sent to the developers.
+    pub(crate) enabled: bool,
+    /// A random id that tells the reports of one installation from another's, and says nothing about who the user
+    /// is. It is made when the program starts and has none yet, and the user can have a new one made.
+    pub(crate) tracking_id: String,
+    /// Whether the user has been asked, and answered, whether analytics may be sent. Only an answer sets it, so a
+    /// question that was closed without one is asked again at the next start.
+    pub(crate) prompt_shown: bool,
+}
+
+impl AnalyticsSettings {
+    /// A new random id.
+    pub(crate) fn new_tracking_id() -> String {
+        uuid::Uuid::new_v4().to_string()
+    }
 }
 
 impl Default for AppSettings {
@@ -60,6 +105,8 @@ impl Default for AppSettings {
             files: FileSettings::default(),
             export_dialog: ExportDialogSettings::default(),
             colors: ColorSettings::default(),
+            analytics: AnalyticsSettings::default(),
+            window: WindowSettings::default(),
             connection_profiles: Vec::new(),
         }
     }
@@ -594,9 +641,12 @@ impl PreferenceStore {
             Ok(store) => store,
             Err(error) => {
                 eprintln!("{error}");
+                let mut settings = AppSettings::default();
+                // Nothing can be saved, so the id is for this run only.
+                settings.analytics.tracking_id = AnalyticsSettings::new_tracking_id();
                 Self {
                     path: PathBuf::from("preferences.json"),
-                    settings: AppSettings::default(),
+                    settings,
                 }
             }
         }
@@ -605,7 +655,20 @@ impl PreferenceStore {
     /// Opens the preference store from one explicit path.
     pub(crate) fn open_at(path: PathBuf) -> Result<Self, String> {
         let settings = load_settings_from_path(&path)?;
-        Ok(Self { path, settings })
+        let mut store = Self { path, settings };
+        store.ensure_analytics_id();
+        Ok(store)
+    }
+
+    /// Makes the analytics ID if there is none, and keeps it. A preferences file that cannot be written leaves the
+    /// program with an id for this run only.
+    fn ensure_analytics_id(&mut self) {
+        if self.settings.analytics.tracking_id.trim().is_empty() {
+            self.settings.analytics.tracking_id = AnalyticsSettings::new_tracking_id();
+            if let Err(error) = self.persist() {
+                eprintln!("{error}");
+            }
+        }
     }
 
     /// Returns an immutable snapshot of the typed settings tree.
@@ -668,6 +731,12 @@ impl PreferenceStore {
         self.persist()
     }
 
+    /// Replaces how the main window was left and immediately writes the preferences file.
+    pub(crate) fn set_main_window(&mut self, main: MainWindowSettings) -> Result<(), String> {
+        self.settings.window.main = main;
+        self.persist()
+    }
+
     /// Writes the current settings tree to the configured preferences path.
     fn persist(&self) -> Result<(), String> {
         let Some(settings_dir) = self.path.parent() else {
@@ -678,6 +747,7 @@ impl PreferenceStore {
         };
 
         fs::create_dir_all(settings_dir).map_err(|error| {
+            crate::crash_reporting::report_io("preferences.save", &error);
             format!(
                 "Unable to create the application preferences directory {}: {error}",
                 settings_dir.display()
@@ -687,6 +757,7 @@ impl PreferenceStore {
         let json = serde_json::to_string_pretty(&self.settings)
             .map_err(|error| format!("Unable to serialize application preferences: {error}"))?;
         fs::write(&self.path, json).map_err(|error| {
+            crate::crash_reporting::report_io("preferences.save", &error);
             format!(
                 "Unable to write application preferences to {}: {error}",
                 self.path.display()
@@ -704,6 +775,9 @@ fn get_preference_value(settings: &AppSettings, key: &str) -> Option<PreferenceV
         "scheduler.start_at_login" => {
             Some(PreferenceValue::Bool(settings.scheduler.start_at_login))
         }
+        "analytics.enabled" => Some(PreferenceValue::Bool(settings.analytics.enabled)),
+        "analytics.prompt_shown" => Some(PreferenceValue::Bool(settings.analytics.prompt_shown)),
+        "analytics.tracking_id" => Some(PreferenceValue::String(settings.analytics.tracking_id.clone())),
         "notifications.job_started" => {
             Some(PreferenceValue::Bool(settings.notifications.job_started))
         }
@@ -801,6 +875,20 @@ fn apply_preference_value(
         }
         ("scheduler.start_at_login", PreferenceValue::Bool(value)) => {
             settings.scheduler.start_at_login = value;
+            Ok(())
+        }
+        ("analytics.enabled", PreferenceValue::Bool(value)) => {
+            settings.analytics.enabled = value;
+            Ok(())
+        }
+        ("analytics.prompt_shown", PreferenceValue::Bool(value)) => {
+            settings.analytics.prompt_shown = value;
+            Ok(())
+        }
+        // Only an id of the kind the program makes is taken, so that nothing a person typed can end up as the id.
+        ("analytics.tracking_id", PreferenceValue::String(value)) => {
+            uuid::Uuid::parse_str(&value).map_err(|_| String::from("The analytics ID is not a valid ID."))?;
+            settings.analytics.tracking_id = value;
             Ok(())
         }
         ("notifications.job_started", PreferenceValue::Bool(value)) => {
@@ -958,6 +1046,9 @@ fn is_known_preference_key(key: &str) -> bool {
         "scheduler.enabled"
             | "scheduler.tray_enabled"
             | "scheduler.start_at_login"
+            | "analytics.enabled"
+            | "analytics.prompt_shown"
+            | "analytics.tracking_id"
             | "notifications.job_started"
             | "notifications.job_completed"
             | "notifications.job_failed"
@@ -1111,6 +1202,8 @@ fn read_legacy_settings_file(path: &Path) -> Result<AppSettings, String> {
         files: FileSettings::default(),
         export_dialog: ExportDialogSettings::default(),
         colors: ColorSettings::default(),
+        analytics: AnalyticsSettings::default(),
+        window: WindowSettings::default(),
         connection_profiles: settings.connection_profiles,
     })
 }
@@ -1151,6 +1244,62 @@ mod tests {
         assert!(store.settings().scheduler.enabled);
         assert!(!store.settings().notifications.job_failed);
         assert_eq!(store.settings().formats.strings,strings);
+        fs::remove_file(path).unwrap();
+    }
+
+    /// Nothing is sent off the machine until the user has said so, and what they said is kept.
+    #[test]
+    fn analytics_are_off_until_the_user_turns_them_on() {
+        assert!(!super::AppSettings::default().analytics.enabled);
+        assert!(!super::AppSettings::default().analytics.prompt_shown, "nobody has been asked yet");
+        assert!(!super::parse_settings_json("{}").expect("loads").analytics.enabled);
+        assert!(!super::parse_settings_json(r#"{"analytics":{"enabled":"yes"}}"#).map_or(false, |settings| settings.analytics.enabled));
+        let path = std::env::temp_dir().join(format!("akhsia-analytics-{}.json", uuid::Uuid::new_v4()));
+        let mut store = PreferenceStore::open_at(path.clone()).unwrap();
+        assert!(store.has("analytics.enabled"));
+        assert_eq!(store.get("analytics.enabled"), Some(PreferenceValue::Bool(false)));
+        assert_eq!(store.get("analytics.prompt_shown"), Some(PreferenceValue::Bool(false)));
+        store.set("analytics.prompt_shown", PreferenceValue::Bool(true)).unwrap();
+        assert!(PreferenceStore::open_at(path.clone()).unwrap().settings().analytics.prompt_shown, "the answer is kept");
+        store.set("analytics.enabled", PreferenceValue::Bool(true)).unwrap();
+        let store = PreferenceStore::open_at(path.clone()).unwrap();
+        assert!(store.settings().analytics.enabled);
+        fs::remove_file(path).unwrap();
+    }
+
+    /// The size and state of the main window are kept across runs, and nothing is saved until the window is used.
+    #[test]
+    fn the_main_window_is_remembered() {
+        assert_eq!(super::AppSettings::default().window.main, super::MainWindowSettings::default());
+        assert_eq!(super::parse_settings_json("{}").expect("loads").window.main, super::MainWindowSettings::default());
+        let path = std::env::temp_dir().join(format!("akhsia-window-{}.json", uuid::Uuid::new_v4()));
+        let mut store = PreferenceStore::open_at(path.clone()).unwrap();
+        let left = super::MainWindowSettings { width: 1234, height: 765, maximized: true };
+        store.set_main_window(left).unwrap();
+        assert_eq!(PreferenceStore::open_at(path.clone()).unwrap().settings().window.main, left);
+        fs::remove_file(path).unwrap();
+    }
+
+    /// The analytics ID is made once, kept, and replaced only when the user asks for a new one.
+    #[test]
+    fn the_analytics_id_is_made_at_the_start_kept_and_replaced_on_request() {
+        let path = std::env::temp_dir().join(format!("akhsia-analytics-id-{}.json", uuid::Uuid::new_v4()));
+        let mut store = PreferenceStore::open_at(path.clone()).unwrap();
+        let first = store.settings().analytics.tracking_id.clone();
+        assert!(uuid::Uuid::parse_str(&first).is_ok(), "a random UUID: {first}");
+        assert_eq!(PreferenceStore::open_at(path.clone()).unwrap().settings().analytics.tracking_id, first, "kept across runs");
+        // A file that has an id keeps it, and one that has an empty id gets a new one.
+        std::fs::write(&path, r#"{"analytics":{"tracking_id":"  "}}"#).unwrap();
+        let regenerated = PreferenceStore::open_at(path.clone()).unwrap().settings().analytics.tracking_id.clone();
+        assert!(uuid::Uuid::parse_str(&regenerated).is_ok() && regenerated != first);
+
+        let replacement = super::AnalyticsSettings::new_tracking_id();
+        let mut store = PreferenceStore::open_at(path.clone()).unwrap();
+        store.set("analytics.tracking_id", PreferenceValue::String(replacement.clone())).unwrap();
+        assert_eq!(PreferenceStore::open_at(path.clone()).unwrap().settings().analytics.tracking_id, replacement);
+        assert!(store.set("analytics.tracking_id", PreferenceValue::String("jordan@example.com".into())).is_err(), "only an ID of the kind made here");
+        assert_eq!(store.settings().analytics.tracking_id, replacement);
+        assert_ne!(super::AnalyticsSettings::new_tracking_id(), super::AnalyticsSettings::new_tracking_id());
         fs::remove_file(path).unwrap();
     }
 
@@ -1295,10 +1444,13 @@ mod tests {
         let reloaded = PreferenceStore::open_at(path)
             .expect("The preferences file written by set_connection_profiles() should reload.");
 
+        // The only thing a new store adds to the defaults is the analytics ID that it makes.
+        let mut expected = AppSettings::default();
+        expected.analytics.tracking_id = reloaded.settings().analytics.tracking_id.clone();
+        assert!(!expected.analytics.tracking_id.is_empty());
         assert_eq!(
             serde_json::to_value(reloaded.settings()).expect("settings should serialize"),
-            serde_json::to_value(AppSettings::default())
-                .expect("default settings should serialize"),
+            serde_json::to_value(expected).expect("default settings should serialize"),
             "The persisted settings should reload as the same typed default tree."
         );
     }

@@ -1,0 +1,174 @@
+# Akhsia documentation. Build from the project root with:
+#   mkdocs build -f doc/mkdocs.yml        (output in doc/site)
+#   mkdocs serve -f doc/mkdocs.yml        (live preview)
+site_name: Akhsia Documentation
+site_url: https://docs.phobotic.io/akhsia/
+site_description: The tutorial and user manual for Akhsia, a desktop application for creating reports from a database.
+docs_dir: pages
+site_dir: site
+strict: true
+
+theme:
+  name: material
+  # overrides/main.html puts the app icon and the name of the site at the top of the left sidebar.
+  custom_dir: overrides
+  logo: assets/akhsia-icon.png
+  favicon: assets/akhsia-favicon.png
+  font:
+    text: Source Sans 3
+    code: Source Code Pro
+  features:
+    - navigation.instant
+    - navigation.tabs
+    - navigation.top
+    - content.tabs.link
+    - content.code.copy
+    - search.highlight
+  # The colors come from assets/theme.css, which takes them from the app icon.
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to light mode
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.emoji:
+      emoji_index: !!python/name:material.extensions.emoji.twemoji
+      emoji_generator: !!python/name:material.extensions.emoji.to_svg
+  - pymdownx.superfences
+  - pymdownx.tabbed:
+      alternate_style: true
+
+# Keyboard shortcuts are written once, in data/shortcuts.yml, and shown for the system the reader picks.
+hooks:
+  - hooks/shortcuts.py
+
+# Also rebuild when the shortcuts or the hook change. (The pages and the assets under pages/ are watched already.)
+watch:
+  - data
+  - hooks
+
+extra_css:
+  - assets/os-switch.css
+  - assets/theme.css
+extra_javascript:
+  - assets/os-switch.js
+  - assets/theme.js
+
+nav:
+  - Home: index.md
+  - Tutorial:
+      - Overview: tutorial/index.md
+      - "1. Connect to the sample database": tutorial/1-connect.md
+      - "2. Create a report": tutorial/2-create-a-report.md
+      - "3. View the results": tutorial/3-view-the-results.md
+      - "4. Add a prompt": tutorial/4-add-a-prompt.md
+      - "5. Lay out the page": tutorial/5-lay-out-the-page.md
+      - "6. Add a chart": tutorial/6-add-a-chart.md
+      - "7. Spread a table over pages": tutorial/7-more-than-one-page.md
+      - "8. Export to PDF": tutorial/8-export-to-pdf.md
+      - "9. Save your report": tutorial/9-save-your-report.md
+      - "10. Run on a schedule": tutorial/10-run-on-a-schedule.md
+      - "11. Keep a page design": tutorial/11-save-a-template.md
+  - User Manual:
+      - Overview: manual/index.md
+      - The main window:
+          - Overview: manual/main-window/index.md
+          - The menus: manual/main-window/menus.md
+      - Connections:
+          - Overview: manual/connections/index.md
+          - Adding and managing connections: manual/connections/managing-connections.md
+          - Schemas: manual/connections/schemas.md
+          - Moving connections: manual/connections/moving-connections.md
+      - Reports:
+          - Overview: manual/reports/index.md
+          - Creating a report: manual/reports/creating-a-report.md
+          - Queries: manual/reports/queries.md
+          - Prompts: manual/reports/prompts.md
+          - Safe Mode: manual/reports/safe-mode.md
+          - Saving, opening and sharing: manual/reports/saving-opening-and-sharing.md
+          - Importing Cognos reports: manual/reports/importing-cognos.md
+      - The Table Layout:
+          - manual/table-layout/index.md
+      - Page sets:
+          - Overview: manual/page-sets/index.md
+          - Adding a page set: manual/page-sets/adding-a-page-set.md
+          - Selecting a page set: manual/page-sets/selecting-a-page-set.md
+          - The page viewer: manual/page-sets/the-page-viewer.md
+          - Saving as a template: manual/page-sets/saving-as-a-template.md
+      - The page set editor:
+          - Overview: manual/page-set-editor/index.md
+          - Designing a page set: manual/page-set-editor/designing-a-page-set.md
+          - Page widgets:
+              - Overview: manual/page-set-editor/widgets/index.md
+              - Text: manual/page-set-editor/widgets/text.md
+              - Report Title: manual/page-set-editor/widgets/report-title.md
+              - Database Name: manual/page-set-editor/widgets/database-name.md
+              - Page Number: manual/page-set-editor/widgets/page-number.md
+              - Current Date: manual/page-set-editor/widgets/current-date.md
+              - Line: manual/page-set-editor/widgets/line.md
+              - Image: manual/page-set-editor/widgets/image.md
+              - Watermark: manual/page-set-editor/widgets/watermark.md
+              - Query Table: manual/page-set-editor/widgets/query-table.md
+              - Charts:
+                  - Overview: manual/page-set-editor/widgets/charts/index.md
+                  - Series and data: manual/page-set-editor/widgets/charts/series-and-data.md
+                  - Styling a chart: manual/page-set-editor/widgets/charts/styling-a-chart.md
+                  - Line: manual/page-set-editor/widgets/charts/line.md
+                  - Area: manual/page-set-editor/widgets/charts/area.md
+                  - Bar: manual/page-set-editor/widgets/charts/bar.md
+                  - Horizontal Bar: manual/page-set-editor/widgets/charts/horizontal-bar.md
+                  - Histogram: manual/page-set-editor/widgets/charts/histogram.md
+                  - Pie: manual/page-set-editor/widgets/charts/pie.md
+                  - Funnel: manual/page-set-editor/widgets/charts/funnel.md
+                  - Heatmap: manual/page-set-editor/widgets/charts/heatmap.md
+                  - Treemap: manual/page-set-editor/widgets/charts/treemap.md
+                  - Radar: manual/page-set-editor/widgets/charts/radar.md
+                  - Waterfall: manual/page-set-editor/widgets/charts/waterfall.md
+                  - Gauge: manual/page-set-editor/widgets/charts/gauge.md
+                  - Scatter: manual/page-set-editor/widgets/charts/scatter.md
+      - Templates:
+          - Overview: manual/templates/index.md
+          - Creating a template: manual/templates/creating-a-template.md
+          - Editing a template: manual/templates/editing-a-template.md
+      - Exporting and printing:
+          - Overview: manual/exporting-and-printing/index.md
+          - Printing: manual/exporting-and-printing/printing.md
+      - Scheduling:
+          - Overview: manual/scheduling/index.md
+          - Creating a schedule: manual/scheduling/creating-a-schedule.md
+          - What a schedule writes: manual/scheduling/schedule-output.md
+          - Managing schedules: manual/scheduling/managing-schedules.md
+          - Running in the background: manual/scheduling/running-in-the-background.md
+      - Preferences:
+          - Overview: manual/preferences/index.md
+          - Reports: manual/preferences/reports.md
+          - Table Layout: manual/preferences/table-layout.md
+          - Formats:
+              - Overview: manual/preferences/formats.md
+              - Number formats: manual/preferences/formats-numbers.md
+              - Date and time formats: manual/preferences/formats-dates-and-times.md
+              - Other values: manual/preferences/formats-other-values.md
+          - Scheduler: manual/preferences/scheduler.md
+          - Notifications: manual/preferences/notifications.md
+          - Analytics: manual/preferences/analytics.md
+          - Desktop Integration: manual/preferences/desktop-integration.md
+      - Keyboard shortcuts: manual/keyboard-shortcuts.md
+  - Installation:
+      - install/index.md

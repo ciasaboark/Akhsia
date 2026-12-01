@@ -125,6 +125,7 @@ impl TemplateCatalog {
                 .collect(),
             Err(message) => {
                 log::error!("The template list could not be read: {message}");
+                crate::crash_reporting::report("templates.list", "unreadable");
                 Vec::new()
             }
         }

@@ -342,6 +342,7 @@ impl ConnectionManager {
                         );
                     }
                     Err(_) => {
+                        crate::crash_reporting::report("connection.worker_stopped", "batch_gate");
                         connection_manager.fail_connection_batch_queue(
                             connection_profile_for_gate,
                             batch_queue,

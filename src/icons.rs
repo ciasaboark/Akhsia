@@ -18,6 +18,7 @@ pub(crate) fn register() {
         Ok(resource) => resource,
         Err(error) => {
             log::error!("The bundled icons could not be loaded: {error}");
+            crate::crash_reporting::report("startup.icons", "unreadable");
             return;
         }
     };

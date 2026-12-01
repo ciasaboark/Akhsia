@@ -1,0 +1,61 @@
+# Akhsia documentation
+
+The tutorial and user manual, written in Markdown and built into a static site with
+[MkDocs](https://www.mkdocs.org/) and the [Material](https://squidfunk.github.io/mkdocs-material/) theme.
+
+## Build
+
+```
+pip install -r doc/requirements.txt
+mkdocs serve -f doc/mkdocs.yml            # live preview at http://127.0.0.1:8000
+mkdocs build -f doc/mkdocs.yml            # writes the site to doc/site
+```
+
+Icons are written as `:material-download:`; Material's icon search lists the names.
+
+The build is strict: a broken link, a missing page or an unknown keyboard shortcut stops it.
+
+## Layout
+
+| Path | Contents |
+| --- | --- |
+| `mkdocs.yml` | Site settings and the navigation |
+| `pages/` | The pages, as Markdown, and `pages/assets/` (the stylesheet and script of the system switch) |
+| `data/shortcuts.yml` | Every keyboard shortcut, once, in the application's own notation |
+| `hooks/shortcuts.py` | Turns `{{ key:save }}` into the shortcut for each system |
+| `tools/` | The scripts below, and the tests |
+
+## Keyboard shortcuts for each system
+
+A header switch, made of the Windows, Apple and Linux icons, shows Windows, macOS or Linux shortcuts. Each button has a
+tooltip and a screen reader label. It starts with the reader's own system, remembers the choice,
+and also selects the matching tab in a group of tabs (`=== "Windows"`, `=== "macOS"`, `=== "Linux"`). A page address with
+`?os=mac` (or `win`, or `linux`) shows a particular system.
+
+In a page, write `{{ key:save }}` for one shortcut, or `{{ shortcuts-table }}` for all of them. Shortcuts are defined in
+`data/shortcuts.yml` using the accelerator the application registers, where `<Primary>` is Ctrl on Windows and Linux and
+Cmd on macOS. Add an `os:` entry only where a system really differs.
+
+Keep the file in step with the application:
+
+```
+python3 doc/tools/check_shortcuts.py                                 # compares with src/app.rs
+python3 -m unittest discover -s doc/tools -p "test_*.py"             # runs the tests
+```
+
+## Screenshots and the sample database
+
+Every screenshot is taken from the real application, in a private X session, so that it looks the same each time: the
+theme of the maintainer's desktop, no mouse pointer, and each window with its rounded corners and drop shadow on a dark teal
+backdrop.
+
+| Script | Purpose |
+| --- | --- |
+| `tools/screenshot-session.sh` | Starts the private session (Xvfb, Metacity, picom). `tools/screenshot-session-notes.txt` explains why each part is needed. |
+| `tools/screenshot.py` | Takes one screenshot of the session on the dark teal backdrop |
+| `tools/record-tutorial.py` | Drives the application through the tutorial and takes its screenshots into `pages/tutorial/images/` |
+| `tools/make_sample_database.py` | Writes the tutorial's sample database, `pages/tutorial/files/sample-shop.sqlite`, the same every time |
+| `tools/extract_os_icons.py` | Cuts the icons of the system switch out of `tools/os-icons-source.png` |
+
+`record-tutorial.py` clicks at fixed positions, so it has to be updated when the layout of the application's windows
+changes.
