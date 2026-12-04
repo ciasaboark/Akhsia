@@ -12,6 +12,7 @@ use akhsia_ai::tools::{Registry, ToolSpec};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+use crate::state::template::AktFileV1;
 use crate::state::{AppState, ConnectionProfile, OpenReportState, ReportDefinition};
 
 mod app_info;
@@ -27,6 +28,7 @@ mod queries;
 mod reports;
 mod run;
 mod settings;
+mod templates;
 pub(crate) mod setting_keys;
 
 pub(crate) use changes::{Change, Target};
@@ -97,6 +99,13 @@ pub(crate) trait AppAccess {
     fn jobs_using_connection(&self, connection: &str) -> Result<Vec<String>, String>;
 
     fn templates(&self) -> Vec<TemplateFacts>;
+
+    /// A saved template that has not been deleted.
+    fn template_file(&self, id: &str) -> Result<Option<AktFileV1>, String>;
+
+    /// Saves a template, a new one when `id` is empty, brings a deleted one back, or with no file deletes it.
+    /// Returns its id.
+    fn write_template(&mut self, id: &str, file: Option<AktFileV1>) -> Result<String, String>;
 
     /// A saved template as the assistant is shown it, with no folder names.
     fn template(&self, id: &str) -> Result<Value, String>;
@@ -451,6 +460,7 @@ pub(crate) fn all() -> Vec<Tool> {
     tools.extend(run::tools());
     tools.extend(settings::tools());
     tools.extend(connections::tools());
+    tools.extend(templates::tools());
     tools.extend(app_info::tools());
     tools.extend(links::tools());
     tools

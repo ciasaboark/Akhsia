@@ -627,3 +627,36 @@ fn connections_are_made_read_only_and_can_be_deleted_and_restored() {
     reverted(&mut bench, &made);
     assert_eq!(bench.app.state.connection_profiles[0].fields[4].value, "hunter22");
 }
+
+#[test]
+fn templates_are_made_changed_deleted_and_brought_back() {
+    let mut bench = Bench::new();
+    let set = bench.run("list_page_sets", json!({"report_id": 1})).unwrap()["page_sets"][0]["page_set_id"].as_str().unwrap().to_owned();
+    let made = changed(bench.approved("create_template", json!({"title": "Invoice", "from_page_set": {"report_id": 1, "page_set_id": set}})));
+    let file = bench.app.files["t1"].clone();
+    assert!(file.page_layout.page_definitions[0].query_id.is_none() && !file.page_layout.objects.is_empty());
+    assert!(refusal(&mut bench, "create_template", json!({"title": "Invoice"})).contains("already"));
+    changed(bench.approved("create_template", json!({"title": "Empty"})));
+
+    let first = file.page_layout.objects[0].id.clone();
+    let edited = changed(bench.approved("edit_template", json!({"template_id": "t1", "title": "Bill", "delete_widgets": [first]})));
+    assert_eq!(bench.app.files["t1"].template.title, "Bill");
+    reverted(&mut bench, &edited);
+    assert_eq!(bench.app.files["t1"].page_layout.objects.len(), file.page_layout.objects.len());
+
+    let gone = changed(bench.approved("delete_template", json!({"template_id": "t1"})));
+    assert!(!bench.app.files.contains_key("t1"));
+    reverted(&mut bench, &gone);
+    reverted(&mut bench, &made);
+    assert!(!bench.app.files.contains_key("t1"));
+}
+
+#[test]
+fn a_template_open_in_the_editor_is_left_alone() {
+    let mut bench = Bench::new();
+    changed(bench.approved("create_template", json!({"title": "Mine"})));
+    bench.app.templates[0].open_in_editor = true;
+    for (tool, input) in [("edit_template", json!({"template_id": "t1", "title": "Other"})), ("delete_template", json!({"template_id": "t1"}))] {
+        assert!(refusal(&mut bench, tool, input).contains("open in the template editor"));
+    }
+}

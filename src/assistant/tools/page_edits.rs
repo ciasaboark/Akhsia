@@ -24,14 +24,14 @@ use crate::ui::workspace::page_layout::common::geometry::page_size_points;
 use crate::ui::workspace::page_layout::common::query_table_matching::reconcile_query_table_columns;
 
 /// The most widgets one call may add, change or remove.
-const MAX_WIDGETS: usize = 50;
+pub(super) const MAX_WIDGETS: usize = 50;
 const MAX_NAME_CHARS: usize = 200;
 /// Longer old and new settings are cut short in an approval.
 const MAX_SHOWN_CHARS: usize = 4000;
 
 const WIDGET_TYPES: [&str; 7] = ["text_frame", "current_date", "line", "query_table", "chart", "image_frame", "watermark"];
 
-fn shown(value: &Value) -> String {
+pub(super) fn shown(value: &Value) -> String {
     let mut shown = serde_json::to_string_pretty(value).unwrap_or_default();
     if let Some((end, _)) = shown.char_indices().nth(MAX_SHOWN_CHARS) {
         shown.truncate(end);
@@ -78,7 +78,7 @@ fn empty_layout() -> PageLayoutV1 {
 }
 
 /// An id starting with `prefix` that nothing has yet.
-fn unused_id<'a>(prefix: &str, taken: impl Iterator<Item = &'a str>) -> String {
+pub(super) fn unused_id<'a>(prefix: &str, taken: impl Iterator<Item = &'a str>) -> String {
     let next = taken.filter_map(|id| id.rsplit_once('-').and_then(|(_, number)| number.parse::<u64>().ok())).max().unwrap_or(0) + 1;
     format!("{prefix}-{next}")
 }
@@ -99,7 +99,7 @@ fn linked_sources<'a>(value: &'a Value, found: &mut Vec<&'a Value>) {
 
 /// Puts back the paths of linked images the widget already had, and refuses any other: the assistant never chooses a
 /// file.
-fn keep_links(config: &mut Value, old: Option<&Value>) -> Result<(), String> {
+pub(super) fn keep_links(config: &mut Value, old: Option<&Value>) -> Result<(), String> {
     let mut known = Vec::new();
     if let Some(old) = old {
         linked_sources(old, &mut known);
@@ -131,7 +131,7 @@ fn restore(value: &mut Value, known: &[&Value]) -> Result<(), String> {
 }
 
 /// Reads one widget as saved, refusing anything that would be dropped or replaced.
-fn read_widget(widget: &Value) -> Result<PageObjectV1, String> {
+pub(super) fn read_widget(widget: &Value) -> Result<PageObjectV1, String> {
     let kind = widget.get("type").and_then(Value::as_str).unwrap_or_default();
     if !WIDGET_TYPES.contains(&kind) {
         return Err(format!("\"{kind}\" is not a kind of widget. The kinds are: {}.", WIDGET_TYPES.join(", ")));
@@ -178,7 +178,7 @@ fn fill_columns(report: &OpenReportState, object: &mut PageObjectV1) {
     table.table.columns = columns;
 }
 
-fn describe_widget(object: &PageObjectV1) -> String {
+pub(super) fn describe_widget(object: &PageObjectV1) -> String {
     format!("{} widget \"{}\"", object.kind.type_name().replace('_', " "), object.id)
 }
 
@@ -206,14 +206,14 @@ fn page_name(layout: Option<&PageLayoutV1>, wanted: &str, except: Option<&str>) 
     if taken { Err(format!("The report already has a page set named \"{wanted}\".")) } else { Ok(wanted.to_owned()) }
 }
 
-fn page_setup(given: &Value) -> Result<PageSetupV1, String> {
+pub(super) fn page_setup(given: &Value) -> Result<PageSetupV1, String> {
     let parse = |value: &Value| serde_json::from_value::<PageSetupV1>(value.clone()).ok().and_then(|setup| serde_json::to_value(setup).ok());
     let setup: PageSetupV1 = serde_json::from_value(given.clone()).map_err(|error| format!("The page setup is not valid: {error}."))?;
     unknown_setting(given, &parse)?;
     Ok(setup)
 }
 
-fn sized(page: &mut PageDefinitionV1, setup: PageSetupV1) {
+pub(super) fn sized(page: &mut PageDefinitionV1, setup: PageSetupV1) {
     (page.width, page.height) = page_size_points(&setup, page);
     page.setup = Some(setup);
 }
@@ -492,7 +492,7 @@ fn add_widgets(context: &mut Context<'_>, input: Widgets) -> Result<Plan, String
 
 /// Changes one widget: `frame`, `z_index`, `visible` and `locked` replace; the settings given in `config` replace those
 /// settings and leave the others.
-fn changed_widget(old: &PageObjectV1, given: &Map<String, Value>) -> Result<PageObjectV1, String> {
+pub(super) fn changed_widget(old: &PageObjectV1, given: &Map<String, Value>) -> Result<PageObjectV1, String> {
     let Ok(Value::Object(mut fields)) = serde_json::to_value(old) else { return Err(String::from("The widget cannot be read.")) };
     if matches!(old.kind, PageObjectKindV1::Unknown(_)) || old.load_info.is_from_newer_version() {
         return Err(format!("Widget {} was made by a newer version of the app and cannot be changed.", old.id));

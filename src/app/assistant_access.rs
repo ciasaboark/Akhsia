@@ -14,6 +14,8 @@ use crate::assistant::tools::{AppAccess, JobFacts, Link, Pending, Screen, Templa
 use crate::assistant::window_tools::{Errand, WindowTools};
 use crate::prompt_validation::validate_report_prompts;
 use crate::state::ConnectionProfile;
+use crate::state::template::AktFileV1;
+use crate::ui::workspace::page_layout::template_preview::make_thumbnail;
 use crate::state::{AppState, OpenReportState, ReportDefinition};
 use crate::ui::ShellCommand;
 
@@ -211,6 +213,35 @@ impl AppAccess for MainWindow<'_> {
                 })
             })
             .collect()
+    }
+
+    fn template_file(&self, id: &str) -> Result<Option<AktFileV1>, String> {
+        if !self.templates().iter().any(|template| template.id == id) {
+            return Ok(None);
+        }
+        Ok(Some(crate::template_catalog::current()?.open(id)?.file))
+    }
+
+    fn write_template(&mut self, id: &str, file: Option<AktFileV1>) -> Result<String, String> {
+        let catalog = crate::template_catalog::current()?;
+        // The catalog also knows deleted templates, which saving brings back.
+        let record = (!id.is_empty()).then(|| catalog.record(id)).flatten();
+        if !id.is_empty() && record.is_none() {
+            return Err(String::from("The template no longer exists."));
+        }
+        let id = match file {
+            Some(mut file) => {
+                file.thumbnail = Some(make_thumbnail(&file)?);
+                let existing = record.as_ref().map(|record| (record.id.as_str(), record.revision));
+                catalog.save(existing, &file, false).map_err(|error| error.to_string())?.id
+            }
+            None => {
+                catalog.delete(id)?;
+                id.to_owned()
+            }
+        };
+        crate::ui::templates_window::refresh();
+        Ok(id)
     }
 
     fn template(&self, id: &str) -> Result<Value, String> {

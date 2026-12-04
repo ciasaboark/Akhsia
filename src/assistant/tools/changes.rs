@@ -36,6 +36,8 @@ pub(crate) enum Target {
     PageSet { run: String, report_id: u64, page_set_id: String, position: usize },
     /// One setting of the app.
     Setting { key: String },
+    /// One saved template. An empty id is a template not made yet.
+    Template { template_id: String },
     /// One saved connection.
     Connection { run: String, connection_id: u64, position: usize },
 }
@@ -43,6 +45,14 @@ pub(crate) enum Target {
 impl Target {
     pub(crate) fn connection(connection_id: u64, position: usize) -> Self {
         Self::Connection { run: this_run().to_owned(), connection_id, position }
+    }
+
+    pub(crate) fn new_template() -> Self {
+        Self::Template { template_id: String::new() }
+    }
+
+    pub(crate) fn template(template_id: &str) -> Self {
+        Self::Template { template_id: template_id.to_owned() }
     }
 
     pub(crate) fn setting(key: &str) -> Self {
@@ -250,6 +260,8 @@ pub(crate) fn read(app: &dyn AppAccess, target: &Target) -> Result<Option<Value>
         Target::Setting { key } => super::setting_keys::find(key)
             .and_then(|setting| crate::app_settings::preference_json(&app.state().settings, setting.key))
             .map(Ok),
+        Target::Template { template_id } if template_id.is_empty() => None,
+        Target::Template { template_id } => app.template_file(template_id)?.map(|file| super::templates::value_of(&file)).transpose()?.map(Ok),
         Target::Connection { run, connection_id, .. } => {
             if run != this_run() {
                 return Err(String::from("The app has been restarted since."));
@@ -431,6 +443,10 @@ fn write(app: &mut dyn AppAccess, target: Target, value: Option<&Value>) -> Resu
         Target::Setting { key } => {
             super::setting_keys::find(key).ok_or("There is no such setting.")?;
             app.set_setting(key, value.ok_or("A setting cannot be removed.")?)?;
+        }
+        Target::Template { template_id } => {
+            let template_id = super::templates::write(app, template_id, value)?;
+            return Ok(Target::Template { template_id });
         }
         Target::Connection { run, connection_id, position } => {
             if run != this_run() {

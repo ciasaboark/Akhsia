@@ -3,6 +3,7 @@
 use serde_json::{Value, json};
 
 use super::{AppAccess, JobFacts, Link, Pending, TemplateFacts};
+use crate::state::template::AktFileV1;
 use crate::state::{AppState, ConnectionProfile, OpenReportState, ReportDefinition};
 
 #[derive(Default)]
@@ -15,6 +16,7 @@ pub(crate) struct FakeApp {
     pub(crate) ran: Vec<u64>,
     pub(crate) exported: Vec<u64>,
     pub(crate) jobs_on_connections: Vec<String>,
+    pub(crate) files: std::collections::BTreeMap<String, AktFileV1>,
 }
 
 impl FakeApp {
@@ -85,6 +87,25 @@ impl AppAccess for FakeApp {
 
     fn templates(&self) -> Vec<TemplateFacts> {
         self.templates.clone()
+    }
+
+    fn template_file(&self, id: &str) -> Result<Option<AktFileV1>, String> {
+        Ok(self.files.get(id).cloned())
+    }
+
+    fn write_template(&mut self, id: &str, file: Option<AktFileV1>) -> Result<String, String> {
+        let id = if id.is_empty() { format!("t{}", self.files.len() + 1) } else { id.to_owned() };
+        self.templates.retain(|template| template.id != id);
+        match file {
+            Some(file) => {
+                self.templates.push(TemplateFacts { id: id.clone(), title: file.template.title.clone(), description: String::new(), page_size: String::new(), open_in_editor: false });
+                self.files.insert(id.clone(), file);
+            }
+            None => {
+                self.files.remove(&id);
+            }
+        }
+        Ok(id)
     }
 
     fn template(&self, id: &str) -> Result<Value, String> {
