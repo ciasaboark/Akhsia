@@ -12,7 +12,7 @@ use crate::assistant::session::ChatSession;
 use crate::assistant::toolbox::Toolbox;
 
 /// The width the sidebar opens with.
-const OPEN_WIDTH: i32 = 400;
+pub(super) const OPEN_WIDTH: i32 = 480;
 
 struct Dock {
     window: gtk::ApplicationWindow,

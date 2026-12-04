@@ -17,9 +17,16 @@ use crate::assistant::transcript::{ApprovalState, Item};
 /// The narrowest the panel gets: room for about 25 characters.
 pub(super) const MIN_WIDTH: i32 = 270;
 /// Below these widths the reasoning level, then the model, move into the overflow menu.
-const HIDE_REASONING_BELOW: f64 = 380.0;
-const HIDE_MODEL_BELOW: f64 = 310.0;
-const DEFAULT_REASONING: &str = "Default effort";
+/// How many characters of the chosen entry each chooser always shows.
+const PROVIDER_CHARS: i32 = 15;
+const MODEL_CHARS: i32 = 15;
+const REASONING_CHARS: i32 = 8;
+const CHOOSER_SPACING: i32 = 4;
+const COMPOSER_MARGIN: i32 = 8;
+/// What a chooser's button takes besides the text: its padding, border and arrow.
+const CHOOSER_CHROME: i32 = 38;
+const OVERFLOW_WIDTH: i32 = 30;
+const DEFAULT_REASONING: &str = "Default";
 
 /// What the activity is called while it goes on.
 fn activity_text(activity: &Activity) -> String {
@@ -32,12 +39,13 @@ fn activity_text(activity: &Activity) -> String {
     }
 }
 
-/// A drop down whose entries shorten rather than widen the panel.
-fn chooser(tooltip: &str) -> gtk::DropDown {
+/// A small drop down that shows at least `chars` characters of its entry, and shortens a longer one rather than
+/// widening the panel.
+fn chooser(tooltip: &str, chars: i32) -> gtk::DropDown {
     let factory = gtk::SignalListItemFactory::new();
-    factory.connect_setup(|_, item| {
+    factory.connect_setup(move |_, item| {
         if let Some(item) = item.downcast_ref::<gtk::ListItem>() {
-            item.set_child(Some(&gtk::Label::builder().xalign(0.0).ellipsize(pango::EllipsizeMode::End).width_chars(5).build()));
+            item.set_child(Some(&gtk::Label::builder().xalign(0.0).ellipsize(pango::EllipsizeMode::End).width_chars(chars).max_width_chars(chars).build()));
         }
     });
     factory.connect_bind(|_, item| {
@@ -58,7 +66,41 @@ fn chooser(tooltip: &str) -> gtk::DropDown {
             label.set_text(&text.string());
         }
     });
-    gtk::DropDown::builder().factory(&factory).list_factory(&list).tooltip_text(tooltip).hexpand(true).build()
+    let drop = gtk::DropDown::builder().factory(&factory).list_factory(&list).tooltip_text(tooltip).css_classes(["ai-chooser"]).build();
+    // The entry's label only exists once the window is shown, so the room it needs is set aside here.
+    // Two more than asked for, as GTK counts in average characters and many names are wider than that.
+    let room = gtk::Label::builder().width_chars(chars + 2).css_classes(["ai-chooser-text"]).build();
+    drop.set_width_request(room.measure(gtk::Orientation::Horizontal, -1).0 + CHOOSER_CHROME);
+    drop
+}
+
+/// The provider, model and reasoning level choosers, and the menu beside them.
+struct ChooserRow {
+    row: gtk::Box,
+    connection: gtk::DropDown,
+    model: gtk::DropDown,
+    reasoning: gtk::DropDown,
+    overflow: gtk::MenuButton,
+    /// The narrowest panel with room for all of them, and for all but the reasoning level.
+    all: i32,
+    without_reasoning: i32,
+}
+
+fn chooser_row() -> ChooserRow {
+    let connection = chooser("Provider", PROVIDER_CHARS);
+    let model = chooser("Model", MODEL_CHARS);
+    let reasoning = chooser("Reasoning level", REASONING_CHARS);
+    connection.set_hexpand(true);
+    model.set_hexpand(true);
+    let overflow = gtk::MenuButton::builder().icon_name("view-more-symbolic").tooltip_text("More").css_classes(["flat", "ai-chooser"]).build();
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, CHOOSER_SPACING);
+    row.append(&connection);
+    row.append(&model);
+    row.append(&reasoning);
+    row.append(&overflow);
+    let all = [&connection, &model, &reasoning].iter().map(|drop| drop.width_request() + CHOOSER_SPACING).sum::<i32>() + OVERFLOW_WIDTH + 2 * COMPOSER_MARGIN;
+    let without_reasoning = all - reasoning.width_request() - CHOOSER_SPACING;
+    ChooserRow { row, connection, model, reasoning, overflow, all, without_reasoning }
 }
 
 /// What the choosers list, in their order.
@@ -307,15 +349,7 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
     let viewport = gtk::Viewport::builder().child(&conversation).scroll_to_focus(false).build();
     let scrolled = gtk::ScrolledWindow::builder().child(&viewport).vexpand(true).hscrollbar_policy(gtk::PolicyType::Never).build();
 
-    let connection = chooser("Provider");
-    let model = chooser("Model");
-    let reasoning = chooser("Reasoning level");
-    let overflow = gtk::MenuButton::builder().icon_name("view-more-symbolic").tooltip_text("More").css_classes(["flat"]).build();
-    let choosers = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-    choosers.append(&connection);
-    choosers.append(&model);
-    choosers.append(&reasoning);
-    choosers.append(&overflow);
+    let ChooserRow { row: choosers, connection, model, reasoning, overflow, all, without_reasoning } = chooser_row();
 
     let input = gtk::TextView::builder().wrap_mode(gtk::WrapMode::WordChar).top_margin(8).bottom_margin(8).left_margin(8).right_margin(8).accepts_tab(false).build();
     input.update_property(&[gtk::accessible::Property::Label("Message to the assistant")]);
@@ -325,7 +359,7 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
     let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     line.append(&writing);
     line.append(&send);
-    let composer = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).margin_top(8).margin_bottom(8).margin_start(8).margin_end(8).build();
+    let composer = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).margin_top(8).margin_bottom(8).margin_start(COMPOSER_MARGIN).margin_end(COMPOSER_MARGIN).build();
     composer.append(&choosers);
     composer.append(&line);
 
@@ -536,7 +570,8 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
     panel.show_activity();
 
     let bin = adw::BreakpointBin::builder().child(&column).width_request(MIN_WIDTH).height_request(240).build();
-    let narrow = |width: f64, hidden: &[&gtk::DropDown]| {
+    let narrow = |fits: i32, hidden: &[&gtk::DropDown]| {
+        let width = f64::from(fits - 1);
         let breakpoint = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
             adw::BreakpointConditionLengthType::MaxWidth,
             width,
@@ -548,7 +583,67 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
         bin.add_breakpoint(breakpoint);
     };
     // The later one wins where both apply.
-    narrow(HIDE_REASONING_BELOW, &[&reasoning]);
-    narrow(HIDE_MODEL_BELOW, &[&reasoning, &model]);
+    narrow(all, &[&reasoning]);
+    narrow(without_reasoning, &[&reasoning, &model]);
     bin.upcast()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn label_in(widget: &gtk::Widget) -> Option<gtk::Label> {
+        if let Some(label) = widget.downcast_ref::<gtk::Label>().filter(|label| label.text().starts_with("a-very-long")) {
+            return Some(label.clone());
+        }
+        let mut child = widget.first_child();
+        while let Some(widget) = child {
+            // The closed list under the button has labels of its own.
+            if !widget.is::<gtk::Popover>()
+                && let Some(found) = label_in(&widget)
+            {
+                return Some(found);
+            }
+            child = widget.next_sibling();
+        }
+        None
+    }
+
+    /// Lets the window be shown and laid out, which takes some frames.
+    fn settle() {
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(600);
+        while std::time::Instant::now() < until {
+            if !glib::MainContext::default().iteration(false) {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+    }
+
+    #[gtk::test]
+    fn the_choosers_show_enough_of_their_entries_and_fit_the_sidebar_as_it_opens() {
+        adw::init().unwrap();
+        super::super::style::install();
+        let choosers = chooser_row();
+        let drops = [(&choosers.connection, PROVIDER_CHARS), (&choosers.model, MODEL_CHARS), (&choosers.reasoning, REASONING_CHARS)];
+        for (drop, _) in drops {
+            drop.set_model(Some(&gtk::StringList::new(&["a-very-long-name-of-a-model:with-a-tag-that-goes-on"])));
+        }
+        assert!(choosers.all <= super::super::dock::OPEN_WIDTH, "all choosers need {}", choosers.all);
+        // In a window only as wide as the choosers say they need.
+        choosers.row.set_margin_start(COMPOSER_MARGIN);
+        choosers.row.set_margin_end(COMPOSER_MARGIN);
+        let window = gtk::Window::new();
+        window.set_child(Some(&choosers.row));
+        window.set_default_size(choosers.all, 60);
+        window.present();
+        settle();
+        for (drop, chars) in drops {
+            let label = label_in(drop.upcast_ref()).unwrap();
+            let layout = label.create_pango_layout(Some(&"n".repeat(chars as usize)));
+            assert!(label.width() >= layout.pixel_size().0, "{chars} characters need {}, the label has {}", layout.pixel_size().0, label.width());
+        }
+        let narrowest = choosers.row.measure(gtk::Orientation::Horizontal, -1).0 + 2 * COMPOSER_MARGIN;
+        assert!(narrowest <= choosers.all + 2 * COMPOSER_MARGIN, "the row needs {narrowest}, not {}", choosers.all);
+        window.close();
+    }
 }

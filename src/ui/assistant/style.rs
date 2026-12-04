@@ -34,6 +34,10 @@ button.ai-link { padding: 0 2px; min-height: 22px; color: @accent_color; text-de
 .ai-notice { opacity: 0.65; font-size: 90%; }
 .ai-warning { padding: 8px 10px; border-radius: 8px; background-color: alpha(#ff9800, 0.18); }
 .ai-error { padding: 8px 10px; border-radius: 8px; background-color: alpha(#e01b24, 0.15); }
+dropdown.ai-chooser > button, menubutton.ai-chooser > button { min-height: 22px; padding-top: 1px; padding-bottom: 1px; font-size: 85%; font-weight: normal; }
+dropdown.ai-chooser > button { padding-left: 6px; padding-right: 4px; }
+menubutton.ai-chooser > button { min-width: 22px; padding-left: 3px; padding-right: 3px; }
+.ai-chooser-text { font-size: 85%; }
 .ai-input { border-radius: 10px; border: 1px solid alpha(currentColor, 0.2); background-color: @view_bg_color; }
 .ai-input textview, .ai-input textview text { background: transparent; }
 .ai-approval { padding: 12px; }
