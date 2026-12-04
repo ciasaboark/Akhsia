@@ -65,7 +65,7 @@ fn is_chat_model(id: &str) -> bool {
     known && !NOT_CHAT.iter().any(|part| id.contains(part))
 }
 
-fn input(messages: &[Message], origin: &str) -> Vec<Value> {
+fn input(messages: &[Message], origin: &str, auth: Auth) -> Vec<Value> {
     let mut input = Vec::new();
     for message in messages {
         // A response of this model goes back exactly as it came, reasoning included.
@@ -82,9 +82,13 @@ fn input(messages: &[Message], origin: &str) -> Vec<Value> {
                     let role = if message.role == Role::User { "user" } else { "assistant" };
                     input.push(json!({"role": role, "content": text}));
                 }
-                Block::ToolCall(call) => input.push(json!({
-                    "type": "function_call", "call_id": call.id, "name": call.name, "arguments": call.input.to_string(),
-                })),
+                Block::ToolCall(call) => {
+                    let mut item = json!({"type": "function_call", "call_id": call.id, "name": call.name, "arguments": call.input.to_string()});
+                    if auth == Auth::SignIn {
+                        item["namespace"] = Value::String(NAMESPACE.to_owned());
+                    }
+                    input.push(item);
+                }
                 Block::ToolResult(result) => {
                     let output = if result.images.is_empty() {
                         Value::String(result.content.clone())
@@ -109,7 +113,7 @@ fn body(request: &Request, origin: &str, auth: Auth) -> Value {
     let mut body = json!({
         "model": request.model,
         "instructions": request.system,
-        "input": input(&request.messages, origin),
+        "input": input(&request.messages, origin, auth),
         "store": false,
         "stream": true,
     });
@@ -158,7 +162,7 @@ fn failure(error: &Value, secrets: &[&str]) -> ProviderError {
     let code = error["code"].as_str().unwrap_or_default();
     let kind = match code {
         "subscription_sharing_usage_limit_exceeded" | "rate_limit_exceeded" | "insufficient_quota" => ErrorKind::RateLimited,
-        "subscription_sharing_usage_unavailable" | "server_error" => ErrorKind::ServiceDown,
+        "subscription_sharing_usage_unavailable" | "subscription_sharing_user_unavailable" | "server_error" => ErrorKind::ServiceDown,
         _ => ErrorKind::Rejected,
     };
     let message = error["message"].as_str().unwrap_or_default();
@@ -310,8 +314,8 @@ mod tests {
         assert_eq!(body["tools"][0]["type"], "function");
         // Everything goes back as it came to the same model.
         let message = Message::assistant(response.blocks);
-        assert_eq!(input(std::slice::from_ref(&message), "openai:gpt-5-x")[0]["encrypted_content"], "x");
-        assert_eq!(input(std::slice::from_ref(&message), "openai:other").len(), 2);
+        assert_eq!(input(std::slice::from_ref(&message), "openai:gpt-5-x", Auth::ApiKey)[0]["encrypted_content"], "x");
+        assert_eq!(input(std::slice::from_ref(&message), "openai:other", Auth::ApiKey).len(), 2);
     }
 
     #[test]

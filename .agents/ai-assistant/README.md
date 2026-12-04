@@ -33,7 +33,7 @@ ticket and `git log`.
 | 10 | [Editing tools: reports, queries, prompts, page sets](tickets/10-edit-tools.md) | done |
 | 11 | [Run, export and data tools](tickets/11-run-data-tools.md) | done |
 | 12 | [Connection, template, scheduler and settings tools](tickets/12-other-tools.md) | done |
-| 13 | [Sign in with ChatGPT](tickets/13-chatgpt-signin.md) | todo |
+| 13 | [Sign in with ChatGPT](tickets/13-chatgpt-signin.md) | done |
 | 14 | [Privacy, compaction, documentation and UAT](tickets/14-finish.md) | todo |
 
 ## Later branches (not part of this plan)

@@ -31,6 +31,8 @@ impl Answer {
 pub(crate) struct Received {
     pub head: String,
     pub body: serde_json::Value,
+    /// The body as it was sent.
+    pub text: String,
 }
 
 pub(crate) struct FakeServer {
@@ -41,7 +43,11 @@ pub(crate) struct FakeServer {
 impl FakeServer {
     /// Answers one request with each answer, in order.
     pub(crate) async fn start(answers: Vec<Answer>) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        Self::start_at("127.0.0.1:0", answers).await
+    }
+
+    pub(crate) async fn start_at(address: &str, answers: Vec<Answer>) -> Self {
+        let listener = TcpListener::bind(address).await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let received = Arc::new(Mutex::new(Vec::new()));
         let log = received.clone();
@@ -63,6 +69,7 @@ impl FakeServer {
                             log.lock().unwrap().push(Received {
                                 head: head.to_owned(),
                                 body: serde_json::from_str(body).unwrap_or_default(),
+                                text: body.to_owned(),
                             });
                             break;
                         }

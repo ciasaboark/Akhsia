@@ -398,11 +398,11 @@ impl ChatSession {
             calls: preferences.calls,
         };
         let switches = preferences.tools;
-        let (database, providers) = (self.service.database(), self.service.provider_factory());
+        let access = self.service.access();
         let context = self.toolbox.app_context();
         let (session, text, runtime) = (self.clone(), text.to_owned(), self.service.runtime().clone());
         let turn = move |mut history: Vec<Message>| async move {
-            let end = match AssistantService::provider(database, providers, job.stored.connection.clone()).await {
+            let end = match access.provider(job.stored.connection.clone()).await {
                 Ok(provider) => match job.settings(provider.as_ref()).await {
                     Ok(settings) => {
                         let turn = Turn {

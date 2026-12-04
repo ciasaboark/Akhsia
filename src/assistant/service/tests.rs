@@ -69,3 +69,53 @@ fn removing_the_preferred_connection_forgets_the_preference() {
         assert_eq!(service.preferences().preferred_connection, None);
     });
 }
+
+/// A token endpoint on this computer that gives one answer to each request.
+fn token_server(answers: Vec<(u16, &'static str)>) -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for (status, body) in answers {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0; 4096]).unwrap();
+            write!(stream, "HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len()).unwrap();
+        }
+    });
+    url
+}
+
+#[test]
+fn an_old_access_token_is_refreshed_once_and_an_ended_sign_in_is_forgotten() {
+    with_service(scripted(), |service| {
+        let mut service = service.clone();
+        let url = token_server(vec![
+            (200, r#"{"access_token":"new-access","refresh_token":"new-refresh","expires_in":3600}"#),
+            (400, r#"{"error":"invalid_grant"}"#),
+        ]);
+        service.sign_in_at(akhsia_ai::signin::Endpoints { token: url, ..akhsia_ai::signin::Endpoints::default() });
+        let connection = Connection::new("s", ConnectionKind::OpenAiSignIn, "");
+        let mut secrets = StoredSecrets {
+            access_token: Secret::new("old-access"),
+            refresh_token: Secret::new("old-refresh"),
+            expires_at: Some(now_seconds() - 1),
+            client_id: Some("app-1".into()),
+            ..StoredSecrets::default()
+        };
+        service.save_connection(&connection, Some(&secrets)).unwrap();
+        for _ in 0..2 {
+            service.block(service.access().provider(connection.clone())).map(drop).unwrap();
+        }
+        assert_eq!(service.secrets("s").refresh_token.expose(), "new-refresh");
+
+        secrets.expires_at = Some(0);
+        service.save_connection(&connection, Some(&secrets)).unwrap();
+        let error = service.block(service.access().provider(connection.clone())).map(drop).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Authentication);
+        let left = service.secrets("s");
+        assert!(left.access_token.is_empty() && left.refresh_token.is_empty());
+        assert_eq!(left.client_id.as_deref(), Some("app-1"));
+        let host = service.block(async { service.database().lock().await.ai_host_id().await }).unwrap();
+        assert_eq!(service.block(async { service.database().lock().await.ai_host_id().await }).unwrap(), host);
+    });
+}

@@ -20,12 +20,12 @@ const AUTOMATIC: &str = "Choose automatically";
 const NO_LEVEL: &str = "Provider default";
 
 /// What the window is working on.
-struct Editing {
-    base: Connection,
-    secrets: StoredSecrets,
-    draft: ConnectionDraft,
+pub(super) struct Editing {
+    pub(super) base: Connection,
+    pub(super) secrets: StoredSecrets,
+    pub(super) draft: ConnectionDraft,
     models: Vec<ModelInfo>,
-    is_new: bool,
+    pub(super) is_new: bool,
 }
 
 #[derive(Clone)]
@@ -107,9 +107,9 @@ fn entry(row: &impl IsA<gtk::Editable>, text: &str, editing: &Rc<RefCell<Editing
 
 fn credentials_group(editing: &Rc<RefCell<Editing>>) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder().title("Connection").build();
-    let (kind, draft, account) = {
+    let (kind, draft) = {
         let editing = editing.borrow();
-        (editing.base.kind, editing.draft.clone(), editing.base.account.clone())
+        (editing.base.kind, editing.draft.clone())
     };
     match kind {
         ConnectionKind::Ollama => {
@@ -126,13 +126,8 @@ fn credentials_group(editing: &Rc<RefCell<Editing>>) -> adw::PreferencesGroup {
             group.add(&key);
             group.set_description(Some("The key is stored on this computer, in a file only you can read. It is not encrypted."));
         }
-        ConnectionKind::OpenAiSignIn => {
-            let title = account.map_or_else(|| "Not logged in".to_owned(), |account| format!("Logged in as {account}"));
-            let row = adw::ActionRow::builder().title(title).use_markup(false).build();
-            let connect = gtk::Button::builder().label("Connect").valign(gtk::Align::Center).sensitive(false).build();
-            row.add_suffix(&connect);
-            group.add(&row);
-        }
+        // Filled in once the rest of the window exists.
+        ConnectionKind::OpenAiSignIn => {}
     }
     group
 }
@@ -158,7 +153,8 @@ pub(super) fn show(parent: Option<&gtk::Window>, service: &AssistantService, con
     header.pack_end(&save);
 
     let page = adw::PreferencesPage::new();
-    page.add(&credentials_group(&editing));
+    let credentials = credentials_group(&editing);
+    page.add(&credentials);
 
     let defaults = adw::PreferencesGroup::builder().title("Defaults for New Conversations").build();
     let load = gtk::Button::builder().label("Load models").css_classes(["flat", "caption"]).valign(gtk::Align::Center).build();
@@ -329,6 +325,20 @@ pub(super) fn show(parent: Option<&gtk::Window>, service: &AssistantService, con
             }
         }
     });
+    if editing.borrow().base.kind == ConnectionKind::OpenAiSignIn {
+        let (result, save, load) = (widgets.result.clone(), save.downgrade(), load.downgrade());
+        let news = super::signin_rows::Window {
+            say: Box::new(move |message, good| say(&result, message, good)),
+            connected: Box::new(move || {
+                if let (Some(save), Some(load)) = (save.upgrade(), load.upgrade()) {
+                    save.set_label("Save");
+                    load.emit_clicked();
+                }
+            }),
+        };
+        super::signin_rows::add(&credentials, &window, service, &editing, news);
+    }
+
     cancel.connect_clicked({
         let window = window.downgrade();
         move |_| {

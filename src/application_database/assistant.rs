@@ -26,6 +26,7 @@ pub(crate) const AUDIT_RETENTION_MONTHS: u32 = 3;
 /// How long token usage is kept, in months.
 pub(crate) const USAGE_RETENTION_MONTHS: u32 = 6;
 
+const HOST_KEY: &str = "chatgpt.host_id";
 const PREFERENCES_KEY: &str = "preferences";
 const DAY_FORMAT: &str = "%Y-%m-%d";
 
@@ -344,6 +345,25 @@ impl ApplicationDatabase {
             expires_at: row.try_get("", "expires_at").map_err(text)?,
             client_id: row.try_get("", "client_id").map_err(text)?,
         })
+    }
+
+    /// Replaces the tokens of a connection, unless somebody else replaced or removed `old` meanwhile.
+    pub(crate) async fn replace_ai_tokens(&self, id: &str, old: &Secret, secrets: &StoredSecrets) -> Result<(), String> {
+        let secret = |secret: &Secret| -> Value { (!secret.is_empty()).then(|| secret.expose().to_owned()).into() };
+        self.ai_execute(
+            "UPDATE ai_secrets SET access_token = ?, refresh_token = ?, expires_at = ? WHERE connection_id = ? AND refresh_token = ?",
+            vec![secret(&secrets.access_token), secret(&secrets.refresh_token), secrets.expires_at.into(), id.into(), old.expose().into()],
+        )
+        .await
+        .map(drop)
+    }
+
+    /// A random identifier of this installation, made the first time it is asked for. It says nothing about the user.
+    pub(crate) async fn ai_host_id(&self) -> Result<String, String> {
+        let made = format!("urn:uuid:{}", uuid::Uuid::new_v4());
+        self.ai_execute("INSERT INTO ai_settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO NOTHING", vec![HOST_KEY.into(), made.into()]).await?;
+        let rows = self.ai_query("SELECT value FROM ai_settings WHERE key = ?", vec![HOST_KEY.into()]).await?;
+        rows.first().ok_or_else(|| String::from("This installation has no identifier."))?.try_get("", "value").map_err(text)
     }
 
     pub(crate) async fn add_ai_usage(&self, connection: &str, day: NaiveDate, kind: UsageKind, usage: Usage) -> Result<(), String> {

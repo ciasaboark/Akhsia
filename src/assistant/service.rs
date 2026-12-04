@@ -14,6 +14,7 @@ use akhsia_ai::error::ProviderError;
 use akhsia_ai::limits::TokenTotals;
 use akhsia_ai::provider::{ModelInfo, Provider};
 use akhsia_ai::providers::for_connection;
+use akhsia_ai::signin::Endpoints;
 use relm4::gtk::glib;
 use relm4::tokio::runtime::{Handle, Runtime};
 
@@ -51,15 +52,29 @@ pub(crate) struct AssistantService {
     database: SharedDatabase,
     runtime: Handle,
     providers: ProviderFactory,
+    endpoints: Endpoints,
     shared: Rc<Shared>,
     /// Keeps a runtime this service created for itself alive (tests).
     _owned_runtime: Option<Arc<Runtime>>,
 }
 
-/// The secret a request on a connection is made with.
-async fn credential(database: &SharedDatabase, connection: &Connection) -> Result<Secret, ProviderError> {
-    let secrets = database.lock().await.ai_secrets(&connection.id).await.map_err(ProviderError::protocol)?;
-    Ok(secret_of(connection.kind, &secrets))
+/// What it takes to make the client of a saved connection, away from the GTK thread.
+#[derive(Clone)]
+pub(crate) struct Access {
+    database: SharedDatabase,
+    providers: ProviderFactory,
+    endpoints: Endpoints,
+}
+
+impl Access {
+    /// The client for a saved connection, with its current secret.
+    pub(crate) async fn provider(self, connection: Connection) -> Result<Box<dyn Provider>, ProviderError> {
+        let secret = match connection.kind {
+            ConnectionKind::OpenAiSignIn => signin::access_token(&self.database, &self.endpoints, &connection.id).await?,
+            kind => secret_of(kind, &self.database.lock().await.ai_secrets(&connection.id).await.map_err(ProviderError::protocol)?),
+        };
+        Ok((self.providers)(&connection, secret))
+    }
 }
 
 fn secret_of(kind: ConnectionKind, secrets: &StoredSecrets) -> Secret {
@@ -85,7 +100,7 @@ pub(crate) fn today() -> chrono::NaiveDate {
 
 impl AssistantService {
     pub(crate) fn new(database: SharedDatabase, runtime: Handle) -> Self {
-        Self { database, runtime, providers: Arc::new(for_connection), shared: Rc::default(), _owned_runtime: None }
+        Self { database, runtime, providers: Arc::new(for_connection), endpoints: Endpoints::default(), shared: Rc::default(), _owned_runtime: None }
     }
 
     /// A service with a database of its own in `directory`, whose connections are served by `providers`.
@@ -99,6 +114,7 @@ impl AssistantService {
             database: Arc::new(relm4::tokio::sync::Mutex::new(database)),
             runtime: runtime.handle().clone(),
             providers,
+            endpoints: Endpoints::default(),
             shared: Rc::default(),
             _owned_runtime: Some(runtime),
         }
@@ -174,6 +190,15 @@ impl AssistantService {
     }
 
     pub(crate) fn remove_connection(&self, id: &str) -> Result<(), String> {
+        if self.connection(id).is_some_and(|stored| stored.connection.kind == ConnectionKind::OpenAiSignIn) {
+            // Not waited for: removing works without a network.
+            let (service, secrets) = (self.clone(), self.secrets(id));
+            glib::spawn_future_local(async move {
+                if service.end_sign_in(secrets).await.is_err() {
+                    log::warn!("OpenAI did not confirm that a removed sign-in has ended.");
+                }
+            });
+        }
         self.block(async { self.database.lock().await.delete_ai_connection(id).await })?;
         self.shared.statuses.borrow_mut().remove(id);
         self.update_preferences(|preferences| {
@@ -206,18 +231,8 @@ impl AssistantService {
         self.changed();
     }
 
-    /// The client for a saved connection, with its current secret.
-    pub(crate) async fn provider(
-        database: SharedDatabase,
-        providers: ProviderFactory,
-        connection: Connection,
-    ) -> Result<Box<dyn Provider>, ProviderError> {
-        let secret = credential(&database, &connection).await?;
-        Ok(providers(&connection, secret))
-    }
-
-    pub(crate) fn provider_factory(&self) -> ProviderFactory {
-        self.providers.clone()
+    pub(crate) fn access(&self) -> Access {
+        Access { database: self.database(), providers: self.providers.clone(), endpoints: self.endpoints.clone() }
     }
 
     /// Asks a connection that may not be saved yet for its models, which also tests it. Spends no tokens.
@@ -226,9 +241,13 @@ impl AssistantService {
         connection: Connection,
         secrets: StoredSecrets,
     ) -> Result<Vec<ModelInfo>, ProviderError> {
-        let providers = self.providers.clone();
+        let (providers, access) = (self.providers.clone(), self.access());
         self.runtime
             .spawn(async move {
+                // A sign-in is tested with what is saved, which is refreshed when need be.
+                if connection.kind == ConnectionKind::OpenAiSignIn {
+                    return access.provider(connection).await?.list_models().await;
+                }
                 let secret = secret_of(connection.kind, &secrets);
                 providers(&connection, secret).list_models().await
             })
@@ -243,11 +262,11 @@ impl AssistantService {
             return;
         }
         self.set_status(&id, Status::Checking);
-        let (database, providers) = (self.database(), self.provider_factory());
+        let access = self.access();
         let connection = stored.connection.clone();
         let result = self
             .runtime
-            .spawn(async move { Self::provider(database, providers, connection).await?.list_models().await })
+            .spawn(async move { access.provider(connection).await?.list_models().await })
             .await
             .unwrap_or_else(|_| Err(ProviderError::protocol("The check stopped unexpectedly.")));
         // The connection may have been changed or removed while it was being asked.
@@ -299,5 +318,6 @@ impl AssistantService {
     }
 }
 
+mod signin;
 #[cfg(test)]
 mod tests;

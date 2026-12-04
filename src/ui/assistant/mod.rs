@@ -11,6 +11,7 @@ mod items;
 mod markdown;
 mod panel;
 pub(crate) mod settings_page;
+mod signin_rows;
 pub(crate) mod style;
 mod usage_chart;
 mod usage_series;
