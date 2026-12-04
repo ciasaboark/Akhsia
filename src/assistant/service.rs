@@ -192,6 +192,11 @@ impl AssistantService {
         self.block(async { self.database.lock().await.ai_usage_totals(id, today()).await }).unwrap_or_default()
     }
 
+    /// The usage of a connection since `since`, by day and kind of work.
+    pub(crate) fn usage_days(&self, id: &str, since: chrono::NaiveDate) -> Vec<crate::application_database::assistant::DayUsage> {
+        self.block(async { self.database.lock().await.ai_usage_days(id, since).await }).unwrap_or_default()
+    }
+
     pub(crate) fn status(&self, id: &str) -> Status {
         self.shared.statuses.borrow().get(id).cloned().unwrap_or_default()
     }

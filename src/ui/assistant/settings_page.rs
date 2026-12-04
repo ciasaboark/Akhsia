@@ -228,6 +228,26 @@ pub(crate) fn build(service: &AssistantService) -> adw::PreferencesPage {
     limits.add(&per_tool);
     page.add(&limits);
 
+    let records = adw::PreferencesGroup::builder()
+        .title("Audit Log")
+        .description("What you and the assistant said, and what it did, is kept on this computer for three months. Thinking is not kept, and the log is not encrypted.")
+        .build();
+    let log = adw::ActionRow::builder().title("Records").build();
+    let view = gtk::Button::builder().label("View Log").valign(gtk::Align::Center).build();
+    view.connect_clicked({
+        let service = service.clone();
+        move |button| super::audit_window::show(window_of(button).as_ref(), &service)
+    });
+    let clear = gtk::Button::builder().label("Clear Log").valign(gtk::Align::Center).css_classes(["destructive-action"]).build();
+    clear.connect_clicked({
+        let service = service.clone();
+        move |button| super::audit_window::clear_after_asking(window_of(button).as_ref(), &service, || {})
+    });
+    log.add_suffix(&view);
+    log.add_suffix(&clear);
+    records.add(&log);
+    page.add(&records);
+
     parts.preferred_connection.connect_selected_notify({
         let (service, parts) = (service.clone(), Rc::downgrade(&parts));
         move |row| {

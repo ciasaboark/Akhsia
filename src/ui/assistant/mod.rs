@@ -1,6 +1,7 @@
 //! The windows of the optional AI assistant.
 
 mod approval_card;
+mod audit_window;
 mod connection_draft;
 mod connection_window;
 mod diff;
@@ -10,6 +11,8 @@ mod markdown;
 mod panel;
 pub(crate) mod settings_page;
 mod style;
+mod usage_chart;
+mod usage_series;
 
 /// What is said about privacy where a conversation starts.
 pub(crate) const PRIVACY_SHORT: &str = "What you type, and what you let the assistant read, is sent to the provider you choose.";

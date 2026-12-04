@@ -11,8 +11,9 @@ use relm4::gtk;
 use relm4::gtk::glib;
 
 use super::connection_draft::ConnectionDraft;
+use super::usage_series::Range;
 use crate::application_database::assistant::StoredSecrets;
-use crate::assistant::service::AssistantService;
+use crate::assistant::service::{AssistantService, today};
 use crate::assistant::status::usage_summary;
 
 const AUTOMATIC: &str = "Choose automatically";
@@ -186,10 +187,13 @@ pub(super) fn show(parent: Option<&gtk::Window>, service: &AssistantService, con
     entry(&monthly, &draft.monthly_limit, &editing, |draft, text| draft.monthly_limit = text);
     tokens.add(&daily);
     tokens.add(&monthly);
-    if !is_new {
-        tokens.add(&adw::ActionRow::builder().title(usage_summary(&limits, used)).build());
-    }
     page.add(&tokens);
+    if !is_new {
+        let usage = adw::PreferencesGroup::builder().title(usage_summary(&limits, used)).build();
+        let day = today();
+        usage.add(&super::usage_chart::build(service.usage_days(&id, Range::LastSixMonths.first_day(day)), day));
+        page.add(&usage);
+    }
 
     // Testing stays at the bottom of the window, with what it found above it, however far the page is scrolled.
     let testing = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).margin_top(10).margin_bottom(12).margin_start(18).margin_end(18).build();
