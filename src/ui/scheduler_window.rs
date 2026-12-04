@@ -124,7 +124,7 @@ pub(crate) fn show(
     search_chip.set_visible(false);
     search_row.append(&search_chip);
     let search_entry = gtk::SearchEntry::new();
-    search_entry.set_placeholder_text(Some("Search historyâ€¦"));
+    search_entry.set_placeholder_text(Some("Search history…"));
     search_entry.set_tooltip_text(Some("Search all fields, or use name:, report:, status:, result:. Quote phrases with double quotes."));
     search_entry.set_width_chars(32);
     search_entry.set_visible(false);
@@ -288,7 +288,7 @@ impl SchedulerView {
             let limit = if self.search_entry.is_visible() { 20 } else { 30 };
             let caption = if name.chars().count() > limit { format!("{}...", name.chars().take(limit).collect::<String>()) } else { name.clone() };
             self.search_chip.set_label(&format!("Schedule: {caption} Ã—"));
-            self.search_chip.set_tooltip_text(Some(&format!("{name} â€” remove schedule filter")));
+            self.search_chip.set_tooltip_text(Some(&format!("{name} — remove schedule filter")));
         }
     }
 
@@ -1047,20 +1047,28 @@ impl SchedulerView {
         icon.set_tooltip_text(Some(&record.status));
         self.history_columns[1].add_widget(&icon);
         body.attach(&icon, 1, 0, 1, 1);
-        let time = history_cell(&record.finished_at.map(relative_completion).unwrap_or_else(|| "Runningâ€¦".into()), 2);
+        let time = history_cell(&record.finished_at.map(relative_completion).unwrap_or_else(|| "Running…".into()), 2);
         time.set_width_chars(18);
         time.set_hexpand(false);
         time.set_tooltip_text(record.finished_at.map(display_time).as_deref());
         self.history_columns[2].add_widget(&time);
         body.attach(&time, 2, 0, 1, 1);
-        let outputs = record.outputs_json.as_deref().and_then(|json| serde_json::from_str::<Vec<std::path::PathBuf>>(json).ok()).unwrap_or_default();
+        // Runs made before the `\\?\` was dropped when a file is written still have it in what was stored.
+        let outputs: Vec<std::path::PathBuf> = record
+            .outputs_json
+            .as_deref()
+            .and_then(|json| serde_json::from_str::<Vec<std::path::PathBuf>>(json).ok())
+            .unwrap_or_default()
+            .iter()
+            .map(|path| crate::platform::simplify_path(path))
+            .collect();
         // Describe actual outputs rather than the configured template, which
         // may differ after interpolation or collision handling.
         let outcome = if record.status == "completed" && !outputs.is_empty() {
             format!("Wrote {}", outputs.iter().map(|path| path.to_string_lossy()).collect::<Vec<_>>().join(", "))
         } else {
             record.result.clone().unwrap_or_else(|| match record.status.as_str() {
-                "running" => "Runningâ€¦",
+                "running" => "Running…",
                 "failed" => "Report failed.",
                 "cancelled" => "Run cancelled.",
                 "interrupted" => "Run interrupted.",
@@ -1079,7 +1087,7 @@ impl SchedulerView {
         fields.set_margin_bottom(12);
         fields.set_margin_start(12);
         fields.set_margin_end(12);
-        let duration = record.started_at.zip(record.finished_at).map(|(start, end)| format!("{} seconds", end.saturating_sub(start).max(0))).unwrap_or_else(|| "â€”".into());
+        let duration = record.started_at.zip(record.finished_at).map(|(start, end)| format!("{} seconds", end.saturating_sub(start).max(0))).unwrap_or_else(|| "—".into());
         let output_type = record.configuration_json.as_deref().and_then(|json| serde_json::from_str::<crate::scheduler::configuration::JobConfiguration>(json).ok()).map(|config| if config.output.kind == "file" { "File".to_owned() } else { config.output.kind }).unwrap_or_else(|| "Unknown".into());
         for (title, value) in [
             ("Enqueued", iso_run_time(record.enqueued_at)),
@@ -1194,9 +1202,12 @@ fn output_row(folder: &std::path::Path, filename: &str, outputs: Option<&str>) -
         "Reveal the most recent export, or open the export folder",
     ));
     let folder = folder.to_path_buf();
-    let outputs = outputs
+    let outputs: Vec<std::path::PathBuf> = outputs
         .and_then(|json| serde_json::from_str::<Vec<std::path::PathBuf>>(json).ok())
-        .unwrap_or_default();
+        .unwrap_or_default()
+        .iter()
+        .map(|path| crate::platform::simplify_path(path))
+        .collect();
     reveal.connect_clicked(move |_| {
         // Recheck at click time: a file may have been moved since the last refresh.
         if let Some(target) = reveal_target(&folder, &outputs) {
@@ -1465,7 +1476,7 @@ fn empty_state(icon: &str, text: &str) -> gtk::Box {
 /// Keeps the pagination indicator after all loaded history rows while another page is available.
 fn append_history_loading(list: &gtk::ListBox) {
     let row = adw::ActionRow::builder()
-        .title("Fetching more historyâ€¦")
+        .title("Fetching more history…")
         .build();
     row.set_widget_name("history-loading");
     let spinner = gtk::Spinner::new();
@@ -1556,7 +1567,7 @@ fn short_time(at: i64) -> String {
 
 /// Uses ISO local timestamps with an explicit offset for precise lifecycle details.
 fn iso_run_time(at: Option<i64>) -> String {
-    at.and_then(|at| glib::DateTime::from_unix_utc(at).ok()).and_then(|date| date.to_local().ok()).and_then(|date| date.format_iso8601().ok()).map(|text| text.to_string()).unwrap_or_else(|| "â€”".into())
+    at.and_then(|at| glib::DateTime::from_unix_utc(at).ok()).and_then(|date| date.to_local().ok()).and_then(|date| date.format_iso8601().ok()).map(|text| text.to_string()).unwrap_or_else(|| "—".into())
 }
 /// Shows elapsed minutes for recent completions and short local dates for older runs.
 fn relative_completion(at: i64) -> String {
@@ -1676,7 +1687,7 @@ fn job_table_row(name: &str, status: &str, timestamps: &[Option<i64>], action: &
         let label = job_table_cell(text, column, columns.len()); columns[column].add_widget(&label); grid.attach(&label, column as i32, 0, 1, 1);
     }
     for (index, timestamp) in timestamps.iter().enumerate() {
-        let label = job_table_cell(&timestamp.map(short_time).unwrap_or_else(|| "â€”".into()), index + 2, columns.len());
+        let label = job_table_cell(&timestamp.map(short_time).unwrap_or_else(|| "—".into()), index + 2, columns.len());
         label.set_tooltip_text(timestamp.map(display_time).as_deref()); columns[index + 2].add_widget(&label); grid.attach(&label, index as i32 + 2, 0, 1, 1);
     }
     action.set_valign(gtk::Align::Center); columns.last().unwrap().add_widget(action); grid.attach(action, columns.len() as i32 - 1, 0, 1, 1);
