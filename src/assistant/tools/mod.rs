@@ -20,6 +20,7 @@ pub(crate) mod changes;
 mod connections;
 mod context;
 mod data;
+mod jobs;
 mod links;
 mod page_edits;
 mod pages;
@@ -33,6 +34,7 @@ pub(crate) mod setting_keys;
 
 pub(crate) use changes::{Change, Target};
 pub(crate) use context::describe_app;
+pub(crate) use jobs::{JobRecord, JobValue};
 pub(crate) use links::{APP_LINK, Link, Screen};
 pub(crate) use run::run_outcome;
 
@@ -111,6 +113,18 @@ pub(crate) trait AppAccess {
     fn template(&self, id: &str) -> Result<Value, String>;
 
     fn jobs(&self) -> Pending<Result<Vec<JobFacts>, String>>;
+
+    fn job(&self, id: &str) -> Result<Option<JobRecord>, String>;
+
+    /// The kept copy of a report that a job runs.
+    fn job_report(&self, snapshot_id: &str) -> Result<ReportDefinition, String>;
+
+    /// Saves a job, a new one when `id` is empty, makes a deleted one again, or with no value deletes it. Returns its
+    /// id.
+    fn write_job(&mut self, id: &str, value: Option<JobValue>) -> Result<String, String>;
+
+    /// Queues a job to run now.
+    fn run_job(&mut self, id: &str) -> Result<(), String>;
 
     /// Shows what a link of the assistant leads to. Nothing is changed by it.
     fn follow(&mut self, link: Link);
@@ -461,6 +475,7 @@ pub(crate) fn all() -> Vec<Tool> {
     tools.extend(settings::tools());
     tools.extend(connections::tools());
     tools.extend(templates::tools());
+    tools.extend(jobs::tools());
     tools.extend(app_info::tools());
     tools.extend(links::tools());
     tools

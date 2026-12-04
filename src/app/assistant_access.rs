@@ -13,6 +13,8 @@ use super::{AppInput, AppModel, execution_context_review_reason};
 use crate::assistant::tools::{AppAccess, JobFacts, Link, Pending, Screen, TemplateFacts, hide_folders, run_outcome};
 use crate::assistant::window_tools::{Errand, WindowTools};
 use crate::prompt_validation::validate_report_prompts;
+use crate::application_database::ApplicationDatabase;
+use crate::assistant::tools::{JobRecord, JobValue};
 use crate::state::ConnectionProfile;
 use crate::state::template::AktFileV1;
 use crate::ui::workspace::page_layout::template_preview::make_thumbnail;
@@ -62,6 +64,19 @@ fn watch_run(report_id: u64, input: relm4::Sender<AppInput>) -> Pending<Result<V
         glib::ControlFlow::Continue
     });
     Box::pin(async { answer.await.unwrap_or_else(|_| Err(String::from("The run could not be followed."))) })
+}
+
+type DatabaseWork<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = Result<T, String>> + 'a>>;
+
+/// Does some work in the application database and waits for it, as the windows of the app do for their own small reads
+/// and writes.
+fn with_database<T>(work: impl for<'a> FnOnce(&'a mut ApplicationDatabase) -> DatabaseWork<'a, T>) -> Result<T, String> {
+    let service = crate::assistant::service::current().ok_or("The scheduled jobs cannot be reached.")?;
+    let database = service.database();
+    service.runtime().block_on(async {
+        let mut database = database.lock().await;
+        work(&mut database).await
+    })
 }
 
 struct MainWindow<'a> {
@@ -284,6 +299,93 @@ impl AppAccess for MainWindow<'_> {
             )
         });
         Box::pin(async { read.await.map_err(|_| String::from("The scheduled jobs could not be read."))? })
+    }
+
+    fn job(&self, id: &str) -> Result<Option<JobRecord>, String> {
+        with_database(|database| {
+            let id = id.to_owned();
+            Box::pin(async move {
+                let Some(job) = database.jobs().await?.into_iter().find(|job| job.id == id) else { return Ok(None) };
+                Ok(Some(JobRecord {
+                    value: JobValue {
+                        name: job.name,
+                        enabled: job.enabled,
+                        configuration: serde_json::from_str(&job.configuration_json).map_err(|_| String::from("The job cannot be read."))?,
+                        snapshot_id: job.snapshot_id,
+                        source_path: job.source_path,
+                        source_filename: job.source_filename,
+                        report_title: job.report_title,
+                        file_hash: job.file_hash,
+                        imported_at: job.imported_at,
+                    },
+                    last_status: job.last_status,
+                    last_result: job.last_result,
+                }))
+            })
+        })
+    }
+
+    fn job_report(&self, snapshot_id: &str) -> Result<ReportDefinition, String> {
+        let snapshot_id = snapshot_id.to_owned();
+        let path = with_database(|database| Box::pin(async move { database.snapshot_path(&snapshot_id) }))?;
+        crate::report_storage::import_report(&path)
+    }
+
+    fn write_job(&mut self, id: &str, value: Option<JobValue>) -> Result<String, String> {
+        let id = id.to_owned();
+        with_database(|database| {
+            Box::pin(async move {
+                let now = crate::scheduler::manager::now();
+                let existing = database.jobs().await?.into_iter().find(|job| job.id == id);
+                match value {
+                    None => {
+                        database.delete_job(&id, now).await?;
+                        Ok(id)
+                    }
+                    Some(value) if id.is_empty() => {
+                        let source = value.source_path.ok_or("The job has no report.")?;
+                        Ok(database.create_job(&value.name, std::path::Path::new(&source), &value.configuration, value.enabled, now).await?.id)
+                    }
+                    Some(value) => {
+                        if let Some(job) = existing {
+                            if job.snapshot_id != value.snapshot_id {
+                                return Err(String::from("The report of the job has been replaced since."));
+                            }
+                            database.update_job_options(&id, &value.name, &value.configuration, now).await?;
+                            database.set_job_enabled(&id, value.enabled, now).await?;
+                        } else {
+                            let job = crate::application_database::jobs::Model {
+                                id: id.clone(),
+                                name: value.name,
+                                snapshot_id: value.snapshot_id,
+                                source_path: value.source_path,
+                                imported_at: value.imported_at,
+                                report_title: value.report_title,
+                                source_filename: value.source_filename,
+                                file_hash: value.file_hash,
+                                revision: 1,
+                                enabled: value.enabled,
+                                last_enabled_at: None,
+                                last_run_at: None,
+                                checkpoint_at: None,
+                                configuration_json: value.configuration.to_string(),
+                                last_status: None,
+                                last_result: None,
+                                last_outputs_json: None,
+                                run_count: 0,
+                            };
+                            database.restore_job(job, now).await?;
+                        }
+                        Ok(id)
+                    }
+                }
+            })
+        })
+    }
+
+    fn run_job(&mut self, id: &str) -> Result<(), String> {
+        let id = id.to_owned();
+        with_database(|database| Box::pin(async move { database.run_now(&id, crate::scheduler::manager::now()).await }))
     }
 
     fn follow(&mut self, link: Link) {

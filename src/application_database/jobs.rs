@@ -237,6 +237,37 @@ impl ApplicationDatabase {
         result
     }
 
+    /// Makes a deleted definition again under its old id, while the copy of its report is still there.
+    pub(crate) async fn restore_job(&mut self, mut job: Model, now: i64) -> Result<(), String> {
+        if !self.snapshot_path(&job.snapshot_id)?.is_file() {
+            return Err("The copy of the job's report has been removed.".into());
+        }
+        job.revision = 1;
+        job.last_enabled_at = job.enabled.then_some(now);
+        job.checkpoint_at = job.enabled.then_some(now);
+        let job = ActiveModel {
+            id: Set(job.id),
+            name: Set(job.name),
+            snapshot_id: Set(job.snapshot_id),
+            source_path: Set(job.source_path),
+            imported_at: Set(job.imported_at),
+            report_title: Set(job.report_title),
+            source_filename: Set(job.source_filename),
+            file_hash: Set(job.file_hash),
+            revision: Set(job.revision),
+            enabled: Set(job.enabled),
+            last_enabled_at: Set(job.last_enabled_at),
+            last_run_at: Set(None),
+            checkpoint_at: Set(job.checkpoint_at),
+            configuration_json: Set(job.configuration_json),
+            last_status: Set(None),
+            last_result: Set(None),
+            last_outputs_json: Set(None),
+            run_count: Set(0),
+        };
+        job.insert(&self.connection).await.map(drop).map_err(|error| error.to_string())
+    }
+
     /// Deletes a definition and cascades through its runs and their lifecycle events.
     pub(crate) async fn delete_job(&mut self, id: &str, now: i64) -> Result<(), String> {
         let transaction = self.connection.begin().await.map_err(|e| e.to_string())?;
@@ -555,6 +586,26 @@ mod tests {
             assert!(database.run_record("active").await.unwrap().is_none(), "Deleting the schedule must cascade to active history records too");
             assert_eq!(database.cleanup_snapshots().await.unwrap().removed, 2);
             assert!(!database.snapshot_path(&job.snapshot_id).unwrap().exists());
+            database.close().await.unwrap();
+            std::fs::remove_dir_all(directory).unwrap();
+        });
+    }
+
+    /// A deleted definition can be made again only while the copy of its report is still there.
+    #[test]
+    fn a_deleted_job_is_restored_while_its_report_copy_lasts() {
+        relm4::tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let directory = std::env::temp_dir().join(format!("akhsia-restored-job-{}", uuid::Uuid::new_v4()));
+            let source = fixture(&directory);
+            let mut database = ApplicationDatabase::open(&directory).await.unwrap();
+            let job = database.create_job("Example", &source, &serde_json::json!({}), true, 100).await.unwrap();
+            database.delete_job(&job.id, 110).await.unwrap();
+            database.restore_job(job.clone(), 120).await.unwrap();
+            let restored = database.jobs().await.unwrap().remove(0);
+            assert_eq!((&restored.id, &restored.snapshot_id, restored.checkpoint_at), (&job.id, &job.snapshot_id, Some(120)));
+            database.delete_job(&job.id, 130).await.unwrap();
+            database.cleanup_snapshots().await.unwrap();
+            assert!(database.restore_job(job, 140).await.is_err());
             database.close().await.unwrap();
             std::fs::remove_dir_all(directory).unwrap();
         });

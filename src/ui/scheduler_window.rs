@@ -1641,7 +1641,7 @@ fn detail_heading(parent: &gtk::Box, text: &str) {
     parent.append(&label);
 }
 /// Gives common day/time cron schedules a concise local or fixed-zone description.
-fn detail_schedule(rule: &crate::scheduler::recurrence::ScheduleRule) -> String {
+pub(crate) fn detail_schedule(rule: &crate::scheduler::recurrence::ScheduleRule) -> String {
     use crate::scheduler::recurrence::ScheduleRule;
     let (expression, zone) = match rule {
         ScheduleRule::CronLocal { expression } => (expression, "local time".to_owned()),

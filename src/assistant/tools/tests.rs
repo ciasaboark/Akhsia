@@ -197,7 +197,7 @@ fn only_tools_that_read_run_without_approval() {
     let catalog = catalog();
     for spec in catalog.registry.specs() {
         // Some of what only reads asks all the same: it shows more of the user's setup than names.
-        let asks = ["get_settings", "get_connection", "browse_database_schema", "test_connection"].contains(&&*spec.name);
+        let asks = ["get_settings", "get_connection", "browse_database_schema", "test_connection", "get_job"].contains(&&*spec.name);
         assert_eq!(spec.gated, spec.access != akhsia_ai::tools::Access::View || spec.reads_data || asks, "{}", spec.name);
         assert_eq!(spec.enabled_by_default, !spec.reads_data, "{}", spec.name);
         assert!(!spec.summary.is_empty() && !spec.instructions.is_empty());
@@ -659,4 +659,70 @@ fn a_template_open_in_the_editor_is_left_alone() {
     for (tool, input) in [("edit_template", json!({"template_id": "t1", "title": "Other"})), ("delete_template", json!({"template_id": "t1"}))] {
         assert!(refusal(&mut bench, tool, input).contains("open in the template editor"));
     }
+}
+
+fn scheduled(bench: &mut Bench) -> Value {
+    bench.app.state.connection_profiles.push(connection("Warehouse"));
+    let folder = std::env::temp_dir();
+    bench.app.state.loaded_reports[0].file_path = Some(folder.join("orders.akh"));
+    json!({"report_id": 1, "name": "Daily", "format": "csv", "schedule": {"kind": "cron_local", "expression": "0 7 * * *"}})
+}
+
+#[test]
+fn jobs_are_only_made_and_run_for_reports_that_only_read() {
+    let mut bench = Bench::new();
+    let input = scheduled(&mut bench);
+    bench.app.state.loaded_reports[0].report.safe_mode = false;
+    assert!(refusal(&mut bench, "create_job", input.clone()).contains("flagged as unsafe"));
+    bench.app.state.loaded_reports[0].report.safe_mode = true;
+    let mut elsewhere = input.clone();
+    elsewhere["file_name"] = json!("../out.csv");
+    assert!(refusal(&mut bench, "create_job", elsewhere).contains("cannot name a folder"));
+    let made = changed(bench.approved("create_job", input));
+    assert_eq!(bench.app.saved_jobs["j1"].configuration["output"]["options"]["folder"], json!(std::env::temp_dir()));
+
+    // The kept copy turns out to write: it is neither run nor switched on.
+    changed(bench.approved("edit_job", json!({"job_id": "j1", "enabled": false})));
+    bench.app.state.loaded_reports[0].report.queries[0].query_text = "delete from orders".into();
+    bench.app.state.loaded_reports[0].report.queries[0].query_parts = QueryPart::from_query_text("delete from orders".into());
+    assert!(refusal(&mut bench, "run_job", json!({"job_id": "j1"})).contains("not known to only read"));
+    assert!(refusal(&mut bench, "edit_job", json!({"job_id": "j1", "enabled": true})).contains("not known to only read"));
+    assert!(bench.app.queued.is_empty());
+    drop(made);
+}
+
+#[test]
+fn a_job_is_changed_deleted_and_restored_without_showing_folders() {
+    let mut bench = Bench::new();
+    let input = scheduled(&mut bench);
+    let made = changed(bench.approved("create_job", input));
+    bench.app.saved_jobs.get_mut("j1").unwrap().configuration["output"]["options"]["folder"] = json!("/home/sam/out");
+    let Execution::Done { content, .. } = bench.approved("get_job", json!({"job_id": "j1"})).execution else { panic!() };
+    assert!(content.contains("cron_local") && !content.contains("/home/sam"), "{content}");
+    bench.app.saved_jobs.get_mut("j1").unwrap().configuration["output"]["options"]["folder"] = json!(std::env::temp_dir());
+    let edited = changed(bench.approved("edit_job", json!({"job_id": "j1", "name": "Morning", "schedule": {"kind": "cron_local", "expression": "0 8 * * *"}})));
+    assert_eq!(bench.app.saved_jobs["j1"].name, "Morning");
+    reverted(&mut bench, &edited);
+    assert_eq!(bench.app.saved_jobs["j1"].name, "Daily");
+    let gone = changed(bench.approved("delete_job", json!({"job_id": "j1"})));
+    assert!(bench.app.saved_jobs.is_empty());
+    reverted(&mut bench, &gone);
+    assert_eq!(bench.app.saved_jobs["j1"].name, "Daily");
+    drop(made);
+}
+
+#[test]
+fn every_tool_of_the_design_exists() {
+    let design = "get_report create_report edit_report save_report list_queries get_query validate_query create_query edit_query delete_query \
+        list_prompts create_prompt edit_prompt delete_prompt list_page_sets get_page_set get_widget_reference validate_page_set create_page_set edit_page_set delete_page_set add_widgets edit_widgets delete_widgets \
+        get_result_columns inspect_redacted_page summarize_results read_results inspect_rendered_page run_report export_report \
+        list_connections get_connection browse_database_schema test_connection create_connection edit_connection delete_connection \
+        list_templates get_template create_template edit_template delete_template list_jobs get_job create_job edit_job delete_job run_job \
+        list_setting_keys link_to_setting link_to_ai_tool link_to_screen get_settings edit_settings";
+    let catalog = catalog();
+    let mut there: Vec<String> = catalog.registry.specs().iter().map(|spec| spec.name.to_string()).collect();
+    let mut wanted: Vec<String> = design.split_whitespace().map(str::to_owned).collect();
+    there.sort();
+    wanted.sort();
+    assert_eq!(there, wanted);
 }

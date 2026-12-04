@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use super::{AppAccess, JobFacts, Link, Pending, TemplateFacts};
+use super::{AppAccess, JobFacts, JobRecord, JobValue, Link, Pending, TemplateFacts};
 use crate::state::template::AktFileV1;
 use crate::state::{AppState, ConnectionProfile, OpenReportState, ReportDefinition};
 
@@ -16,6 +16,8 @@ pub(crate) struct FakeApp {
     pub(crate) ran: Vec<u64>,
     pub(crate) exported: Vec<u64>,
     pub(crate) jobs_on_connections: Vec<String>,
+    pub(crate) saved_jobs: std::collections::BTreeMap<String, JobValue>,
+    pub(crate) queued: Vec<String>,
     pub(crate) files: std::collections::BTreeMap<String, AktFileV1>,
 }
 
@@ -114,6 +116,35 @@ impl AppAccess for FakeApp {
 
     fn jobs(&self) -> Pending<Result<Vec<JobFacts>, String>> {
         Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn job(&self, id: &str) -> Result<Option<JobRecord>, String> {
+        Ok(self.saved_jobs.get(id).map(|value| JobRecord { value: value.clone(), last_status: None, last_result: Some("wrote /home/sam/out/report.csv".into()) }))
+    }
+
+    fn job_report(&self, _: &str) -> Result<ReportDefinition, String> {
+        Ok(self.state.loaded_reports[0].report.clone())
+    }
+
+    fn write_job(&mut self, id: &str, value: Option<JobValue>) -> Result<String, String> {
+        let id = if id.is_empty() { format!("j{}", self.saved_jobs.len() + 1) } else { id.to_owned() };
+        match value {
+            Some(mut value) => {
+                if value.snapshot_id.is_empty() {
+                    value.snapshot_id = "copy".into();
+                }
+                self.saved_jobs.insert(id.clone(), value);
+            }
+            None => {
+                self.saved_jobs.remove(&id);
+            }
+        }
+        Ok(id)
+    }
+
+    fn run_job(&mut self, id: &str) -> Result<(), String> {
+        self.queued.push(id.to_owned());
+        Ok(())
     }
 
     fn follow(&mut self, link: Link) {

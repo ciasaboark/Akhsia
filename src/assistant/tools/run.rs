@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use super::queries::unsafe_reasons;
 use super::reports::sql_of;
 use super::{Action, Context, Outcome, Tool, execution, name, object, preview, report_property, text};
-use crate::state::{AppState, ConnectionProfile, DataLoadStage, ExecutionState, OpenReportState};
+use crate::state::{AppState, ConnectionProfile, DataLoadStage, ExecutionState, ReportDefinition};
 
 /// Longer error messages from a database are cut short.
 const MAX_ERROR_CHARS: usize = 1000;
@@ -27,21 +27,17 @@ fn refused(reason: String) -> String {
 }
 
 /// Checks that every query of a report may be run for the assistant, and returns each with its connection.
-fn runnable<'a>(state: &'a AppState, report: &OpenReportState) -> Result<Vec<(String, String, &'a ConnectionProfile)>, String> {
+pub(super) fn runnable<'a>(state: &'a AppState, report: &ReportDefinition, active_connection: Option<&str>) -> Result<Vec<(String, String, &'a ConnectionProfile)>, String> {
     // First: nothing of a report that is flagged unsafe is run.
-    if !report.report.safe_mode {
+    if !report.safe_mode {
         return Err(refused("the report is flagged as unsafe. Only the user can run it.".into()));
     }
     // Then: every query has to be known to only read, flagged or not.
-    let prompts: Vec<String> = report.report.prompts.iter().map(|prompt| prompt.variable_name.clone()).collect();
+    let prompts: Vec<String> = report.prompts.iter().map(|prompt| prompt.variable_name.clone()).collect();
     let mut found = Vec::new();
     let mut failures = Vec::new();
-    for query in report.report.queries_for_storage() {
-        let connection = report
-            .active_connection_name
-            .as_deref()
-            .filter(|_| query.connection_name.is_none())
-            .or(query.connection_name.as_deref());
+    for query in report.queries_for_storage() {
+        let connection = query.connection_name.as_deref().or(active_connection).or(report.connection_name.as_deref());
         let Some(profile) = connection.and_then(|name| state.connection_profile_by_name(name)) else {
             failures.push(format!("query \"{}\" has no connection that exists", query.name));
             continue;
@@ -61,7 +57,7 @@ fn run_report(context: &mut Context<'_>, input: ForReport) -> Result<Action, Str
     context.report(input.report_id)?;
     let state = context.app.state();
     let report = state.loaded_reports.iter().find(|report| report.id == input.report_id).ok_or("The report is not open.")?;
-    let queries = runnable(state, report)?;
+    let queries = runnable(state, &report.report, report.active_connection_name.as_deref())?;
     if report.active_execution_token.is_some() {
         return Err(String::from("The report is already loading data."));
     }

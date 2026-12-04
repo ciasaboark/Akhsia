@@ -38,6 +38,8 @@ pub(crate) enum Target {
     Setting { key: String },
     /// One saved template. An empty id is a template not made yet.
     Template { template_id: String },
+    /// One scheduled job. An empty id is a job not made yet.
+    Job { job_id: String },
     /// One saved connection.
     Connection { run: String, connection_id: u64, position: usize },
 }
@@ -53,6 +55,14 @@ impl Target {
 
     pub(crate) fn template(template_id: &str) -> Self {
         Self::Template { template_id: template_id.to_owned() }
+    }
+
+    pub(crate) fn new_job() -> Self {
+        Self::Job { job_id: String::new() }
+    }
+
+    pub(crate) fn job(job_id: &str) -> Self {
+        Self::Job { job_id: job_id.to_owned() }
     }
 
     pub(crate) fn setting(key: &str) -> Self {
@@ -262,6 +272,8 @@ pub(crate) fn read(app: &dyn AppAccess, target: &Target) -> Result<Option<Value>
             .map(Ok),
         Target::Template { template_id } if template_id.is_empty() => None,
         Target::Template { template_id } => app.template_file(template_id)?.map(|file| super::templates::value_of(&file)).transpose()?.map(Ok),
+        Target::Job { job_id } if job_id.is_empty() => None,
+        Target::Job { job_id } => app.job(job_id)?.map(|job| serde_json::to_value(job.value)),
         Target::Connection { run, connection_id, .. } => {
             if run != this_run() {
                 return Err(String::from("The app has been restarted since."));
@@ -447,6 +459,10 @@ fn write(app: &mut dyn AppAccess, target: Target, value: Option<&Value>) -> Resu
         Target::Template { template_id } => {
             let template_id = super::templates::write(app, template_id, value)?;
             return Ok(Target::Template { template_id });
+        }
+        Target::Job { job_id } => {
+            let job_id = super::jobs::write(app, job_id, value)?;
+            return Ok(Target::Job { job_id });
         }
         Target::Connection { run, connection_id, position } => {
             if run != this_run() {
