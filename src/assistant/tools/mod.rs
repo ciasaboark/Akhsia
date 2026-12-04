@@ -23,6 +23,7 @@ mod data;
 mod jobs;
 mod links;
 mod page_edits;
+mod widget_reference;
 mod pages;
 mod prompts;
 mod queries;

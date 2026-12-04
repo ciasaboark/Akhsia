@@ -287,7 +287,9 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
 
     let empty = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).valign(gtk::Align::Center).vexpand(true).build();
     empty.append(&gtk::Label::builder().label("How can I help?").wrap(true).justify(gtk::Justification::Center).css_classes(["title-3"]).build());
-    empty.append(&gtk::Label::builder().label(super::PRIVACY_SHORT).wrap(true).justify(gtk::Justification::Center).css_classes(["dim-label", "caption"]).build());
+    let privacy = gtk::Label::builder().label(super::PRIVACY_SHORT).wrap(true).selectable(true).justify(gtk::Justification::Center).css_classes(["dim-label", "caption"]).build();
+    super::approval_card::keep_unselected(&privacy);
+    empty.append(&privacy);
     let set_up = gtk::Button::builder().label("Add a Provider").halign(gtk::Align::Center).css_classes(["suggested-action", "pill"]).build();
     empty.append(&set_up);
 

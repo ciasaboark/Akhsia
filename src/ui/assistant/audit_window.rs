@@ -15,13 +15,14 @@ const SHOWN: u32 = 300;
 const PERIODS: [(&str, Option<i64>); 4] =
     [("Last 24 hours", Some(1)), ("Last 7 days", Some(7)), ("Last 30 days", Some(30)), ("Everything", None)];
 
-const EVENTS: [(&str, Option<&str>); 8] = [
+const EVENTS: [(&str, Option<&str>); 9] = [
     ("All events", None),
     ("Your messages", Some("user")),
     ("Context sent", Some("context")),
     ("Replies", Some("assistant")),
     ("Tool calls", Some("tool_call")),
     ("Tool results", Some("tool_result")),
+    ("Instructions to the model", Some("tool_advice")),
     ("Approvals", Some("approval")),
     ("Errors", Some("error")),
 ];
@@ -33,6 +34,7 @@ fn event_label(event: &str) -> &str {
         "assistant" => "Reply",
         "tool_call" => "Tool call",
         "tool_result" => "Tool result",
+        "tool_advice" => "Instructions to the model",
         "approval" => "Approval",
         "error" => "Error",
         "cancelled" => "Stopped",

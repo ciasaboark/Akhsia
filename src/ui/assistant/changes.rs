@@ -57,8 +57,6 @@ pub(super) fn card(rows: &[ChangeRow], revert: &Revert) -> gtk::Box {
     };
     let title = label(&heading);
     title.add_css_class("heading");
-    // Not selectable, or the focus left by a button that goes away selects it.
-    title.set_selectable(false);
     card.append(&title);
     for row in rows {
         let (suffix, detail) = match &row.state {

@@ -5,6 +5,7 @@ use akhsia_ai::tools::{Access, Area, ToolSpec};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::widget_reference::check_chart_style;
 use super::page_edits::{MAX_WIDGETS, changed_widget, describe_widget, keep_links, page_setup, read_widget, shown, sized, unused_id};
 use super::{AppAccess, Context, Edit, Plan, Target, Tool, change_list, hide_folders, name, object, preview, report_property, text};
 use crate::state::default_page_report::build_default_page_layout_for_query_with_uuid;
@@ -65,7 +66,9 @@ fn new_widgets(page_set_id: &str, objects: &[PageObjectV1], given: Vec<Value>) -
         if let Some(config) = fields.get_mut("config") {
             keep_links(config, None)?;
         }
-        added.push(read_widget(&Value::Object(fields))?);
+        let fields = Value::Object(fields);
+        check_chart_style(&fields, None)?;
+        added.push(read_widget(&fields)?);
     }
     Ok(added)
 }

@@ -13,13 +13,13 @@ use serde_json::{Map, Value, json};
 use super::changes::PageSetValue;
 use super::pages::{find_page_set, layout_of, page_set_property};
 use super::reports::find_query;
+use super::widget_reference::{self, WIDGET_FORM, WIDGET_TYPES, chart_settings_in_short, check_chart_style};
 use super::{Context, Edit, Plan, Target, Tool, change_list, name, object, preview, report_property, text, unknown_setting};
 use crate::state::report_layout_validation::{validate_page_layout_with_references, validate_report_for_save};
 use crate::state::default_page_report::build_default_page_layout_for_query_with_uuid;
 use crate::state::{
-    ChartRankV1, ChartSliceOrderV1, ChartSummaryV1, ChartYAxisV1,
-    ChartTypeV1, LengthV1, OpenReportState, PageDefinitionV1, PageFrameV1, PageLayoutV1, PageObjectKindV1,
-    PageObjectV1, PageSetupV1, RectV1,
+    LengthV1, OpenReportState, PageDefinitionV1, PageLayoutV1, PageObjectKindV1,
+    PageObjectV1, PageSetupV1,
 };
 use crate::ui::workspace::page_layout::common::geometry::page_size_points;
 use crate::ui::workspace::page_layout::common::query_table_matching::reconcile_query_table_columns;
@@ -29,8 +29,6 @@ pub(super) const MAX_WIDGETS: usize = 50;
 const MAX_NAME_CHARS: usize = 200;
 /// Longer old and new settings are cut short in an approval.
 const MAX_SHOWN_CHARS: usize = 4000;
-
-const WIDGET_TYPES: [&str; 7] = ["text_frame", "current_date", "line", "query_table", "chart", "image_frame", "watermark"];
 
 pub(super) fn shown(value: &Value) -> String {
     let mut shown = serde_json::to_string_pretty(value).unwrap_or_default();
@@ -475,7 +473,9 @@ fn add_widgets(context: &mut Context<'_>, input: Widgets) -> Result<Plan, String
         if let Some(config) = fields.get_mut("config") {
             keep_links(config, None)?;
         }
-        let mut object = read_widget(&Value::Object(fields))?;
+        let fields = Value::Object(fields);
+        check_chart_style(&fields, None)?;
+        let mut object = read_widget(&fields)?;
         fill_columns(report, &mut object);
         lines.push(ChangeLine::new(ChangeKind::Add, describe_widget(&object)));
         added.push(object);
@@ -524,7 +524,9 @@ pub(super) fn changed_widget(old: &PageObjectV1, given: &Map<String, Value>) -> 
     if let Some(config) = fields.get_mut("config").and_then(Value::as_object_mut) {
         config.retain(|_, value| !value.is_null());
     }
-    read_widget(&Value::Object(fields))
+    let changed = Value::Object(fields);
+    check_chart_style(&changed, serde_json::to_value(old).ok().as_ref())?;
+    read_widget(&changed)
 }
 
 fn edit_widgets(context: &mut Context<'_>, input: Widgets) -> Result<Plan, String> {
@@ -589,87 +591,12 @@ fn delete_widgets(context: &mut Context<'_>, input: DeleteWidgets) -> Result<Pla
     Ok(plan)
 }
 
-/// The ways a series can combine the rows that share a category or slice.
-fn summaries() -> String {
-    ChartSummaryV1::ALL.iter().filter_map(|summary| serde_json::to_value(summary).ok()?.as_str().map(str::to_owned)).collect::<Vec<_>>().join(", ")
-}
-
-/// Added to the refusal of a chart with an unknown setting, so that the right one can be found.
-fn chart_settings_in_short() -> String {
-    format!(
-        "A series takes id, name, query_id, roles, summary, filters, formats, entries, entry_limit, rank_by, slice_order, y_axis, hidden and style. A column in roles takes only kind, name and source_id. To count, add up or average rows, set summary on the series (one of {}). A name that is unknown does not mean the thing cannot be done: see get_widget_reference with type \"chart\".",
-        summaries()
-    )
-}
-
-/// What a series can be given besides its columns.
-fn series_settings() -> Value {
-    fn choices<T: serde::Serialize>(all: &[T]) -> Value {
-        json!(all)
-    }
-    json!({
-        "id": "Required, unique within the chart.",
-        "name": "Replaces the name the series gets from its data.",
-        "query_id": "The report query the series reads.",
-        "roles": "Role id to a list of {\"kind\": \"field\", \"source_id\": null, \"name\": column name}. Nothing else goes on a column.",
-        "summary": { "about": "How the rows that share a category or slice are combined. as_is draws every row, and is what you get by leaving it out. count is the number of rows, and works on any column. A pie usually needs sum or count.", "values": choices(&ChartSummaryV1::ALL) },
-        "slice_order": { "about": "The order of the slices of a pie.", "values": choices(&ChartSliceOrderV1::ALL) },
-        "entry_limit": "How many slices, lines or bars are drawn, the best ones by rank_by. 0 draws all.",
-        "rank_by": { "values": choices(&ChartRankV1::ALL) },
-        "y_axis": { "values": choices(&ChartYAxisV1::ALL) },
-        "filters": "A list of {\"column\": a column as in roles, \"mode\": only|except, \"values\": [text]}.",
-        "hidden": "true leaves the series out of the chart.",
-        "formats, entries, style": "How values and single entries look. Copy their form from a chart read with get_page_set.",
-    })
-}
-
-/// What can be said about each kind of widget.
-fn reference(kind: &str) -> Value {
-    let frame = PageFrameV1::from_top_left_rect(RectV1::new(
-        LengthV1::points(36.0),
-        LengthV1::points(96.0),
-        LengthV1::points(300.0),
-        LengthV1::points(200.0),
-    ));
-    let defaults = PageObjectKindV1::load(kind, None, &frame).0.config_value();
-    let style = "style is {font_family, font_size (a length), bold, italic, underline, color \"#rrggbb\", alignment left|center|right}.";
-    let border = "border is {color, width (a length), dash solid|dashed|dotted}.";
-    let notes = match kind {
-        "text_frame" => format!(
-            "runs is a list of {{\"kind\": \"literal\", \"value\": text}}, {{\"kind\": \"report_title\"}}, {{\"kind\": \"generated_date\", \"format\": optional}}, {{\"kind\": \"database_name\", \"query_id\"}} or {{\"kind\": \"page_number\", \"format\": decimal|plain_numbers|roman_lower|roman_upper, \"include_set_name\", \"include_total\"}}. {style} Optional background_color, {border} overflow clip|visible."
-        ),
-        "current_date" => format!("format is an optional date pattern. {style} Optional background_color, {border} overflow clip|visible."),
-        "line" => "start and end are {x, y}, each a length, measured on the page; give them to match the frame. stroke is {color, width, dash solid|dashed|dotted}.".to_owned(),
-        "query_table" => "query_id binds the table to a query. table.columns may be left empty for a query that has results: they are then filled in. Read an existing table with get_page_set to see a column; do not invent column sources. table also takes header_height, row_height, background_color and borders.".to_owned(),
-        "chart" => "chart_type is one of those under chart_types. series is a list; each takes the settings under series_settings. Counting, adding up or averaging is done by the series' summary, not by the query or the column. Column names come from get_result_columns.".to_owned(),
-        "image_frame" => "Only an image the report already holds can be used: source is {\"source_type\": \"embedded\", \"attachment_hash\"} copied from another image widget. Files cannot be linked. fit_mode none|fill|contain|cover, opacity_percent, optional background_color.".to_owned(),
-        "watermark" => format!("preset is confidential|draft|internal_use_only|for_review|do_not_distribute|sample|specimen|proof|uncontrolled_copy|preliminary|rejected|approved|final|private|sensitive|custom; text is used with custom. {style} The color may carry opacity as #rrggbbaa. repeat is a boolean."),
-        _ => String::new(),
-    };
-    let mut reference = json!({ "type": kind, "default_config": defaults, "notes": notes });
-    if kind == "chart" {
-        let types: Vec<Value> = ChartTypeV1::all()
-            .iter()
-            .map(|chart| {
-                json!({
-                    "chart_type": chart,
-                    "roles": chart.roles().iter().map(|role| json!({ "role": role.id, "for": role.hint, "required": role.required, "several_columns": role.multiple })).collect::<Vec<_>>(),
-                })
-            })
-            .collect();
-        reference["chart_types"] = json!(types);
-        reference["series_settings"] = series_settings();
-    }
-    reference
-}
-
 #[derive(Deserialize)]
 struct Reference {
     #[serde(rename = "type")]
     kind: Option<String>,
+    chart_type: Option<String>,
 }
-
-const WIDGET_FORM: &str = "A widget is {\"type\", \"frame\": {\"x\", \"y\", \"width\", \"height\"}, \"config\"}, where each length is {\"value\", \"unit\": pt|in|mm} and the origin is the page's top left corner. Optional: z_index, visible, locked. See get_widget_reference for config.";
 
 pub(super) fn tools() -> Vec<Tool> {
     let page_set = |extra: Value, required: &[&str]| {
@@ -687,16 +614,10 @@ pub(super) fn tools() -> Vec<Tool> {
                 "get_widget_reference",
                 Area::PageSets,
                 "Learn which widgets there are and what settings they take.",
-                "Describes the settings of each kind of page widget. Give a type for one kind, or none for all.",
-                object(json!({ "type": { "type": "string", "enum": WIDGET_TYPES } }), &[]),
+                "Describes page widgets and gives a sample of each to start from. Give a type for every setting of that kind, and with type chart a chart_type for its roles, style options and sample. Read it before adding or changing a widget you have not read already.",
+                object(json!({ "type": { "type": "string", "enum": WIDGET_TYPES }, "chart_type": { "type": "string" } }), &[]),
             ),
-            |_, input: Reference| {
-                Ok(match input.kind.as_deref() {
-                    Some(kind) if WIDGET_TYPES.contains(&kind) => json!({ "widget": reference(kind), "form": WIDGET_FORM }),
-                    Some(kind) => return Err(format!("\"{kind}\" is not a kind of widget.")),
-                    None => json!({ "widgets": WIDGET_TYPES.map(reference), "form": WIDGET_FORM }),
-                })
-            },
+            |_, input: Reference| widget_reference::answer(input.kind.as_deref(), input.chart_type.as_deref()),
         ),
         Tool::edit(
             ToolSpec::action(

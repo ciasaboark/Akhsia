@@ -5,20 +5,44 @@ use std::rc::Rc;
 use adw::prelude::*;
 use akhsia_ai::agent::{ChangeKind, ChangeLine, Detail, Preview, Span};
 use relm4::gtk;
+use relm4::gtk::gdk;
+use relm4::gtk::glib;
 use relm4::gtk::glib::markup_escape_text;
 use relm4::gtk::pango;
 
-use super::diff::{DiffLine, line_diff};
+use super::diff::{DiffLine, full_diff, line_diff};
 use crate::assistant::transcript::ApprovalState;
 
-/// The most changes listed one by one; the rest are counted.
-const MAX_CHANGE_LINES: usize = 40;
+/// The most changes listed on a card; the rest are in the full view.
+const MAX_CHANGE_LINES: usize = 10;
+/// How many lines of a longer diff a card always has room for, and about how tall one is.
+const DIFF_LINES: usize = 6;
+const DIFF_LINE_HEIGHT: i32 = 19;
+/// About how many characters fit across the sidebar, to guess how many lines a text wraps to.
+const CHARS_PER_LINE: usize = 40;
 
 pub(super) fn label(text: &str) -> gtk::Label {
     let label = gtk::Label::builder().label(text).xalign(0.0).wrap(true).wrap_mode(pango::WrapMode::WordChar).selectable(true).build();
-    // Text can be selected with the pointer, but focus left by an answered button must not select it all.
-    label.set_focusable(false);
+    keep_unselected(&label);
     label
+}
+
+/// GTK selects all of a label that is given the focus, as happens when the button that had it goes away. The label
+/// keeps the focus, which copying needs, but not that selection.
+pub(super) fn keep_unselected(label: &gtk::Label) {
+    label.connect_has_focus_notify(|label| {
+        if !label.has_focus() {
+            return;
+        }
+        let label = label.downgrade();
+        glib::idle_add_local_once(move || {
+            let Some(label) = label.upgrade() else { return };
+            let all = i32::try_from(label.text().chars().count()).unwrap_or(i32::MAX);
+            if label.selection_bounds().is_some_and(|(start, end)| start.min(end) == 0 && start.max(end) == all) {
+                label.select_region(0, 0);
+            }
+        });
+    });
 }
 
 fn description(spans: &[Span]) -> gtk::Label {
@@ -34,22 +58,36 @@ fn description(spans: &[Span]) -> gtk::Label {
     label
 }
 
-fn diff(title: &str, old: &str, new: &str) -> gtk::Box {
+/// About how many lines the diff takes up in the sidebar.
+fn wrapped_lines(lines: &[DiffLine]) -> usize {
+    lines
+        .iter()
+        .map(|line| match line {
+            DiffLine::Same(text) | DiffLine::Removed(text) | DiffLine::Added(text) => (text.chars().count() + 2).div_ceil(CHARS_PER_LINE).max(1),
+            DiffLine::Skipped(_) => 1,
+        })
+        .sum()
+}
+
+/// A diff on a card shows what changed, in a few lines that scroll. In full, it shows every line and does not scroll
+/// by itself.
+fn diff(title: &str, old: &str, new: &str, full: bool) -> gtk::Box {
     let column = gtk::Box::new(gtk::Orientation::Vertical, 2);
     if !title.is_empty() {
         let caption = label(title);
         caption.add_css_class("caption-heading");
         column.append(&caption);
     }
+    let shown = if full { full_diff(old, new) } else { line_diff(old, new) };
     let lines = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    for line in line_diff(old, new) {
-        let (marker, text, class) = match &line {
+    for line in &shown {
+        let (marker, text, class) = match line {
             DiffLine::Same(text) => (" ", text.as_str(), "same"),
             DiffLine::Removed(text) => ("−", text.as_str(), "removed"),
             DiffLine::Added(text) => ("+", text.as_str(), "added"),
             DiffLine::Skipped(_) => (" ", "", "skipped"),
         };
-        let text = match &line {
+        let text = match line {
             DiffLine::Skipped(count) => format!("  … {count} unchanged lines"),
             _ => format!("{marker} {text}"),
         };
@@ -58,9 +96,17 @@ fn diff(title: &str, old: &str, new: &str) -> gtk::Box {
         row.add_css_class(class);
         lines.append(&row);
     }
+    if full {
+        lines.add_css_class("ai-code");
+        column.append(&lines);
+        return column;
+    }
+    // Wrapped lines are not counted in the height a scrolled window asks for, so the room is set aside.
+    let room = i32::try_from(wrapped_lines(&shown).min(DIFF_LINES)).unwrap_or(0) * DIFF_LINE_HEIGHT;
     let scrolled = gtk::ScrolledWindow::builder()
         .child(&lines)
         .propagate_natural_height(true)
+        .min_content_height(room)
         .max_content_height(280)
         .hscrollbar_policy(gtk::PolicyType::Never)
         .css_classes(["ai-code"])
@@ -105,7 +151,7 @@ fn change_row(change: &ChangeLine) -> gtk::Box {
     row
 }
 
-fn changes(lines: &[ChangeLine]) -> gtk::Box {
+fn changes(lines: &[ChangeLine], most: usize) -> gtk::Box {
     // Deletions come first, so that they cannot be missed below a long list.
     let mut ordered: Vec<&ChangeLine> = lines.iter().collect();
     ordered.sort_by_key(|line| line.kind);
@@ -121,11 +167,11 @@ fn changes(lines: &[ChangeLine]) -> gtk::Box {
         summary.add_css_class("caption-heading");
         column.append(&summary);
     }
-    for line in ordered.iter().take(MAX_CHANGE_LINES) {
+    for line in ordered.iter().take(most) {
         column.append(&change_row(line));
     }
-    if ordered.len() > MAX_CHANGE_LINES {
-        column.append(&label(&format!("… and {} more", ordered.len() - MAX_CHANGE_LINES)));
+    if ordered.len() > most {
+        column.append(&label(&format!("… and {} more", ordered.len() - most)));
     }
     column
 }
@@ -142,6 +188,108 @@ fn facts(facts: &[(String, String)]) -> gtk::Grid {
         grid.attach(&value, 1, row, 1, 1);
     }
     grid
+}
+
+fn warning(text: &str) -> gtk::Box {
+    let row = gtk::Box::builder().spacing(8).css_classes(["ai-warning"]).build();
+    row.append(&gtk::Image::builder().icon_name("dialog-warning-symbolic").valign(gtk::Align::Start).build());
+    let text = label(text);
+    text.set_hexpand(true);
+    row.append(&text);
+    row
+}
+
+/// A button that reads as a link, for seeing all of what a card shows only part of.
+fn link(text: &str, preview: &Preview, pending: bool, decide: &Rc<dyn Fn(bool)>) -> gtk::Button {
+    let button = gtk::Button::builder().label(text).halign(gtk::Align::Start).css_classes(["flat", "ai-link"]).build();
+    let (preview, decide) = (preview.clone(), decide.clone());
+    button.connect_clicked(move |button| {
+        let dialog = full_view(&preview, pending, decide.clone());
+        dialog.set_transient_for(button.root().and_downcast_ref::<gtk::Window>());
+        // A card that is replaced, because the request was answered or expired, takes its dialog with it.
+        let open = dialog.downgrade();
+        button.connect_unrealize(move |_| {
+            if let Some(dialog) = open.upgrade() {
+                dialog.close();
+            }
+        });
+        dialog.present();
+    });
+    button
+}
+
+/// The whole of a request in a window of its own. While it is pending it can be answered there; closing the window
+/// leaves it pending.
+pub(super) fn full_view(preview: &Preview, pending: bool, decide: Rc<dyn Fn(bool)>) -> adw::Window {
+    let window = adw::Window::builder().modal(true).title(&preview.title).default_width(900).default_height(680).build();
+    let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).margin_top(16).margin_bottom(16).margin_start(16).margin_end(16).build();
+    content.append(&description(&preview.description));
+    for text in &preview.warnings {
+        content.append(&warning(text));
+    }
+    for detail in &preview.details {
+        match detail {
+            Detail::Diff { label, old, new } => content.append(&diff(label, old, new, true)),
+            Detail::Changes(lines) => content.append(&changes(lines, lines.len())),
+            Detail::Facts(list) => content.append(&facts(list)),
+        }
+    }
+    let scrolled = gtk::ScrolledWindow::builder().child(&content).vexpand(true).hscrollbar_policy(gtk::PolicyType::Never).build();
+    let buttons = gtk::Box::builder().spacing(8).margin_top(10).margin_bottom(10).margin_start(16).margin_end(16).build();
+    let close = gtk::Button::with_label("Close");
+    close.set_hexpand(true);
+    close.set_halign(gtk::Align::Start);
+    close.connect_clicked({
+        let window = window.downgrade();
+        move |_| {
+            if let Some(window) = window.upgrade() {
+                window.close();
+            }
+        }
+    });
+    buttons.append(&close);
+    if pending {
+        let deny = gtk::Button::with_label("Deny");
+        let approve = approve_button(preview);
+        for (button, answer) in [(&deny, false), (&approve, true)] {
+            let (decide, window) = (decide.clone(), window.downgrade());
+            button.connect_clicked(move |_| {
+                if let Some(window) = window.upgrade() {
+                    window.close();
+                }
+                decide(answer);
+            });
+            buttons.append(button);
+        }
+    }
+    let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    column.append(&adw::HeaderBar::new());
+    column.append(&scrolled);
+    column.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    column.append(&buttons);
+    window.set_content(Some(&column));
+    // The safe button has the focus, so that a key pressed by habit approves nothing.
+    GtkWindowExt::set_focus(&window, Some(&close));
+    let keys = gtk::EventControllerKey::new();
+    keys.connect_key_pressed({
+        let window = window.downgrade();
+        move |_, key, _, _| match window.upgrade() {
+            Some(window) if key == gdk::Key::Escape => {
+                window.close();
+                glib::Propagation::Stop
+            }
+            _ => glib::Propagation::Proceed,
+        }
+    });
+    window.add_controller(keys);
+    window
+}
+
+fn approve_button(preview: &Preview) -> gtk::Button {
+    gtk::Button::builder()
+        .label(&preview.approve_label)
+        .css_classes([if preview.destructive { "destructive-action" } else { "suggested-action" }])
+        .build()
 }
 
 /// Builds the card for `preview` in `state`. `decide` is called with the user's answer.
@@ -163,20 +311,24 @@ pub(super) fn build(preview: &Preview, state: &ApprovalState, decide: Rc<dyn Fn(
     title.add_css_class("heading");
     card.append(&title);
     card.append(&description(&preview.description));
+    let pending = *state == ApprovalState::Pending;
     for detail in &preview.details {
         match detail {
-            Detail::Diff { label, old, new } => card.append(&diff(label, old, new)),
-            Detail::Changes(lines) => card.append(&changes(lines)),
+            Detail::Diff { label, old, new } => {
+                card.append(&diff(label, old, new, false));
+                card.append(&link("View full diff", preview, pending, &decide));
+            }
+            Detail::Changes(lines) => {
+                card.append(&changes(lines, MAX_CHANGE_LINES));
+                if lines.len() > MAX_CHANGE_LINES {
+                    card.append(&link(&format!("View all {} changes", lines.len()), preview, pending, &decide));
+                }
+            }
             Detail::Facts(list) => card.append(&facts(list)),
         }
     }
-    for warning in &preview.warnings {
-        let row = gtk::Box::builder().spacing(8).css_classes(["ai-warning"]).build();
-        row.append(&gtk::Image::builder().icon_name("dialog-warning-symbolic").valign(gtk::Align::Start).build());
-        let text = label(warning);
-        text.set_hexpand(true);
-        row.append(&text);
-        card.append(&row);
+    for text in &preview.warnings {
+        card.append(&warning(text));
     }
     match verdict {
         Some(verdict) => {
@@ -193,10 +345,7 @@ pub(super) fn build(preview: &Preview, state: &ApprovalState, decide: Rc<dyn Fn(
                 .halign(gtk::Align::End)
                 .build();
             let deny = gtk::Button::with_label("Deny");
-            let approve = gtk::Button::builder()
-                .label(&preview.approve_label)
-                .css_classes([if preview.destructive { "destructive-action" } else { "suggested-action" }])
-                .build();
+            let approve = approve_button(preview);
             for (button, answer) in [(&deny, false), (&approve, true)] {
                 let decide = decide.clone();
                 button.connect_clicked(move |_| decide(answer));
@@ -207,4 +356,77 @@ pub(super) fn build(preview: &Preview, state: &ApprovalState, decide: Rc<dyn Fn(
         }
     }
     card
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_lines_count_as_the_lines_they_wrap_to() {
+        let short = line_diff("", "a");
+        assert_eq!(wrapped_lines(&short), 1);
+        assert!(wrapped_lines(&line_diff("", &"x".repeat(400))) >= DIFF_LINES);
+    }
+
+    fn find<T: IsA<gtk::Widget>>(widget: &gtk::Widget, wanted: &dyn Fn(&T) -> bool) -> Option<T> {
+        if let Some(found) = widget.downcast_ref::<T>().filter(|found| wanted(found)) {
+            return Some(found.clone());
+        }
+        let mut child = widget.first_child();
+        while let Some(widget) = child {
+            if let Some(found) = find(&widget, wanted) {
+                return Some(found);
+            }
+            child = widget.next_sibling();
+        }
+        None
+    }
+
+    fn preview() -> Preview {
+        Preview {
+            title: "Allow query edit?".into(),
+            description: Vec::new(),
+            details: vec![Detail::Diff { label: "SQL".into(), old: "select 1".into(), new: "select 2".into() }],
+            warnings: Vec::new(),
+            approve_label: "Allow Query Edit".into(),
+            destructive: false,
+        }
+    }
+
+    #[gtk::test]
+    fn the_full_view_answers_the_request_or_leaves_it_pending() {
+        adw::init().unwrap();
+        let answers = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let decide: Rc<dyn Fn(bool)> = {
+            let answers = answers.clone();
+            Rc::new(move |answer| answers.borrow_mut().push(answer))
+        };
+        let button = |window: &adw::Window, text: &str| find::<gtk::Button>(window.upcast_ref(), &|button| button.label().is_some_and(|label| label == text));
+        let window = full_view(&preview(), true, decide.clone());
+        button(&window, "Close").unwrap().emit_clicked();
+        assert!(answers.borrow().is_empty());
+        let window = full_view(&preview(), true, decide.clone());
+        button(&window, "Allow Query Edit").unwrap().emit_clicked();
+        assert_eq!(*answers.borrow(), [true]);
+        let answered = full_view(&preview(), false, decide.clone());
+        assert!(button(&answered, "Deny").is_none() && button(&answered, "Close").is_some());
+        let card = build(&preview(), &ApprovalState::Pending, decide);
+        assert!(find::<gtk::Button>(card.upcast_ref(), &|button| button.label().is_some_and(|label| label == "View full diff")).is_some());
+    }
+
+    #[gtk::test]
+    fn a_label_given_the_focus_can_be_copied_from_and_is_not_all_selected() {
+        let text = label("select * from orders");
+        let window = gtk::Window::new();
+        window.set_child(Some(&text));
+        window.present();
+        assert!(text.is_focusable() && text.is_selectable());
+        text.grab_focus();
+        while glib::MainContext::default().iteration(false) {}
+        assert_eq!(text.selection_bounds(), None);
+        text.select_region(0, 6);
+        assert_eq!(text.selection_bounds(), Some((0, 6)));
+        window.close();
+    }
 }

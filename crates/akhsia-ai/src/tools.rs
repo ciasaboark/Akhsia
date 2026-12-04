@@ -25,6 +25,21 @@ pub enum Area {
 }
 
 impl Area {
+    /// The tools that show what the area's other tools can be given.
+    pub fn look_up(self) -> &'static [&'static str] {
+        match self {
+            Self::Reports | Self::RunAndExport => &["get_report"],
+            Self::Queries => &["get_query", "list_queries"],
+            Self::Prompts => &["list_prompts"],
+            Self::PageSets => &["get_widget_reference", "get_page_set"],
+            Self::QueryData => &["get_result_columns"],
+            Self::Connections => &["list_connections", "get_connection"],
+            Self::Templates => &["get_template", "get_widget_reference"],
+            Self::Scheduler => &["get_job", "list_jobs"],
+            Self::SettingsAndLinks => &["list_setting_keys", "get_settings"],
+        }
+    }
+
     pub fn title(self) -> &'static str {
         match self {
             Self::Reports => "Reports",

@@ -4,7 +4,7 @@
 //! Every rule about what may happen is applied here, in code. The model is assumed to be capable of asking for
 //! anything.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use async_trait::async_trait;
 use chrono::NaiveDate;
@@ -17,6 +17,8 @@ use crate::limits::{self, CallLimits, TokenLimits, TokenTotals};
 use crate::model::{Block, Message, ReasoningLevel, Role, StopReason, ToolCall, ToolResult, Usage};
 use crate::provider::{ModelInfo, Provider, Request, StreamEvent};
 use crate::tools::{CallCounter, Registry, ToolSpec, ToolSwitches, UsageKind};
+
+mod advice;
 
 /// What the agent is doing, for the status shown to the user.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -169,6 +171,8 @@ pub enum Event {
     Said(String),
     ToolRequested(ToolCall),
     ToolFinished { call: ToolCall, status: CallStatus, detail: String },
+    /// What the model was told to do next, along with how a call ended.
+    ToolAdvice { call: ToolCall, text: String },
     Warning(String),
     Compacted(Compacted),
 }
@@ -197,33 +201,6 @@ pub trait Host: Send + Sync {
     async fn approve(&self, call: &ToolCall, preview: &Preview) -> Decision;
     async fn execute(&self, call: &ToolCall, prepared: Prepared) -> Execution;
     fn event(&self, event: Event);
-}
-
-/// Added to a result that says what was wrong with a call, so that a model that guessed can do better than guess again.
-fn guidance(spec: &ToolSpec, input: &Value) -> String {
-    let required: Vec<&str> = spec.input_schema["required"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-    let mut text = format!("\n\nYou sent: {input}\n\nAbout {}: {}\nIt accepts these arguments:", spec.name, spec.instructions);
-    let properties = spec.input_schema["properties"].as_object();
-    for (name, schema) in properties.into_iter().flatten() {
-        let need = if required.contains(&name.as_str()) { "required" } else { "optional" };
-        text.push_str(&format!("\n- {name} ({need}): {schema}"));
-    }
-    if properties.is_none_or(|properties| properties.is_empty()) {
-        text.push_str(" none.");
-    }
-    text.push_str(
-        "\n\nDo not send the same call again. Change what the reason above is about, reading the current values first if you \
-         need them. If the reason says that this is not allowed, or you cannot tell what to change, tell the user instead.",
-    );
-    text
-}
-
-/// Adds to what the model is told about a call, but not to what the user is shown.
-fn add_for_model(mut block: Block, note: &str) -> Block {
-    if let Block::ToolResult(result) = &mut block {
-        result.content.push_str(note);
-    }
-    block
 }
 
 /// Stops a turn from outside.
@@ -279,6 +256,8 @@ pub enum TurnEnd {
     TokensExhausted(String),
     /// A limit on tool calls was reached. The user may continue.
     CallLimit(String),
+    /// A tool kept failing; this is the message for the user.
+    RepeatedFailures(String),
     /// The response was cut short.
     Truncated,
     Refused,
@@ -312,8 +291,9 @@ impl Turn<'_> {
     pub async fn run(&self, history: &mut Vec<Message>) -> TurnEnd {
         let mut counter = CallCounter::new(self.settings.call_limits);
         let mut kind = UsageKind::Chat;
-        // How often each call, with its arguments, has failed in this turn.
-        let mut failures: HashMap<(String, String), u32> = HashMap::new();
+        // How often each call, with its arguments, has failed in this turn, and each tool since it last worked.
+        let mut identical: HashMap<(String, String), u32> = HashMap::new();
+        let mut attempts: HashMap<String, u32> = HashMap::new();
         loop {
             if self.cancelled.is_cancelled() {
                 return TurnEnd::Cancelled;
@@ -384,7 +364,7 @@ impl Turn<'_> {
             if let Some(end) = cut_short {
                 // Arguments of a cut off or refused response cannot be trusted.
                 if !calls.is_empty() {
-                    let results = calls.iter().map(|call| self.finish(call, CallStatus::Cancelled, NOT_RUN)).collect();
+                    let results = calls.iter().map(|call| self.finish(call, CallStatus::Cancelled, NOT_RUN).0).collect();
                     history.push(Message { role: Role::User, blocks: results });
                 }
                 return end;
@@ -398,9 +378,12 @@ impl Turn<'_> {
 
             let mut results = Vec::with_capacity(calls.len());
             let mut limit = None;
+            let mut stuck = None;
+            // Calls made together are one attempt: the model has heard nothing between them.
+            let mut counted = HashSet::new();
             for call in &calls {
                 self.host.event(Event::ToolRequested(call.clone()));
-                let block = if self.cancelled.is_cancelled() {
+                let (mut block, status) = if self.cancelled.is_cancelled() {
                     self.finish(call, CallStatus::Cancelled, "The user stopped the response.")
                 } else if let Err(reason) = counter.count(&call.name) {
                     limit = Some(reason.clone());
@@ -408,17 +391,30 @@ impl Turn<'_> {
                 } else {
                     self.call(call).await
                 };
-                let failed = matches!(&block, Block::ToolResult(result) if result.is_error);
-                let times = failures.entry((call.name.clone(), call.input.to_string())).or_insert(0_u32);
-                *times += u32::from(failed);
-                results.push(if failed && *times > 1 {
-                    add_for_model(
-                        block,
-                        &format!("\n\nWARNING: this exact call has now failed {times} times. Sending it again will fail again. Send different arguments, use another tool, or stop and tell the user what is in the way."),
-                    )
-                } else {
-                    block
-                });
+                let mut record = advice::Record::default();
+                if status == CallStatus::Succeeded {
+                    attempts.remove(&call.name);
+                } else if advice::is_failure(status) {
+                    let tool = attempts.entry(call.name.clone()).or_default();
+                    *tool += u32::from(counted.insert(call.name.clone()));
+                    let same = identical.entry((call.name.clone(), call.input.to_string())).or_default();
+                    *same += 1;
+                    record = advice::Record { attempts: *tool, identical: *same };
+                    if record.attempts >= advice::MAX_FAILED_ATTEMPTS {
+                        stuck = Some(format!(
+                            "The assistant's turn was ended because {} failed {} times. Send another message to carry on, with more detail if you can.",
+                            call.name, record.attempts
+                        ));
+                    }
+                }
+                if let Some(text) = advice::advice(self.registry, self.switches, call, status, record)
+                    && let Block::ToolResult(result) = &mut block
+                {
+                    result.content.push_str("\n\n");
+                    result.content.push_str(&text);
+                    self.host.event(Event::ToolAdvice { call: call.clone(), text });
+                }
+                results.push(block);
             }
             history.push(Message { role: Role::User, blocks: results });
             if self.cancelled.is_cancelled() {
@@ -426,6 +422,9 @@ impl Turn<'_> {
             }
             if let Some(reason) = limit {
                 return TurnEnd::CallLimit(reason);
+            }
+            if let Some(message) = stuck {
+                return TurnEnd::RepeatedFailures(message);
             }
         }
     }
@@ -487,13 +486,13 @@ impl Turn<'_> {
         }
     }
 
-    fn finish(&self, call: &ToolCall, status: CallStatus, detail: &str) -> Block {
+    fn finish(&self, call: &ToolCall, status: CallStatus, detail: &str) -> (Block, CallStatus) {
         self.host.event(Event::ToolFinished { call: call.clone(), status, detail: detail.to_owned() });
-        result(call, detail, status != CallStatus::Succeeded)
+        (result(call, detail, status != CallStatus::Succeeded), status)
     }
 
     /// Takes one call through the rules, the user's approval and its execution.
-    async fn call(&self, call: &ToolCall) -> Block {
+    async fn call(&self, call: &ToolCall) -> (Block, CallStatus) {
         let Some(spec) = self.registry.get(&call.name) else {
             return self.finish(call, CallStatus::Rejected, &format!("There is no tool named {}.", call.name));
         };
@@ -505,12 +504,11 @@ impl Turn<'_> {
             return self.finish(call, CallStatus::Rejected, &reason);
         }
         if !call.input.is_object() {
-            let block = self.finish(call, CallStatus::Rejected, "The arguments must be a JSON object.");
-            return add_for_model(block, &guidance(spec, &call.input));
+            return self.finish(call, CallStatus::Rejected, "The arguments must be a JSON object.");
         }
         let prepared = match self.host.prepare(call).await {
             Ok(prepared) => prepared,
-            Err(reason) => return add_for_model(self.finish(call, CallStatus::Rejected, &reason), &guidance(spec, &call.input)),
+            Err(reason) => return self.finish(call, CallStatus::Rejected, &reason),
         };
         if spec.gated {
             // A gated call without a description of what it does is never shown or run.
@@ -526,10 +524,10 @@ impl Turn<'_> {
             match decision {
                 Some(Decision::Approved) => {}
                 Some(Decision::Denied) => {
-                    return self.finish(call, CallStatus::Denied, "The user denied this request. Do not repeat it unless they ask.");
+                    return self.finish(call, CallStatus::Denied, "The user denied this request.");
                 }
                 Some(Decision::Expired) => {
-                    return self.finish(call, CallStatus::Expired, "The request expired before the user answered. Read the target again.");
+                    return self.finish(call, CallStatus::Expired, "The request expired before the user answered.");
                 }
                 None => return self.finish(call, CallStatus::Cancelled, "The user stopped the response."),
             }
@@ -546,13 +544,9 @@ impl Turn<'_> {
                     content.push_str("\n(The picture was left out: this model does not take images.)");
                 }
                 self.host.event(Event::ToolFinished { call: call.clone(), status: CallStatus::Succeeded, detail: content.clone() });
-                Block::ToolResult(ToolResult { call_id: call.id.clone(), name: call.name.clone(), content, is_error: false, images })
+                (Block::ToolResult(ToolResult { call_id: call.id.clone(), name: call.name.clone(), content, is_error: false, images }), CallStatus::Succeeded)
             }
-            Execution::Failed(reason) => {
-                let block = self.finish(call, CallStatus::Failed, &reason);
-                // A call that needed no approval had its arguments read only now.
-                if spec.gated { block } else { add_for_model(block, &guidance(spec, &call.input)) }
-            }
+            Execution::Failed(reason) => self.finish(call, CallStatus::Failed, &reason),
             Execution::Stale(reason) => self.finish(call, CallStatus::Expired, &reason),
         }
     }

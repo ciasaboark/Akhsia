@@ -653,6 +653,13 @@ impl ChatSession {
                     self.tell(Update::Transcript(change));
                 }
             }
+            Event::ToolAdvice { call, text } => {
+                self.audit("tool_advice", &call.name, "", &text);
+                let change = self.state.borrow_mut().transcript.tool_advised(&call.id, text);
+                if let Some(change) = change {
+                    self.tell(Update::Transcript(change));
+                }
+            }
             Event::Warning(text) => self.notice(NoticeKind::Warning, text),
             Event::Compacted(outcome) => self.notice(
                 NoticeKind::Information,
@@ -687,6 +694,7 @@ impl ChatSession {
                 self.audit("error", "", "call_limit", &reason);
                 self.show(|transcript| transcript.push(Item::Continue(reason)));
             }
+            TurnEnd::RepeatedFailures(message) => self.notice(NoticeKind::Warning, message),
             TurnEnd::Truncated => self.notice(NoticeKind::Warning, "The response was cut short because it reached the model's length limit."),
             TurnEnd::Refused => self.notice(NoticeKind::Warning, "The model declined to answer."),
         }

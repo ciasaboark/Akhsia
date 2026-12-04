@@ -45,6 +45,11 @@ fn compare(old: &[&str], new: &[&str]) -> Vec<DiffLine> {
     lines
 }
 
+/// Every line, nothing left out.
+pub(super) fn full_diff(old: &str, new: &str) -> Vec<DiffLine> {
+    compare(&old.lines().collect::<Vec<_>>(), &new.lines().collect::<Vec<_>>())
+}
+
 /// The lines to show, with long unchanged stretches left out.
 pub(super) fn line_diff(old: &str, new: &str) -> Vec<DiffLine> {
     let all = compare(&old.lines().collect::<Vec<_>>(), &new.lines().collect::<Vec<_>>());

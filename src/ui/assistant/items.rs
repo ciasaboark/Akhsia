@@ -10,7 +10,7 @@ use relm4::gtk;
 use relm4::gtk::glib;
 use relm4::gtk::pango;
 
-use super::approval_card::{self, label};
+use super::approval_card::{self, keep_unselected, label};
 use super::markdown::{self, Block};
 use crate::assistant::transcript::{Item, NoticeKind};
 
@@ -69,7 +69,9 @@ fn block_widget(block: &Block, actions: &Rc<Actions>) -> gtk::Widget {
         }
         Block::Item { depth, marker, markup } => {
             let row = gtk::Box::builder().spacing(6).margin_start(4 + 16 * i32::try_from(*depth).unwrap_or(0)).build();
-            row.append(&gtk::Label::builder().label(marker).valign(gtk::Align::Start).build());
+            let marker = label(marker);
+            marker.set_valign(gtk::Align::Start);
+            row.append(&marker);
             let text = markup_label(markup, actions);
             text.set_hexpand(true);
             row.append(&text);
@@ -83,7 +85,10 @@ fn block_widget(block: &Block, actions: &Rc<Actions>) -> gtk::Widget {
         Block::Code { language, code } => {
             let column = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["ai-code"]).build();
             let header = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-            let name = gtk::Label::builder().label(language).hexpand(true).xalign(0.0).css_classes(["caption", "dim-label"]).build();
+            let name = label(language);
+            name.set_hexpand(true);
+            name.add_css_class("caption");
+            name.add_css_class("dim-label");
             header.append(&name);
             let copied = code.clone();
             header.append(&copy_button("Copy code", move || copied.clone()));
@@ -95,6 +100,7 @@ fn block_widget(block: &Block, actions: &Rc<Actions>) -> gtk::Widget {
         }
         Block::Table(table) => {
             let text = gtk::Label::builder().label(table).xalign(0.0).selectable(true).css_classes(["monospace"]).build();
+            keep_unselected(&text);
             gtk::ScrolledWindow::builder()
                 .child(&text)
                 .vscrollbar_policy(gtk::PolicyType::Never)
@@ -137,8 +143,40 @@ fn show_blocks(body: &gtk::Box, shown: &mut Vec<Block>, blocks: Vec<Block>, acti
     *shown = blocks;
 }
 
-fn pretty(call: &ToolCall) -> String {
-    serde_json::to_string_pretty(&call.input).unwrap_or_else(|_| call.input.to_string())
+/// JSON laid out to be read: the line breaks inside its texts, such as those of a query, are real ones.
+fn readable(json: &str) -> String {
+    let mut shown = String::with_capacity(json.len());
+    for line in json.lines() {
+        if !shown.is_empty() {
+            shown.push('\n');
+        }
+        let indent = line.len() - line.trim_start().len();
+        let mut characters = line.chars();
+        while let Some(character) = characters.next() {
+            if character != '\\' {
+                shown.push(character);
+                continue;
+            }
+            match characters.next() {
+                Some('n') => {
+                    shown.push('\n');
+                    shown.push_str(&" ".repeat(indent + 4));
+                }
+                Some('r') => {}
+                Some('t') => shown.push_str("    "),
+                Some(other) => {
+                    shown.push('\\');
+                    shown.push(other);
+                }
+                None => shown.push('\\'),
+            }
+        }
+    }
+    shown
+}
+
+fn pretty(value: &serde_json::Value) -> String {
+    serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())
 }
 
 /// The icon, words and style of a tool call. One that needed no approval and worked looks like any other.
@@ -153,51 +191,92 @@ fn tool_state(status: Option<CallStatus>, approved: bool) -> (&'static str, &'st
     }
 }
 
-fn tool_pill(call: &ToolCall, outcome: Option<&(CallStatus, String)>, approved: bool, expanded: &Rc<std::cell::Cell<bool>>) -> gtk::Box {
+/// One part of an opened tool call: a heading, a button that copies the part, and its text, which scrolls when long.
+fn section(card: &gtk::Box, title: &str, shown: &str, copied: String) {
+    card.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    let header = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let heading = label(title);
+    heading.add_css_class("caption-heading");
+    heading.set_hexpand(true);
+    header.append(&heading);
+    header.append(&copy_button(&format!("Copy {}", title.to_lowercase()), move || copied.clone()));
+    card.append(&header);
+    let text = label(shown);
+    text.add_css_class("monospace");
+    text.add_css_class("ai-tool-text");
+    text.set_valign(gtk::Align::Start);
+    let scrolled = gtk::ScrolledWindow::builder()
+        .child(&text)
+        .propagate_natural_height(true)
+        .min_content_height(i32::try_from(shown.lines().count().min(5)).unwrap_or(1) * 17)
+        .max_content_height(260)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .build();
+    card.append(&scrolled);
+}
+
+/// A tool call as a card of its own: what was called and how it ended, what it was given, what came back, and what
+/// the model was told to do about it.
+fn tool_card(call: &ToolCall, outcome: Option<&(CallStatus, String)>, approved: bool, advice: &str, close: &gtk::Button) -> gtk::Box {
+    let (icon, state, style) = tool_state(outcome.map(|(status, _)| *status), approved);
+    let card = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).css_classes(["card", "ai-tool-card"]).build();
+    if let Some(style) = style {
+        card.add_css_class(style);
+    }
+    let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    header.append(&gtk::Image::builder().icon_name(icon).valign(gtk::Align::Start).margin_top(2).build());
+    let titles = gtk::Box::builder().orientation(gtk::Orientation::Vertical).hexpand(true).build();
+    let name = label(&format!("Tool: {}", call.name));
+    name.add_css_class("heading");
+    titles.append(&name);
+    titles.append(&label(&format!("Status: {state}")));
+    header.append(&titles);
+    header.append(close);
+    card.append(&header);
+    let arguments = pretty(&call.input);
+    section(&card, "Arguments", &readable(&arguments), arguments);
+    if let Some((_, result)) = outcome {
+        let laid_out = serde_json::from_str::<serde_json::Value>(result).map_or_else(|_| result.clone(), |value| readable(&pretty(&value)));
+        section(&card, "Result", &laid_out, result.clone());
+    }
+    if !advice.is_empty() {
+        section(&card, "Instructions to the model", advice, advice.to_owned());
+    }
+    card
+}
+
+fn tool_pill(call: &ToolCall, outcome: Option<&(CallStatus, String)>, approved: bool, advice: &str, expanded: &Rc<std::cell::Cell<bool>>) -> gtk::Box {
     let column = gtk::Box::new(gtk::Orientation::Vertical, 4);
     let (icon, state, style) = tool_state(outcome.map(|(status, _)| *status), approved);
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     content.append(&gtk::Image::from_icon_name(icon));
     content.append(&gtk::Label::builder().label(&call.name).ellipsize(pango::EllipsizeMode::End).build());
     content.append(&gtk::Label::builder().label(state).css_classes(["dim-label", "caption"]).ellipsize(pango::EllipsizeMode::End).build());
-    let pill = gtk::ToggleButton::builder()
-        .child(&content)
-        .halign(gtk::Align::Start)
-        .active(expanded.get())
-        .tooltip_text("Show the call")
-        .css_classes(["ai-tool-pill"])
-        .build();
+    let pill = gtk::Button::builder().child(&content).halign(gtk::Align::Start).tooltip_text("Show the call").css_classes(["ai-tool-pill"]).build();
     if let Some(style) = style {
         pill.add_css_class(style);
     }
-    let details = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).css_classes(["ai-code"]).build();
-    let caption = |text: &str| gtk::Label::builder().label(text).xalign(0.0).css_classes(["caption-heading"]).build();
-    details.append(&caption("Arguments"));
-    let arguments = label(&pretty(call));
-    arguments.add_css_class("monospace");
-    details.append(&arguments);
-    if let Some((_, result)) = outcome {
-        details.append(&caption("Result"));
-        let result = label(result);
-        result.add_css_class("monospace");
-        let scrolled = gtk::ScrolledWindow::builder()
-            .child(&result)
-            .propagate_natural_height(true)
-            .max_content_height(220)
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .build();
-        details.append(&scrolled);
-    }
-    details.set_visible(expanded.get());
-    pill.connect_toggled({
-        let (details, expanded) = (details.clone(), expanded.clone());
-        move |pill| {
-            expanded.set(pill.is_active());
-            details.set_visible(pill.is_active());
-        }
+    let close = gtk::Button::builder().icon_name("pan-up-symbolic").tooltip_text("Hide the call").valign(gtk::Align::Start).css_classes(["flat", "ai-copy"]).build();
+    let card = tool_card(call, outcome, approved, advice, &close);
+    // The pill gives way to the card, and comes back when the card is closed.
+    let show: Rc<dyn Fn(bool)> = {
+        let (pill, card, expanded) = (pill.downgrade(), card.downgrade(), expanded.clone());
+        Rc::new(move |open| {
+            expanded.set(open);
+            if let (Some(pill), Some(card)) = (pill.upgrade(), card.upgrade()) {
+                pill.set_visible(!open);
+                card.set_visible(open);
+            }
+        })
+    };
+    show(expanded.get());
+    pill.connect_clicked({
+        let show = show.clone();
+        move |_| show(true)
     });
+    close.connect_clicked(move |_| show(false));
     column.append(&pill);
-    column.append(&details);
+    column.append(&card);
     column
 }
 
@@ -218,7 +297,7 @@ fn fill(widget: &gtk::Box, item: &Item, expanded: &Rc<std::cell::Cell<bool>>, ac
             text.set_margin_start(32);
             widget.append(&text);
         }
-        Item::Tool { call, outcome, approved } => widget.append(&tool_pill(call, outcome.as_ref(), *approved, expanded)),
+        Item::Tool { call, outcome, approved, advice } => widget.append(&tool_pill(call, outcome.as_ref(), *approved, advice, expanded)),
         Item::Approval { call, preview, state } => {
             let (actions, id) = (actions.clone(), call.id.clone());
             let decide: Rc<dyn Fn(bool)> = Rc::new(move |approved| {
@@ -285,7 +364,10 @@ impl ItemView {
             Item::Thinking(_) => {
                 let text = label("");
                 text.add_css_class("ai-thinking");
-                widget.append(&gtk::Label::builder().label("Thinking").xalign(0.0).css_classes(["caption-heading", "dim-label"]).build());
+                let heading = label("Thinking");
+                heading.add_css_class("caption-heading");
+                heading.add_css_class("dim-label");
+                widget.append(&heading);
                 widget.append(&text);
                 Kind::Thinking(text)
             }
@@ -307,5 +389,18 @@ impl ItemView {
             (Kind::Tool { expanded }, item) => fill(&self.widget, item, expanded, actions),
             (_, item) => fill(&self.widget, item, &Rc::default(), actions),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn line_breaks_inside_texts_are_shown_as_such_and_other_escapes_kept() {
+        let json = pretty(&serde_json::json!({ "sql": "select 1\nfrom \"t\"", "path": "a\\nb" }));
+        let shown = readable(&json);
+        assert!(shown.contains("select 1\n      from \\\"t\\\""), "{shown}");
+        assert!(shown.contains("a\\\\nb"), "{shown}");
     }
 }

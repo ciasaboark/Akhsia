@@ -441,9 +441,27 @@ fn a_chart_series_is_described_well_enough_to_count_rows() {
 #[test]
 fn every_kind_of_widget_is_described() {
     let mut bench = Bench::new();
-    let reference = bench.run("get_widget_reference", json!({})).unwrap();
-    for widget in reference["widgets"].as_array().unwrap() {
-        assert!(widget["default_config"].is_object() && !widget["notes"].as_str().unwrap().is_empty(), "{widget}");
+    let overview = bench.run("get_widget_reference", json!({})).unwrap();
+    for widget in overview["widgets"].as_array().unwrap() {
+        let kind = widget["type"].as_str().unwrap();
+        let reference = bench.run("get_widget_reference", json!({"type": kind})).unwrap();
+        assert!(reference["widget"]["settings"].is_object() && reference["widget"]["sample"].is_object(), "{kind}");
+    }
+    let bar = bench.run("get_widget_reference", json!({"chart_type": "bar"})).unwrap();
+    assert!(bar["widget"]["style_options"]["bars.stack"].is_string(), "{bar}");
+    assert!(bench.run("get_widget_reference", json!({"chart_type": "donut"})).unwrap_err().contains("pie"));
+}
+
+#[test]
+fn samples_from_the_reference_can_be_added_to_a_page() {
+    let mut bench = Bench::new();
+    let query = bench.first_query();
+    for kind in ["text_frame", "current_date", "line", "query_table", "chart", "watermark"] {
+        let reference = bench.run("get_widget_reference", json!({"type": kind})).unwrap();
+        let sample = reference["widget"]["sample"].to_string().replace("<query_id from list_queries>", &query);
+        let sample: Value = serde_json::from_str(&sample).unwrap();
+        let page = bench.run("list_page_sets", json!({"report_id": 1})).unwrap()["page_sets"][0]["page_set_id"].clone();
+        bench.prepare("add_widgets", &json!({"report_id": 1, "page_set_id": page, "widgets": [sample]})).unwrap_or_else(|reason| panic!("{kind}: {reason}"));
     }
 }
 

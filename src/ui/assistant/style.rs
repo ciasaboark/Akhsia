@@ -19,12 +19,18 @@ const CSS: &str = "
 .ai-copy { min-width: 22px; min-height: 22px; padding: 2px; opacity: 0.6; }
 .ai-copy:hover { opacity: 1; }
 .ai-tool-pill { border-radius: 999px; padding: 2px 10px; font-size: 90%; min-height: 24px; }
-.ai-tool-pill.approved, .ai-tool-pill.approved:checked { background-color: alpha(#2ec27e, 0.22); }
-.ai-tool-pill.rejected, .ai-tool-pill.rejected:checked { background-color: alpha(#e01b24, 0.2); }
-.ai-tool-pill.failed, .ai-tool-pill.failed:checked { background-color: alpha(#ff9800, 0.24); }
+.ai-tool-pill.approved { background-color: alpha(#2ec27e, 0.22); }
+.ai-tool-pill.rejected { background-color: alpha(#e01b24, 0.2); }
+.ai-tool-pill.failed { background-color: alpha(#ff9800, 0.24); }
 .ai-tool-pill.approved:hover { background-color: alpha(#2ec27e, 0.32); }
 .ai-tool-pill.rejected:hover { background-color: alpha(#e01b24, 0.3); }
 .ai-tool-pill.failed:hover { background-color: alpha(#ff9800, 0.34); }
+.ai-tool-card { padding: 10px; border: 1px solid alpha(currentColor, 0.18); }
+.ai-tool-card.approved { background-color: alpha(#2ec27e, 0.18); }
+.ai-tool-card.rejected { background-color: alpha(#e01b24, 0.15); }
+.ai-tool-card.failed { background-color: alpha(#ff9800, 0.18); }
+.ai-tool-text { font-size: 90%; }
+button.ai-link { padding: 0 2px; min-height: 22px; color: @accent_color; text-decoration: underline; font-weight: normal; }
 .ai-notice { opacity: 0.65; font-size: 90%; }
 .ai-warning { padding: 8px 10px; border-radius: 8px; background-color: alpha(#ff9800, 0.18); }
 .ai-error { padding: 8px 10px; border-radius: 8px; background-color: alpha(#e01b24, 0.15); }

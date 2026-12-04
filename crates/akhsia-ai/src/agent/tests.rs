@@ -120,6 +120,17 @@ async fn run(provider: &ScriptedProvider, host: &Fake, cancelled: Cancelled) -> 
     (end, history)
 }
 
+/// A turn whose limits on calls are out of the way.
+async fn run_patiently(provider: &ScriptedProvider, host: &Fake) -> (TurnEnd, Vec<Message>) {
+    let (registry, switches) = (registry(), ToolSwitches::default());
+    let settings = TurnSettings { call_limits: CallLimits { per_turn: 50, per_tool: 10 }, ..settings() };
+    let mut history = vec![Message::user("hello")];
+    let end = Turn { provider, registry: &registry, switches: &switches, host, settings: &settings, cancelled: cancellation().1 }
+        .run(&mut history)
+        .await;
+    (end, history)
+}
+
 /// Every call in a history is answered, which every provider requires.
 fn assert_answered(history: &[Message]) {
     for (index, message) in history.iter().enumerate() {
@@ -290,17 +301,30 @@ async fn pictures_are_left_out_for_a_model_that_takes_none() {
 }
 
 #[tokio::test]
-async fn a_refused_call_is_explained_to_the_model_and_a_repeat_is_called_out() {
+async fn a_tool_that_keeps_failing_is_called_out_ever_more_firmly_and_ends_the_turn() {
     let again = || Step::calls(&[("edit", json!({"closed": true}))]);
-    let provider = ScriptedProvider::new([again(), again(), Step::text("sorry")]);
+    let provider = ScriptedProvider::new([again(), again(), again(), again(), Step::text("never reached")]);
     let host = Fake::approving(&[]);
-    let (_, history) = run(&provider, &host, cancellation().1).await;
+    let (end, history) = run_patiently(&provider, &host).await;
+    assert!(matches!(&end, TurnEnd::RepeatedFailures(message) if message.contains("edit failed 4 times")), "{end:?}");
     let results: Vec<&ToolResult> = history
         .iter()
         .flat_map(|message| &message.blocks)
         .filter_map(|block| if let Block::ToolResult(result) = block { Some(result) } else { None })
         .collect();
+    assert_eq!(results.len(), 4);
     assert!(results[0].content.contains("You sent: {\"closed\":true}") && results[0].content.contains("It accepts these arguments"));
     assert!(!results[0].content.contains("WARNING"));
-    assert!(results[1].content.contains("failed 2 times"));
+    assert!(results[1].content.contains("failed 2 times") && results[1].content.contains("will end this turn early"));
+    assert!(results[2].content.contains("tell the user"));
+    assert!(results[3].content.contains("being ended early"));
+}
+
+#[tokio::test]
+async fn calls_that_fail_together_are_one_attempt() {
+    let call = ("edit", json!({"closed": true}));
+    let provider = ScriptedProvider::new([Step::calls(&[call.clone(), call.clone(), call.clone(), call.clone(), call]), Step::text("sorry")]);
+    let host = Fake::approving(&[]);
+    let (end, _) = run_patiently(&provider, &host).await;
+    assert_eq!(end, TurnEnd::Completed);
 }

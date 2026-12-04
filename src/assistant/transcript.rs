@@ -44,8 +44,8 @@ pub(crate) enum Item {
     User(String),
     Thinking(String),
     Response(String),
-    /// `approved` says that the user was asked and agreed.
-    Tool { call: ToolCall, outcome: Option<(CallStatus, String)>, approved: bool },
+    /// `approved` says that the user was asked and agreed; `advice` is what the model was told to do next.
+    Tool { call: ToolCall, outcome: Option<(CallStatus, String)>, approved: bool, advice: String },
     Approval { call: ToolCall, preview: Preview, state: ApprovalState },
     Notice { kind: NoticeKind, text: String },
     /// A failure, shortly and in full.
@@ -121,7 +121,7 @@ impl Transcript {
     }
 
     pub(crate) fn tool_requested(&mut self, call: ToolCall) -> Change {
-        self.push(Item::Tool { call, outcome: None, approved: false })
+        self.push(Item::Tool { call, outcome: None, approved: false, advice: String::new() })
     }
 
     /// Records how a call ended on its pill, and on its approval card when it had one.
@@ -152,6 +152,14 @@ impl Transcript {
             }
         }
         changes
+    }
+
+    /// Records what the model was told to do next on a call's card.
+    pub(crate) fn tool_advised(&mut self, call_id: &str, text: String) -> Option<Change> {
+        let index = self.find(|item| matches!(item, Item::Tool { call, .. } if call.id == call_id))?;
+        let Some(Item::Tool { advice, .. }) = self.items.get_mut(index) else { return None };
+        *advice = text;
+        Some(Change::Updated(index))
     }
 
     /// A request for approval that can no longer be answered.
