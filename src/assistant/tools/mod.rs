@@ -7,7 +7,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use akhsia_ai::agent::Execution;
+use akhsia_ai::agent::{ChangeLine, Detail, Execution, Prepared, Preview, Span};
 use akhsia_ai::tools::{Registry, ToolSpec};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -15,12 +15,14 @@ use serde_json::{Value, json};
 use crate::state::{AppState, OpenReportState};
 
 mod app_info;
+pub(crate) mod changes;
 mod context;
 mod links;
 mod pages;
 mod reports;
 pub(crate) mod setting_keys;
 
+pub(crate) use changes::{Change, Target};
 pub(crate) use context::describe_app;
 pub(crate) use links::{APP_LINK, Link, Screen};
 
@@ -55,6 +57,9 @@ pub(crate) trait AppAccess {
 
     /// What the page layout view of a report is showing: the screen, and the page set being edited.
     fn page_view(&self, report_id: u64) -> (&'static str, Option<String>);
+
+    /// Changes an open report, and shows the change.
+    fn edit_report(&mut self, report_id: u64, edit: &mut dyn FnMut(&mut OpenReportState)) -> Result<(), String>;
 
     fn templates(&self) -> Vec<TemplateFacts>;
 
@@ -146,14 +151,27 @@ impl Context<'_> {
     }
 }
 
+/// How a call ended, and what it changed.
+#[derive(Debug)]
+pub(crate) struct Executed {
+    pub(crate) execution: Execution,
+    pub(crate) changes: Vec<Change>,
+}
+
+impl From<Execution> for Executed {
+    fn from(execution: Execution) -> Self {
+        Self { execution, changes: Vec::new() }
+    }
+}
+
 pub(crate) enum Outcome {
-    Done(Execution),
+    Done(Executed),
     Later(Pending<Execution>),
 }
 
 impl Outcome {
     pub(crate) fn from_result(result: Result<Value, String>) -> Self {
-        Self::Done(execution(result))
+        Self::Done(execution(result).into())
     }
 }
 
@@ -164,14 +182,15 @@ pub(crate) fn execution(result: Result<Value, String>) -> Execution {
     }
 }
 
-type CheckFn = Arc<dyn Fn(&mut Context<'_>, &Value) -> Result<(), String> + Send + Sync>;
-type RunFn = Arc<dyn Fn(&mut Context<'_>, &Value) -> Outcome + Send + Sync>;
+type PrepareFn = Arc<dyn Fn(&mut Context<'_>, &Value) -> Result<Prepared, String> + Send + Sync>;
+type RunFn = Arc<dyn Fn(&mut Context<'_>, &Value, &Value) -> Outcome + Send + Sync>;
 
 #[derive(Clone)]
 pub(crate) struct Tool {
     pub(crate) spec: ToolSpec,
-    /// Refuses a call that cannot be carried out, before anything is done for it.
-    pub(crate) check: CheckFn,
+    /// Refuses a call that cannot be carried out, and for a gated tool describes what the user is asked to approve.
+    pub(crate) prepare: PrepareFn,
+    /// Carries the call out. The last argument is the ticket `prepare` gave.
     pub(crate) run: RunFn,
 }
 
@@ -194,8 +213,114 @@ impl Tool {
 
     /// A tool that needs no approval and says itself how it ends.
     pub(crate) fn custom(spec: ToolSpec, run: impl Fn(&mut Context<'_>, &Value) -> Outcome + Send + Sync + 'static) -> Self {
-        Self { spec, check: Arc::new(|_, _| Ok(())), run: Arc::new(run) }
+        Self { spec, prepare: Arc::new(|_, _| Ok(Prepared::default())), run: Arc::new(move |context, input, _| run(context, input)) }
     }
+
+    /// A tool that changes things. `plan` checks the call and says what would be written. It is asked again when the
+    /// approved call is carried out, and nothing is written unless the answer and the targets are still the same.
+    pub(crate) fn edit<T: DeserializeOwned + 'static>(
+        spec: ToolSpec,
+        plan: impl Fn(&mut Context<'_>, T) -> Result<Plan, String> + Send + Sync + 'static,
+    ) -> Self {
+        let plan = Arc::new(plan);
+        let planned = {
+            let plan = plan.clone();
+            move |context: &mut Context<'_>, input: &Value| {
+                let plan = plan(context, arguments(input)?)?;
+                let ticket = plan.ticket(context.app)?;
+                Ok::<_, String>((plan, ticket))
+            }
+        };
+        let again = planned.clone();
+        Self {
+            spec,
+            prepare: Arc::new(move |context, input| {
+                planned(context, input).map(|(plan, ticket)| Prepared { preview: Some(plan.preview), ticket })
+            }),
+            run: Arc::new(move |context, input, ticket| match again(context, input) {
+                Ok((plan, now)) if now == *ticket => Outcome::Done(plan.carry_out(context.app)),
+                Ok(_) => stale("What this was about changed while waiting for approval, so nothing was done. Read it again."),
+                Err(reason) => stale(&reason),
+            }),
+        }
+    }
+}
+
+fn stale(reason: &str) -> Outcome {
+    Outcome::Done(Execution::Stale(reason.to_owned()).into())
+}
+
+/// One value to be written.
+pub(crate) struct Edit {
+    pub(crate) target: Target,
+    /// What is changed, for the user.
+    pub(crate) label: String,
+    pub(crate) after: Option<Value>,
+}
+
+/// What an editing call would do.
+pub(crate) struct Plan {
+    pub(crate) preview: Preview,
+    pub(crate) edits: Vec<Edit>,
+    /// What the model is told once it is done.
+    pub(crate) result: Value,
+}
+
+impl Plan {
+    /// The state this plan was made from, and what it would write. A changed report or a changed plan gives another.
+    fn ticket(&self, app: &dyn AppAccess) -> Result<Value, String> {
+        let mut state = Vec::new();
+        for edit in &self.edits {
+            state.push(json!([edit.target, changes::read(app, &edit.target)?, edit.after]));
+        }
+        let text = Value::from(state).to_string();
+        Ok(json!(blake3::hash(text.as_bytes()).to_hex().to_string()))
+    }
+
+    fn carry_out(self, app: &mut dyn AppAccess) -> Executed {
+        let mut made = Vec::new();
+        for edit in self.edits {
+            match changes::apply(app, edit.target, edit.label, edit.after) {
+                Ok(change) => made.push(change),
+                Err(reason) => {
+                    // All of it or none of it.
+                    for change in made.iter().rev() {
+                        if changes::revert(app, change).is_err() {
+                            log::warn!("Part of a failed change of the assistant could not be taken back.");
+                        }
+                    }
+                    return Execution::Failed(reason).into();
+                }
+            }
+        }
+        Executed { execution: Execution::done(self.result.to_string()), changes: made }
+    }
+}
+
+/// A request for approval, with the parts that every one has.
+pub(crate) fn preview(title: &str, approve: &str, description: Vec<Span>) -> Preview {
+    Preview {
+        title: title.to_owned(),
+        description,
+        details: Vec::new(),
+        warnings: Vec::new(),
+        approve_label: approve.to_owned(),
+        destructive: false,
+    }
+}
+
+pub(crate) fn text(text: impl Into<String>) -> Span {
+    Span::Text(text.into())
+}
+
+pub(crate) fn name(name: impl Into<String>) -> Span {
+    Span::Name(name.into())
+}
+
+/// A change list, deletions first.
+pub(crate) fn change_list(mut lines: Vec<ChangeLine>) -> Detail {
+    lines.sort_by_key(|line| line.kind);
+    Detail::Changes(lines)
 }
 
 /// The input schema of an object with `properties`, of which `required` must be given.

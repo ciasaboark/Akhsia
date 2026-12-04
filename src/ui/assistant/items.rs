@@ -19,6 +19,7 @@ pub(super) struct Actions {
     pub(super) decide: Rc<dyn Fn(&str, bool)>,
     pub(super) continue_turn: Rc<dyn Fn()>,
     pub(super) open_link: Rc<dyn Fn(&str)>,
+    pub(super) revert: super::changes::Revert,
 }
 
 enum Kind {
@@ -253,6 +254,7 @@ fn fill(widget: &gtk::Box, item: &Item, expanded: &Rc<std::cell::Cell<bool>>, ac
             column.append(&button);
             widget.append(&column);
         }
+        Item::Changes(rows) => widget.append(&super::changes::card(rows, &actions.revert)),
         Item::Response(_) | Item::Thinking(_) => {}
     }
 }

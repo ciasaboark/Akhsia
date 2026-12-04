@@ -66,6 +66,32 @@ impl MigrationTrait for AssistantSchema {
     }
 }
 
+/// What the assistant changed, so that it can be taken back.
+pub(super) struct AssistantChanges;
+
+impl MigrationName for AssistantChanges {
+    fn name(&self) -> &str {
+        "m20261203_000004_assistant_changes"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for AssistantChanges {
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        for sql in [
+            "CREATE TABLE ai_changes (id TEXT PRIMARY KEY NOT NULL, at INTEGER NOT NULL, conversation TEXT NOT NULL, tool TEXT NOT NULL, label TEXT NOT NULL, change_json TEXT NOT NULL, reverted INTEGER NOT NULL DEFAULT 0 CHECK(reverted IN (0,1)))",
+            "CREATE INDEX ai_changes_at ON ai_changes(at)",
+        ] {
+            manager.get_connection().execute_unprepared(sql).await?;
+        }
+        Ok(())
+    }
+
+    async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        manager.get_connection().execute_unprepared("DROP TABLE ai_changes").await.map(drop)
+    }
+}
+
 /// Makes the database and its backups readable by their owner only, as they hold secrets and what was said to the
 /// assistant. Windows keeps a user's application data from other users already.
 #[cfg(unix)]
@@ -100,6 +126,19 @@ pub(crate) struct AssistantPreferences {
     pub(crate) last_model: Option<String>,
     pub(crate) calls: CallLimits,
     pub(crate) tools: ToolSwitches,
+}
+
+/// One change the assistant made. The values before and after are kept as JSON, and hold no secrets.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RecordedChange {
+    pub(crate) id: String,
+    /// Milliseconds since the Unix epoch.
+    pub(crate) at: i64,
+    pub(crate) conversation: String,
+    pub(crate) tool: String,
+    pub(crate) label: String,
+    pub(crate) change_json: String,
+    pub(crate) reverted: bool,
 }
 
 /// A connection with what was last learned about its models.
@@ -423,8 +462,47 @@ impl ApplicationDatabase {
             .collect()
     }
 
+    pub(crate) async fn add_ai_change(&self, change: &RecordedChange) -> Result<(), String> {
+        self.ai_execute(
+            "INSERT INTO ai_changes(id, at, conversation, tool, label, change_json, reverted) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            vec![
+                change.id.clone().into(),
+                change.at.into(),
+                change.conversation.clone().into(),
+                change.tool.clone().into(),
+                change.label.clone().into(),
+                change.change_json.clone().into(),
+                i32::from(change.reverted).into(),
+            ],
+        )
+        .await
+        .map(drop)
+    }
+
+    /// The records of changes, newest first.
+    pub(crate) async fn ai_changes(&self, limit: u32) -> Result<Vec<RecordedChange>, String> {
+        let rows = self.ai_query("SELECT * FROM ai_changes ORDER BY at DESC, rowid DESC LIMIT ?", vec![i64::from(limit).into()]).await?;
+        rows.iter().map(recorded_change).collect()
+    }
+
+    /// The records with these ids, newest first.
+    pub(crate) async fn ai_changes_by_id(&self, ids: &[String]) -> Result<Vec<RecordedChange>, String> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let marks = vec!["?"; ids.len()].join(", ");
+        let values = ids.iter().map(|id| id.clone().into()).collect();
+        let rows = self.ai_query(&format!("SELECT * FROM ai_changes WHERE id IN ({marks}) ORDER BY at DESC, rowid DESC"), values).await?;
+        rows.iter().map(recorded_change).collect()
+    }
+
+    pub(crate) async fn set_ai_change_reverted(&self, id: &str) -> Result<(), String> {
+        self.ai_execute("UPDATE ai_changes SET reverted = 1 WHERE id = ?", vec![id.into()]).await.map(drop)
+    }
+
     pub(crate) async fn clear_ai_audit(&self) -> Result<(), String> {
         self.ai_execute("DELETE FROM ai_audit", Vec::new()).await?;
+        self.ai_execute("DELETE FROM ai_changes", Vec::new()).await?;
         // Gives the space back, so that what was cleared does not stay in the file.
         self.ai_execute("VACUUM", Vec::new()).await.map(drop)
     }
@@ -436,10 +514,24 @@ impl ApplicationDatabase {
         // As much time before now as the date is before today.
         let audit_cutoff = now_ms - (day_start(today) - day_start(before(AUDIT_RETENTION_MONTHS)));
         self.ai_execute("DELETE FROM ai_audit WHERE at < ?", vec![audit_cutoff.into()]).await?;
+        self.ai_execute("DELETE FROM ai_changes WHERE at < ?", vec![audit_cutoff.into()]).await?;
         self.ai_execute("DELETE FROM ai_usage WHERE day < ?", vec![before(USAGE_RETENTION_MONTHS).format(DAY_FORMAT).to_string().into()])
             .await
             .map(drop)
     }
+}
+
+fn recorded_change(row: &QueryResult) -> Result<RecordedChange, String> {
+    let get = |name: &str| row.try_get::<String>("", name).map_err(text);
+    Ok(RecordedChange {
+        id: get("id")?,
+        at: row.try_get("", "at").map_err(text)?,
+        conversation: get("conversation")?,
+        tool: get("tool")?,
+        label: get("label")?,
+        change_json: get("change_json")?,
+        reverted: row.try_get::<i32>("", "reverted").map_err(text)? != 0,
+    })
 }
 
 #[cfg(test)]

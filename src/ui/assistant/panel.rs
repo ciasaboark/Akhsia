@@ -250,6 +250,7 @@ impl Panel {
             menu.append_submenu(Some("Reasoning Level"), &levels);
         }
         menu.append(Some("Show Thinking"), Some("chat.thinking"));
+        menu.append(Some("Review Changes…"), Some("chat.changes"));
         self.widgets.overflow.set_menu_model(Some(&menu));
     }
 
@@ -338,6 +339,15 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
     for action in [&model_action, &reasoning_action, &thinking_action] {
         actions_group.add_action(action);
     }
+    let changes_action = gio::SimpleAction::new("changes", None);
+    changes_action.connect_activate({
+        let (session, column) = (session.clone(), column.downgrade());
+        move |_, _| {
+            let window = column.upgrade().and_then(|column| column.root()).and_downcast::<gtk::Window>();
+            super::changes::show(window.as_ref(), &session);
+        }
+    });
+    actions_group.add_action(&changes_action);
     column.insert_action_group("chat", Some(&actions_group));
 
     let panel = Rc::new(Panel {
@@ -366,6 +376,10 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
         open_link: {
             let session = session.clone();
             Rc::new(move |target| session.toolbox().open_link(target))
+        },
+        revert: {
+            let session = session.clone();
+            Rc::new(move |ids| session.revert(ids, |_| {}))
         },
     }));
 

@@ -24,8 +24,9 @@ use relm4::tokio::sync::{mpsc, oneshot};
 use super::selection::Selection;
 use super::service::{AssistantService, now_millis, today};
 use super::toolbox::Toolbox;
-use super::transcript::{ApprovalState, Change, Item, NoticeKind, Transcript};
-use crate::application_database::assistant::{AuditEntry, StoredConnection};
+use super::tools;
+use super::transcript::{ApprovalState, Change, ChangeRow, ChangeState, Item, NoticeKind, Transcript};
+use crate::application_database::assistant::{AuditEntry, RecordedChange, StoredConnection};
 use crate::application_services::SharedDatabase;
 
 /// What the view is told.
@@ -118,6 +119,10 @@ struct Running {
     show_thinking: bool,
     connection: String,
     model: String,
+    /// The calls that were prepared, which a request for approval is checked against.
+    prepared: Vec<(String, Prepared)>,
+    /// What the turn changed.
+    changes: Vec<ChangeRow>,
 }
 
 struct State {
@@ -129,9 +134,14 @@ struct State {
     running: Option<Running>,
     /// Counts turns, so that a turn left over from an abandoned conversation is ignored.
     generation: u64,
+    /// What the model is to be told with the next message.
+    notes: Vec<String>,
 }
 
 type Listener = Rc<dyn Fn(&Update)>;
+
+/// How often a request for approval is checked against what it is about.
+const RECHECK: std::time::Duration = std::time::Duration::from_millis(700);
 
 #[derive(Clone)]
 pub(crate) struct ChatSession {
@@ -154,6 +164,7 @@ impl ChatSession {
                 selection,
                 running: None,
                 generation: 0,
+                notes: Vec::new(),
             })),
             listener: Rc::default(),
         }
@@ -282,6 +293,7 @@ impl ChatSession {
             state.generation += 1;
             state.running = None;
             state.history.clear();
+            state.notes.clear();
             state.transcript.clear();
             state.conversation = uuid::Uuid::new_v4().to_string();
         }
@@ -351,6 +363,8 @@ impl ChatSession {
                 show_thinking: selection.show_thinking,
                 connection: stored.connection.title(),
                 model,
+                prepared: Vec::new(),
+                changes: Vec::new(),
             });
             state.generation
         };
@@ -414,6 +428,8 @@ impl ChatSession {
             if session.state.borrow().generation != generation {
                 return;
             }
+            let notes = std::mem::take(&mut session.state.borrow_mut().notes);
+            let context = [context].into_iter().chain(notes).filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n");
             let message = if context.is_empty() {
                 text
             } else {
@@ -444,21 +460,33 @@ impl ChatSession {
         match ask {
             Ask::Event(event) => self.event(event),
             Ask::Prepare(call, reply) => {
+                let id = call.id.clone();
                 let preparing = self.toolbox.prepare(call);
+                let session = self.clone();
                 glib::spawn_future_local(async move {
-                    let _ = reply.send(preparing.await);
+                    let prepared = preparing.await;
+                    if let (Ok(prepared), Some(running)) = (&prepared, session.state.borrow_mut().running.as_mut()) {
+                        running.prepared.push((id, prepared.clone()));
+                    }
+                    let _ = reply.send(prepared);
                 });
             }
             Ask::Approve(call, preview, reply) => {
                 if let Some(running) = self.state.borrow_mut().running.as_mut() {
                     running.approval = Some((call.id.clone(), reply));
                 }
+                self.expire_when_outdated(call.clone());
                 self.show(|transcript| transcript.push(Item::Approval { call, preview, state: ApprovalState::Pending }));
             }
             Ask::Execute(call, prepared, reply) => {
+                let (id, tool) = (call.id.clone(), call.name.clone());
                 let executing = self.toolbox.execute(call, prepared);
+                let session = self.clone();
                 glib::spawn_future_local(async move {
-                    let _ = reply.send(executing.await);
+                    let executed = executing.await;
+                    // Recorded before anything else hears of the result, so that it is never lost.
+                    session.record(&id, &tool, executed.changes);
+                    let _ = reply.send(executed.execution);
                 });
             }
             Ask::Done(history, end) => {
@@ -467,6 +495,125 @@ impl ChatSession {
             }
         }
         true
+    }
+
+    /// Withdraws a request for approval once it no longer describes what would happen.
+    fn expire_when_outdated(&self, call: ToolCall) {
+        let session = self.clone();
+        glib::spawn_future_local(async move {
+            loop {
+                glib::timeout_future(RECHECK).await;
+                let waiting = {
+                    let state = session.state.borrow();
+                    state.running.as_ref().and_then(|running| {
+                        running.approval.as_ref().filter(|(id, _)| *id == call.id)?;
+                        running.prepared.iter().rev().find(|(id, _)| *id == call.id).map(|(_, prepared)| prepared.clone())
+                    })
+                };
+                let Some(prepared) = waiting else { return };
+                if session.toolbox.still_current(call.clone(), prepared).await {
+                    continue;
+                }
+                let reply = {
+                    let mut state = session.state.borrow_mut();
+                    let Some(running) = state.running.as_mut() else { return };
+                    // It may have been answered while it was being checked.
+                    if running.approval.as_ref().is_none_or(|(id, _)| *id != call.id) {
+                        return;
+                    }
+                    running.approval.take().map(|(_, reply)| reply)
+                };
+                let change = session.state.borrow_mut().transcript.expired(&call.id);
+                if let Some(change) = change {
+                    session.tell(Update::Transcript(change));
+                }
+                session.audit("approval", &call.name, "expired", &call.id);
+                if let Some(reply) = reply {
+                    let _ = reply.send(Decision::Expired);
+                }
+                return;
+            }
+        });
+    }
+
+    /// Keeps what a call changed.
+    fn record(&self, call_id: &str, tool: &str, changes: Vec<tools::Change>) {
+        for change in changes {
+            let record = RecordedChange {
+                id: uuid::Uuid::new_v4().to_string(),
+                at: now_millis(),
+                conversation: self.state.borrow().conversation.clone(),
+                tool: tool.to_owned(),
+                label: change.label.clone(),
+                change_json: serde_json::to_string(&change).unwrap_or_default(),
+                reverted: false,
+            };
+            let database = self.service.database();
+            if self.service.block(async { database.lock().await.add_ai_change(&record).await }).is_err() {
+                log::warn!("A change of the assistant could not be recorded.");
+                self.notice(NoticeKind::Warning, "A change was made that could not be recorded, so it cannot be reverted here.");
+                continue;
+            }
+            if let Some(running) = self.state.borrow_mut().running.as_mut() {
+                running.changes.push(ChangeRow {
+                    id: record.id,
+                    call_id: call_id.to_owned(),
+                    label: record.label,
+                    state: ChangeState::Applied,
+                });
+            }
+        }
+    }
+
+    /// The changes on record, newest first.
+    pub(crate) fn recorded_changes(&self, limit: u32) -> Vec<RecordedChange> {
+        let database = self.service.database();
+        self.service.block(async { database.lock().await.ai_changes(limit).await }).unwrap_or_default()
+    }
+
+    /// Takes recorded changes back, newest first, and says what became of each.
+    pub(crate) fn revert(&self, ids: Vec<String>, done: impl FnOnce(&[(String, ChangeState)]) + 'static) {
+        if self.is_running() {
+            self.notice(NoticeKind::Warning, "Changes can be reverted once the assistant has finished.");
+            return done(&[]);
+        }
+        let database = self.service.database();
+        let records = self.service.block(async { database.lock().await.ai_changes_by_id(&ids).await }).unwrap_or_default();
+        let (records, changes): (Vec<RecordedChange>, Vec<tools::Change>) = records
+            .into_iter()
+            .filter(|record| !record.reverted)
+            .filter_map(|record| serde_json::from_str(&record.change_json).ok().map(|change| (record, change)))
+            .unzip();
+        if records.is_empty() {
+            return done(&[]);
+        }
+        let reverting = self.toolbox.revert(changes);
+        let session = self.clone();
+        glib::spawn_future_local(async move {
+            let results = reverting.await;
+            let mut outcomes = Vec::new();
+            for (record, result) in records.iter().zip(results) {
+                let state = match result {
+                    Ok(()) => {
+                        let database = session.service.database();
+                        if session.service.block(async { database.lock().await.set_ai_change_reverted(&record.id).await }).is_err() {
+                            log::warn!("A reverted change could not be marked.");
+                        }
+                        session.state.borrow_mut().notes.push(format!("The user reverted your change: {}.", record.label));
+                        ChangeState::Reverted
+                    }
+                    Err(reason) => ChangeState::Kept(reason),
+                };
+                let status = if state == ChangeState::Reverted { "reverted" } else { "kept" };
+                session.audit("revert", &record.tool, status, &record.label);
+                outcomes.push((record.id.clone(), state));
+            }
+            let changed = session.state.borrow_mut().transcript.reverted(&outcomes);
+            for change in changed {
+                session.tell(Update::Transcript(change));
+            }
+            done(&outcomes);
+        });
     }
 
     fn set_activity(&self, activity: Activity) {
@@ -543,10 +690,14 @@ impl ChatSession {
             TurnEnd::Truncated => self.notice(NoticeKind::Warning, "The response was cut short because it reached the model's length limit."),
             TurnEnd::Refused => self.notice(NoticeKind::Warning, "The model declined to answer."),
         }
-        {
+        let changes = {
             let mut state = self.state.borrow_mut();
-            state.running = None;
+            let changes = state.running.take().map(|running| running.changes).unwrap_or_default();
             state.transcript.close_blocks();
+            changes
+        };
+        if !changes.is_empty() {
+            self.show(|transcript| transcript.push(Item::Changes(changes)));
         }
         self.tell(Update::Activity);
     }

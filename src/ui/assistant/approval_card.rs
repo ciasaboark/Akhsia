@@ -141,12 +141,15 @@ pub(super) fn build(preview: &Preview, state: &ApprovalState, decide: Rc<dyn Fn(
         ApprovalState::Denied => (Some("denied"), Some("Denied by user")),
         ApprovalState::Expired => (Some("expired"), Some("Expired")),
         ApprovalState::Cancelled => (Some("expired"), Some("Cancelled")),
+        ApprovalState::Reverted => (Some("expired"), Some("Reverted")),
     };
     if let Some(class) = class {
         card.add_css_class(class);
     }
     let title = label(&preview.title);
     title.add_css_class("heading");
+    // Not selectable, or the focus left by an answered button selects it.
+    title.set_selectable(false);
     card.append(&title);
     card.append(&description(&preview.description));
     for detail in &preview.details {

@@ -1,10 +1,11 @@
 //! Reading open reports: their settings, queries, prompts and the columns of their results.
 
-use akhsia_ai::tools::{Area, ToolSpec};
+use akhsia_ai::agent::ChangeLine;
+use akhsia_ai::tools::{Access, Area, ToolSpec};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Tool, describe_name, object, report_property};
+use super::{Context, Edit, Plan, Target, Tool, change_list, describe_name, name, object, preview, report_property, text};
 use crate::state::{OpenReportState, QueryPart, ReportLayout, ReportQuery};
 
 #[derive(Deserialize)]
@@ -83,8 +84,81 @@ fn report_facts(report: &OpenReportState) -> Value {
     })
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EditReport {
+    report_id: u64,
+    title: Option<String>,
+    description: Option<String>,
+    author: Option<String>,
+}
+
+/// The longest a title, description or author may be.
+const MAX_DETAIL_CHARS: usize = 2000;
+
+fn edit_report(context: &mut Context<'_>, input: EditReport) -> Result<Plan, String> {
+    let report = context.report(input.report_id)?;
+    let definition = &report.report;
+    let mut lines = Vec::new();
+    let mut after = Vec::new();
+    for (label, old, new) in [
+        ("Title", Some(definition.title.as_str()), &input.title),
+        ("Description", definition.description.as_deref(), &input.description),
+        ("Author", definition.author.as_deref(), &input.author),
+    ] {
+        let wanted = new.as_deref().map(str::trim);
+        if wanted.is_some_and(|text| text.chars().count() > MAX_DETAIL_CHARS) {
+            return Err(format!("{label} is longer than {MAX_DETAIL_CHARS} characters."));
+        }
+        // An empty text clears the field.
+        let next = wanted.map_or(old, |text| (!text.is_empty()).then_some(text));
+        if next != old {
+            lines.push(ChangeLine::modified(label, old.unwrap_or("(none)"), next.unwrap_or("(none)")));
+        }
+        after.push(next.map(str::to_owned));
+    }
+    if lines.is_empty() {
+        return Err(String::from("Nothing would change."));
+    }
+    let Some(title) = after[0].clone() else { return Err(String::from("A report needs a title.")) };
+    let mut preview = preview("Allow report edit?", "Allow Report Edit", vec![
+        text("The assistant wants to change the details of the report "),
+        name(report.title()),
+        text("."),
+    ]);
+    preview.details.push(change_list(lines));
+    Ok(Plan {
+        preview,
+        edits: vec![Edit {
+            target: Target::report_details(input.report_id),
+            label: format!("Details of the report \"{}\"", report.title()),
+            after: Some(json!({ "title": title, "description": after[1], "author": after[2] })),
+        }],
+        result: json!({ "changed": true, "saved": false, "note": "The report has unsaved changes." }),
+    })
+}
+
 pub(super) fn tools() -> Vec<Tool> {
     vec![
+        Tool::edit(
+            ToolSpec::action(
+                "edit_report",
+                Area::Reports,
+                Access::Edit,
+                "Change the title, description or author of an open report.",
+                "Changes the title, description or author of an open report. Give only what should change; an empty text clears a field. The report is not saved.",
+                object(
+                    json!({
+                        "report_id": report_property(),
+                        "title": { "type": "string" },
+                        "description": { "type": "string" },
+                        "author": { "type": "string" },
+                    }),
+                    &["report_id"],
+                ),
+            ),
+            edit_report,
+        ),
         Tool::view(
             ToolSpec::view(
                 "get_report",

@@ -29,6 +29,12 @@ impl AppAccess for FakeApp {
         self.view.clone()
     }
 
+    fn edit_report(&mut self, id: u64, edit: &mut dyn FnMut(&mut OpenReportState)) -> Result<(), String> {
+        let report = self.state.loaded_reports.iter_mut().find(|report| report.id == id).ok_or("not open")?;
+        edit(report);
+        Ok(())
+    }
+
     fn templates(&self) -> Vec<TemplateFacts> {
         self.templates.clone()
     }

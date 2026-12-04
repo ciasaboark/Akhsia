@@ -3,6 +3,7 @@ use akhsia_ai::model::ToolCall;
 use serde_json::{Value, json};
 
 use super::fake::FakeApp;
+use super::changes;
 use super::*;
 use crate::assistant::toolbox::Toolbox;
 use crate::assistant::window_tools::{Errand, WindowTools};
@@ -61,11 +62,34 @@ impl Bench {
     fn run(&mut self, name: &str, input: Value) -> Result<Value, String> {
         let tool = self.catalog.get(name).unwrap_or_else(|| panic!("no tool {name}"));
         let mut context = Context { app: &mut self.app, seen: &mut self.seen, registry: &self.catalog.registry };
-        match (tool.run)(&mut context, &input) {
-            Outcome::Done(Execution::Done { content, .. }) => Ok(serde_json::from_str(&content).unwrap()),
-            Outcome::Done(Execution::Failed(reason) | Execution::Stale(reason)) => Err(reason),
+        match (tool.run)(&mut context, &input, &Value::Null) {
+            Outcome::Done(Executed { execution: Execution::Done { content, .. }, .. }) => Ok(serde_json::from_str(&content).unwrap()),
+            Outcome::Done(Executed { execution: Execution::Failed(reason) | Execution::Stale(reason), .. }) => Err(reason),
             Outcome::Later(_) => panic!("this tool answers later"),
         }
+    }
+
+    /// What the user would be asked, and the ticket the call is carried out with.
+    fn prepare(&mut self, name: &str, input: &Value) -> Result<akhsia_ai::agent::Prepared, String> {
+        let tool = self.catalog.get(name).unwrap_or_else(|| panic!("no tool {name}"));
+        let mut context = Context { app: &mut self.app, seen: &mut self.seen, registry: &self.catalog.registry };
+        (tool.prepare)(&mut context, input)
+    }
+
+    fn execute(&mut self, name: &str, input: &Value, ticket: &Value) -> Executed {
+        let tool = self.catalog.get(name).unwrap_or_else(|| panic!("no tool {name}"));
+        let mut context = Context { app: &mut self.app, seen: &mut self.seen, registry: &self.catalog.registry };
+        match (tool.run)(&mut context, input, ticket) {
+            Outcome::Done(executed) => executed,
+            Outcome::Later(_) => panic!("this tool answers later"),
+        }
+    }
+
+    /// Approves and carries out a call.
+    fn approved(&mut self, name: &str, input: Value) -> Executed {
+        let prepared = self.prepare(name, &input).unwrap();
+        assert!(prepared.preview.is_some(), "{name} must ask first");
+        self.execute(name, &input, &prepared.ticket)
     }
 
     fn context(&mut self) -> String {
@@ -165,10 +189,11 @@ fn nothing_about_the_assistant_or_analytics_can_be_named() {
 }
 
 #[test]
-fn every_read_tool_runs_without_approval() {
+fn only_tools_that_read_run_without_approval() {
     let catalog = catalog();
     for spec in catalog.registry.specs() {
-        assert!(!spec.gated && spec.enabled_by_default, "{}", spec.name);
+        assert_eq!(spec.gated, spec.access != akhsia_ai::tools::Access::View || spec.reads_data, "{}", spec.name);
+        assert_eq!(spec.enabled_by_default, !spec.reads_data, "{}", spec.name);
         assert!(!spec.summary.is_empty() && !spec.instructions.is_empty());
         assert_eq!(spec.input_schema["type"], "object", "{}", spec.name);
     }
@@ -193,10 +218,54 @@ fn calls_are_carried_out_where_the_app_is() {
     }
     let main = glib::MainContext::new();
     assert!(main.block_on(context).contains("Sales"));
-    assert!(matches!(main.block_on(result), Execution::Done { content, .. } if content.contains("\"title\":\"Sales\"")));
+    assert!(matches!(main.block_on(result).execution, Execution::Done { content, .. } if content.contains("\"title\":\"Sales\"")));
     assert!(main.block_on(unknown).is_err());
     assert_eq!(app.followed, vec![Link::Screen(Screen::Templates)]);
     // A window that is gone answers nothing, rather than hanging.
     let gone = WindowTools::new(Box::new(drop));
-    assert!(matches!(main.block_on(gone.execute(call("get_report"), Default::default())), Execution::Failed(_)));
+    assert!(matches!(main.block_on(gone.execute(call("get_report"), Default::default())).execution, Execution::Failed(_)));
+}
+
+#[test]
+fn an_edit_is_described_made_and_taken_back() {
+    let mut bench = Bench::new();
+    let input = json!({"report_id": 1, "title": "Revenue", "author": "Sam"});
+    let preview = bench.prepare("edit_report", &input).unwrap().preview.unwrap();
+    assert_eq!(preview.approve_label, "Allow Report Edit");
+    assert_eq!(bench.app.state.loaded_reports[0].report.title, "Sales", "describing changes nothing");
+    let executed = bench.approved("edit_report", input);
+    assert!(matches!(executed.execution, Execution::Done { .. }));
+    let report = &bench.app.state.loaded_reports[0];
+    assert_eq!((report.report.title.as_str(), report.report.author.as_deref(), report.dirty), ("Revenue", Some("Sam"), true));
+    changes::revert(&mut bench.app, &executed.changes[0]).unwrap();
+    let report = &bench.app.state.loaded_reports[0];
+    assert_eq!((report.report.title.as_str(), report.report.author.as_deref()), ("Sales", None));
+}
+
+#[test]
+fn what_the_user_changed_since_is_never_overwritten() {
+    let mut bench = Bench::new();
+    let input = json!({"report_id": 1, "title": "Revenue"});
+    // Changed while the request waits.
+    let prepared = bench.prepare("edit_report", &input).unwrap();
+    bench.app.state.loaded_reports[0].report.title = "Mine".into();
+    assert!(matches!(bench.execute("edit_report", &input, &prepared.ticket).execution, Execution::Stale(_)));
+    assert_eq!(bench.app.state.loaded_reports[0].report.title, "Mine");
+    // Changed after it was made.
+    let executed = bench.approved("edit_report", input);
+    bench.app.state.loaded_reports[0].report.title = "Mine again".into();
+    assert!(changes::revert(&mut bench.app, &executed.changes[0]).unwrap_err().contains("changed again"));
+    assert_eq!(bench.app.state.loaded_reports[0].report.title, "Mine again");
+    // Gone.
+    bench.app.state.loaded_reports.clear();
+    assert!(changes::revert(&mut bench.app, &executed.changes[0]).unwrap_err().contains("no longer open"));
+}
+
+#[test]
+fn an_edit_that_changes_nothing_or_names_something_else_is_refused() {
+    let mut bench = Bench::new();
+    assert!(bench.prepare("edit_report", &json!({"report_id": 1, "title": "Sales"})).is_err());
+    assert!(bench.prepare("edit_report", &json!({"report_id": 1, "title": " "})).is_err());
+    assert!(bench.prepare("edit_report", &json!({"report_id": 1, "safe_mode": false})).is_err());
+    assert!(bench.prepare("edit_report", &json!({"report_id": 7, "title": "x"})).is_err());
 }

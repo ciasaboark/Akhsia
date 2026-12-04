@@ -36,6 +36,7 @@ fn event_label(event: &str) -> &str {
         "approval" => "Approval",
         "error" => "Error",
         "cancelled" => "Stopped",
+        "revert" => "Revert",
         other => other,
     }
 }
@@ -165,7 +166,7 @@ pub(super) fn clear_after_asking(parent: Option<&gtk::Window>, service: &Assista
     crate::ui::confirmation_dialog::build_confirmation(
         parent,
         "Clear the audit log?",
-        "Every record of what was said to the assistant and what it did is removed. This cannot be undone.",
+        "Every record of what was said to the assistant and what it did is removed, so its changes can no longer be reverted from the assistant. This cannot be undone.",
         "Clear Log",
         true,
         move || {

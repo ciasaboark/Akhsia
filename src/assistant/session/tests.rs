@@ -10,6 +10,8 @@ use super::*;
 use crate::application_database::assistant::AuditFilter;
 use crate::assistant::service::ProviderFactory;
 use crate::assistant::toolbox::Answer;
+use crate::assistant::tools::{Change as Edited, Executed, Target};
+use crate::assistant::transcript::ChangeState;
 
 /// A provider that plays the same script however often it is made.
 #[derive(Clone)]
@@ -32,9 +34,12 @@ impl akhsia_ai::provider::Provider for Shared {
     }
 }
 
+#[derive(Default)]
 struct Tools {
     registry: Arc<Registry>,
     executed: RefCell<Vec<String>>,
+    outdated: std::cell::Cell<bool>,
+    reverted: RefCell<Vec<String>>,
 }
 
 impl Toolbox for Tools {
@@ -59,9 +64,24 @@ impl Toolbox for Tools {
         Box::pin(async { Ok(prepared) })
     }
     fn open_link(&self, _: &str) {}
-    fn execute(&self, call: ToolCall, _: Prepared) -> Answer<Execution> {
+    fn execute(&self, call: ToolCall, _: Prepared) -> Answer<Executed> {
         self.executed.borrow_mut().push(call.name);
-        Box::pin(async { Execution::done("did it") })
+        let change = Edited {
+            target: Target::report_details(1),
+            label: "The thing".to_owned(),
+            before: Some(json!(1)),
+            after: Some(json!(2)),
+        };
+        Box::pin(async { Executed { execution: Execution::done("did it"), changes: vec![change] } })
+    }
+    fn still_current(&self, _: ToolCall, _: Prepared) -> Answer<bool> {
+        let current = !self.outdated.get();
+        Box::pin(async move { current })
+    }
+    fn revert(&self, changes: Vec<Edited>) -> Answer<Vec<Result<(), String>>> {
+        self.reverted.borrow_mut().extend(changes.iter().map(|change| change.label.clone()));
+        let results = vec![Ok(()); changes.len()];
+        Box::pin(async { results })
     }
 }
 
@@ -85,7 +105,7 @@ impl Fixture {
         service.save_connection(&Connection::new("a", ConnectionKind::Ollama, "Test"), None).unwrap();
         service.update_preferences(|preferences| preferences.enabled = true).unwrap();
         let spec = ToolSpec::action("do_it", Area::Reports, Access::Edit, "Does it.", "Does it.", json!({"type": "object"}));
-        let tools = Rc::new(Tools { registry: Arc::new(Registry::new(vec![spec])), executed: RefCell::default() });
+        let tools = Rc::new(Tools { registry: Arc::new(Registry::new(vec![spec])), ..Tools::default() });
         let session = ChatSession::new(service, tools.clone());
         Self { directory, context: glib::MainContext::new(), session, provider, tools }
     }
@@ -151,8 +171,46 @@ fn a_gated_call_waits_for_the_answer() {
         assert_eq!(fixture.tools.executed.borrow().len(), usize::from(approved));
         let expected = if approved { ApprovalState::Approved } else { ApprovalState::Denied };
         assert!(matches!(fixture.session.item(2), Some(Item::Approval { state, .. }) if state == expected));
-        assert_eq!(fixture.items().last(), Some(&Item::Response("Finished".into())));
+        assert_eq!(fixture.items().get(3), Some(&Item::Response("Finished".into())));
+        assert_eq!(fixture.items().len(), if approved { 5 } else { 4 }, "only a turn that changed something lists changes");
     }
+}
+
+#[test]
+fn what_a_turn_changed_is_recorded_and_can_be_reverted() {
+    let fixture = Fixture::new(vec![Step::calls(&[("do_it", json!({}))]), Step::text("Finished"), Step::text("Noted")]);
+    fixture.send("Do it");
+    fixture.wait_until(|session| session.activity() == Some(Activity::AwaitingApproval) && session.item_count() == 3);
+    let Some(Item::Approval { call, .. }) = fixture.session.item(2) else { panic!("no card") };
+    fixture.session.decide(&call.id, true);
+    fixture.wait_until(|session| !session.is_running());
+    let Some(Item::Changes(rows)) = fixture.session.item(4) else { panic!("no changes listed") };
+    assert_eq!((rows[0].label.as_str(), &rows[0].state), ("The thing", &ChangeState::Applied));
+    assert!(!fixture.session.recorded_changes(10)[0].reverted);
+
+    let session = fixture.session.clone();
+    fixture.context.with_thread_default(|| session.revert(vec![rows[0].id.clone()], |_| {})).unwrap();
+    fixture.wait_until(|session| matches!(session.item(4), Some(Item::Changes(rows)) if rows[0].state == ChangeState::Reverted));
+    assert!(matches!(fixture.session.item(2), Some(Item::Approval { state: ApprovalState::Reverted, .. })));
+    assert!(fixture.session.recorded_changes(10)[0].reverted);
+    // A change is taken back once, and the model hears of it.
+    fixture.context.with_thread_default(|| session.revert(vec![rows[0].id.clone()], |_| {})).unwrap();
+    assert_eq!(fixture.tools.reverted.borrow().len(), 1);
+    fixture.send("And?");
+    fixture.wait_until(|session| !session.is_running());
+    let sent = fixture.provider.requests().last().unwrap().messages.last().unwrap().text();
+    assert!(sent.contains("The user reverted your change: The thing."), "{sent}");
+}
+
+#[test]
+fn a_request_for_approval_expires_when_its_target_changes() {
+    let fixture = Fixture::new(vec![Step::calls(&[("do_it", json!({}))]), Step::text("I see")]);
+    fixture.send("Do it");
+    fixture.wait_until(|session| session.activity() == Some(Activity::AwaitingApproval) && session.item_count() == 3);
+    fixture.tools.outdated.set(true);
+    fixture.wait_until(|session| !session.is_running());
+    assert!(matches!(fixture.session.item(2), Some(Item::Approval { state: ApprovalState::Expired, .. })));
+    assert!(fixture.tools.executed.borrow().is_empty());
 }
 
 #[test]

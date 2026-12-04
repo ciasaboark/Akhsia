@@ -9,7 +9,7 @@ use akhsia_ai::tools::Registry;
 use relm4::tokio::sync::oneshot;
 
 use super::toolbox::{Answer, Toolbox};
-use super::tools::{self, AppAccess, Catalog, Context, Link, Outcome, Seen};
+use super::tools::{self, AppAccess, Catalog, Change, Context, Executed, Link, Outcome, Seen};
 
 /// Work to be done where the state of the app is.
 pub(crate) type Errand = Box<dyn FnOnce(&mut dyn AppAccess) + Send>;
@@ -43,6 +43,11 @@ impl WindowTools {
     }
 }
 
+fn prepare(call: &ToolCall, context: &mut Context<'_>, catalog: &Catalog) -> Result<Prepared, String> {
+    let tool = catalog.get(&call.name).ok_or_else(|| format!("There is no tool named {}.", call.name))?;
+    (tool.prepare)(context, &call.input)
+}
+
 const GONE: &str = "The window is closing, so this could not be done.";
 
 impl Toolbox for WindowTools {
@@ -56,25 +61,36 @@ impl Toolbox for WindowTools {
     }
 
     fn prepare(&self, call: ToolCall) -> Answer<Result<Prepared, String>> {
-        let answer = self.ask(move |app, seen, catalog| {
-            let tool = catalog.get(&call.name).ok_or_else(|| format!("There is no tool named {}.", call.name))?;
-            (tool.check)(&mut Context { app, seen, registry: &catalog.registry }, &call.input).map(|()| Prepared::default())
-        });
+        let answer = self.ask(move |app, seen, catalog| prepare(&call, &mut Context { app, seen, registry: &catalog.registry }, catalog));
         Box::pin(async { answer.await.unwrap_or_else(|| Err(GONE.to_owned())) })
     }
 
-    fn execute(&self, call: ToolCall, _: Prepared) -> Answer<Execution> {
+    fn execute(&self, call: ToolCall, prepared: Prepared) -> Answer<Executed> {
         let answer = self.ask(move |app, seen, catalog| match catalog.get(&call.name) {
-            Some(tool) => (tool.run)(&mut Context { app, seen, registry: &catalog.registry }, &call.input),
-            None => Outcome::Done(Execution::Failed(format!("There is no tool named {}.", call.name))),
+            Some(tool) => (tool.run)(&mut Context { app, seen, registry: &catalog.registry }, &call.input, &prepared.ticket),
+            None => Outcome::Done(Execution::Failed(format!("There is no tool named {}.", call.name)).into()),
         });
         Box::pin(async {
             match answer.await {
-                Some(Outcome::Done(execution)) => execution,
-                Some(Outcome::Later(work)) => work.await,
-                None => Execution::Failed(GONE.to_owned()),
+                Some(Outcome::Done(executed)) => executed,
+                Some(Outcome::Later(work)) => work.await.into(),
+                None => Execution::Failed(GONE.to_owned()).into(),
             }
         })
+    }
+
+    fn still_current(&self, call: ToolCall, prepared: Prepared) -> Answer<bool> {
+        let answer = self.ask(move |app, seen, catalog| {
+            self::prepare(&call, &mut Context { app, seen, registry: &catalog.registry }, catalog)
+                .is_ok_and(|now| now.ticket == prepared.ticket)
+        });
+        Box::pin(async { answer.await.unwrap_or(false) })
+    }
+
+    fn revert(&self, changes: Vec<Change>) -> Answer<Vec<Result<(), String>>> {
+        let count = changes.len();
+        let answer = self.ask(move |app, _, _| changes.iter().map(|change| tools::changes::revert(app, change)).collect::<Vec<_>>());
+        Box::pin(async move { answer.await.unwrap_or_else(|| vec![Err(GONE.to_owned()); count]) })
     }
 
     fn reset(&self) {

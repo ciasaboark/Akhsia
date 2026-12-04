@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use super::{AppInput, AppModel};
 use crate::assistant::tools::{AppAccess, JobFacts, Link, Pending, Screen, TemplateFacts, hide_folders};
 use crate::assistant::window_tools::{Errand, WindowTools};
-use crate::state::AppState;
+use crate::state::{AppState, OpenReportState};
 use crate::ui::ShellCommand;
 
 /// Work of the assistant on its way to the window.
@@ -44,6 +44,20 @@ impl AppAccess for MainWindow<'_> {
 
     fn page_view(&self, report_id: u64) -> (&'static str, Option<String>) {
         crate::ui::workspace::page_layout::screen_of(report_id)
+    }
+
+    fn edit_report(&mut self, report_id: u64, edit: &mut dyn FnMut(&mut OpenReportState)) -> Result<(), String> {
+        let report = self
+            .model
+            .state
+            .loaded_reports
+            .iter_mut()
+            .find(|report| report.id == report_id)
+            .ok_or_else(|| String::from("The report is no longer open."))?;
+        edit(report);
+        self.model.sync_shell_state();
+        self.model.sync_accelerators();
+        Ok(())
     }
 
     fn templates(&self) -> Vec<TemplateFacts> {

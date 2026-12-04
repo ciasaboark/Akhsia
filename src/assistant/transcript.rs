@@ -18,6 +18,25 @@ pub(crate) enum ApprovalState {
     ApprovedButFailed,
     Expired,
     Cancelled,
+    /// Approved, done, and then taken back.
+    Reverted,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum ChangeState {
+    Applied,
+    Reverted,
+    /// It could not be taken back, and why.
+    Kept(String),
+}
+
+/// One change the assistant made, as the chat lists it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ChangeRow {
+    pub(crate) id: String,
+    pub(crate) call_id: String,
+    pub(crate) label: String,
+    pub(crate) state: ChangeState,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -32,6 +51,8 @@ pub(crate) enum Item {
     Error { short: String, full: String },
     /// A limit on tool calls was reached.
     Continue(String),
+    /// What a turn changed.
+    Changes(Vec<ChangeRow>),
 }
 
 /// Which item a change touched.
@@ -126,6 +147,52 @@ impl Transcript {
             }
         }
         changes
+    }
+
+    /// A request for approval that can no longer be answered.
+    pub(crate) fn expired(&mut self, call_id: &str) -> Option<Change> {
+        let index = self.find(|item| matches!(item, Item::Approval { call, .. } if call.id == call_id))?;
+        match self.items.get_mut(index) {
+            Some(Item::Approval { state, .. }) if *state == ApprovalState::Pending => {
+                *state = ApprovalState::Expired;
+                Some(Change::Updated(index))
+            }
+            _ => None,
+        }
+    }
+
+    /// Records what became of changes that were to be taken back. A card whose changes were all taken back says so.
+    pub(crate) fn reverted(&mut self, outcomes: &[(String, ChangeState)]) -> Vec<Change> {
+        let mut changed = Vec::new();
+        let mut calls = Vec::new();
+        for (index, item) in self.items.iter_mut().enumerate() {
+            let Item::Changes(rows) = item else { continue };
+            let mut touched = false;
+            for row in rows.iter_mut() {
+                if let Some((_, state)) = outcomes.iter().find(|(id, _)| *id == row.id) {
+                    row.state = state.clone();
+                    touched = true;
+                }
+            }
+            if touched {
+                changed.push(Change::Updated(index));
+                for row in rows.iter() {
+                    if rows.iter().filter(|other| other.call_id == row.call_id).all(|other| other.state == ChangeState::Reverted) {
+                        calls.push(row.call_id.clone());
+                    }
+                }
+            }
+        }
+        for (index, item) in self.items.iter_mut().enumerate() {
+            if let Item::Approval { call, state, .. } = item
+                && *state == ApprovalState::Approved
+                && calls.contains(&call.id)
+            {
+                *state = ApprovalState::Reverted;
+                changed.push(Change::Updated(index));
+            }
+        }
+        changed
     }
 
     /// Records the user's answer on a card.
