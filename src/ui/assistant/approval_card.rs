@@ -69,6 +69,16 @@ fn diff(title: &str, old: &str, new: &str) -> gtk::Box {
     column
 }
 
+/// A value as it reads in a change row, where nothing at all still has to be seen.
+fn or_empty(value: &str) -> gtk::glib::GString {
+    markup_escape_text(if value.is_empty() { "(empty)" } else { value })
+}
+
+/// The value being replaced.
+fn struck(value: &str) -> String {
+    if value.is_empty() { or_empty(value).to_string() } else { format!("<s>{}</s>", or_empty(value)) }
+}
+
 fn change_row(change: &ChangeLine) -> gtk::Box {
     let (icon, class, spoken) = match change.kind {
         ChangeKind::Add => ("list-add-symbolic", "add", "Added"),
@@ -83,7 +93,7 @@ fn change_row(change: &ChangeLine) -> gtk::Box {
     row.append(&mark);
     let mut text = markup_escape_text(&change.what).to_string();
     match (&change.old, &change.new) {
-        (Some(old), Some(new)) => text.push_str(&format!(": <s>{}</s> → <b>{}</b>", markup_escape_text(old), markup_escape_text(new))),
+        (Some(old), Some(new)) => text.push_str(&format!(": {} → <b>{}</b>", struck(old), or_empty(new))),
         (Some(old), None) => text.push_str(&format!(": {}", markup_escape_text(old))),
         (None, Some(new)) => text.push_str(&format!(": {}", markup_escape_text(new))),
         (None, None) => {}
