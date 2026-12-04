@@ -285,6 +285,7 @@ impl ChatSession {
             state.transcript.clear();
             state.conversation = uuid::Uuid::new_v4().to_string();
         }
+        self.toolbox.reset();
         self.tell(Update::Cleared);
         self.tell(Update::Activity);
     }
@@ -338,18 +339,11 @@ impl ChatSession {
             return false;
         };
 
-        let context = self.toolbox.app_context();
-        let message = if context.is_empty() {
-            text.to_owned()
-        } else {
-            format!("<app_context>\n{context}\n</app_context>\n{text}")
-        };
         let (canceller, cancelled) = cancellation();
         let model = selection.model_id(stored).unwrap_or_default();
-        let (generation, mut history) = {
+        let generation = {
             let mut state = self.state.borrow_mut();
             state.generation += 1;
-            state.history.push(Message::user(message));
             state.running = Some(Running {
                 canceller,
                 activity: Activity::Thinking,
@@ -358,14 +352,11 @@ impl ChatSession {
                 connection: stored.connection.title(),
                 model,
             });
-            (state.generation, state.history.clone())
+            state.generation
         };
         let shown = text.to_owned();
         self.show(|transcript| transcript.push(Item::User(shown)));
         self.audit("user", "", "", text);
-        if !context.is_empty() {
-            self.audit("context", "", "", &context);
-        }
         self.tell(Update::Activity);
         let last = (stored.connection.id.clone(), selection.model.clone());
         if self
@@ -394,7 +385,9 @@ impl ChatSession {
         };
         let switches = preferences.tools;
         let (database, providers) = (self.service.database(), self.service.provider_factory());
-        self.service.runtime().spawn(async move {
+        let context = self.toolbox.app_context();
+        let (session, text, runtime) = (self.clone(), text.to_owned(), self.service.runtime().clone());
+        let turn = move |mut history: Vec<Message>| async move {
             let end = match AssistantService::provider(database, providers, job.stored.connection.clone()).await {
                 Ok(provider) => match job.settings(provider.as_ref()).await {
                     Ok(settings) => {
@@ -413,10 +406,26 @@ impl ChatSession {
                 Err(error) => TurnEnd::Failed(error),
             };
             let _ = asks.send(Ask::Done(history, end));
-        });
+        };
 
-        let session = self.clone();
         glib::spawn_future_local(async move {
+            // The state of the app is asked for first, so the turn starts a moment later.
+            let context = context.await;
+            if session.state.borrow().generation != generation {
+                return;
+            }
+            let message = if context.is_empty() {
+                text
+            } else {
+                session.audit("context", "", "", &context);
+                format!("<app_context>\n{context}\n</app_context>\n{text}")
+            };
+            let history = {
+                let mut state = session.state.borrow_mut();
+                state.history.push(Message::user(message));
+                state.history.clone()
+            };
+            runtime.spawn(turn(history));
             while let Some(ask) = receive.recv().await {
                 // A new conversation drops what the old one still asks for.
                 if session.state.borrow().generation != generation {
@@ -435,7 +444,10 @@ impl ChatSession {
         match ask {
             Ask::Event(event) => self.event(event),
             Ask::Prepare(call, reply) => {
-                let _ = reply.send(self.toolbox.prepare(&call));
+                let preparing = self.toolbox.prepare(call);
+                glib::spawn_future_local(async move {
+                    let _ = reply.send(preparing.await);
+                });
             }
             Ask::Approve(call, preview, reply) => {
                 if let Some(running) = self.state.borrow_mut().running.as_mut() {

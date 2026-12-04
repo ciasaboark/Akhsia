@@ -9,7 +9,7 @@ use serde_json::json;
 use super::*;
 use crate::application_database::assistant::AuditFilter;
 use crate::assistant::service::ProviderFactory;
-use crate::assistant::toolbox::Executing;
+use crate::assistant::toolbox::Answer;
 
 /// A provider that plays the same script however often it is made.
 #[derive(Clone)]
@@ -41,11 +41,11 @@ impl Toolbox for Tools {
     fn registry(&self) -> Arc<Registry> {
         self.registry.clone()
     }
-    fn app_context(&self) -> String {
-        "No reports are open.".to_owned()
+    fn app_context(&self) -> Answer<String> {
+        Box::pin(async { "No reports are open.".to_owned() })
     }
-    fn prepare(&self, _: &ToolCall) -> Result<Prepared, String> {
-        Ok(Prepared {
+    fn prepare(&self, _: ToolCall) -> Answer<Result<Prepared, String>> {
+        let prepared = Prepared {
             preview: Some(Preview {
                 title: "Allow it?".into(),
                 description: vec![Span::Text("Does it.".into())],
@@ -55,9 +55,11 @@ impl Toolbox for Tools {
                 destructive: false,
             }),
             ticket: json!(null),
-        })
+        };
+        Box::pin(async { Ok(prepared) })
     }
-    fn execute(&self, call: ToolCall, _: Prepared) -> Executing {
+    fn open_link(&self, _: &str) {}
+    fn execute(&self, call: ToolCall, _: Prepared) -> Answer<Execution> {
         self.executed.borrow_mut().push(call.name);
         Box::pin(async { Execution::done("did it") })
     }

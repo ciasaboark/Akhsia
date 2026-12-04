@@ -92,7 +92,7 @@ fn chat(out: &mut TcpStream, body: &Value) -> std::io::Result<()> {
             thread::sleep(Duration::from_secs(6));
         }
         format!(
-            "Here is **formatted** text about `{asked}`.\n\n- one point\n- another point\n\n```sql\nSELECT name, total\nFROM sales\nORDER BY total DESC;\n```\n\nSee [the connection manager](akhsia:connections) or [a web page](https://example.com)."
+            "Here is **formatted** text about `{asked}`.\n\n- one point\n- another point\n\n```sql\nSELECT name, total\nFROM sales\nORDER BY total DESC;\n```\n\nSee [the date format](akhsia:setting:formats.dates), [the run tool](akhsia:ai-tools:list_jobs) or [a web page](https://example.com)."
         )
     };
     if body["think"] == true {

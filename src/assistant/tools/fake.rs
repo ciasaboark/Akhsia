@@ -1,0 +1,47 @@
+//! An app with whatever a test puts in it.
+
+use serde_json::{Value, json};
+
+use super::{AppAccess, JobFacts, Link, Pending, TemplateFacts};
+use crate::state::{AppState, OpenReportState, ReportDefinition};
+
+#[derive(Default)]
+pub(crate) struct FakeApp {
+    pub(crate) state: AppState,
+    pub(crate) view: (&'static str, Option<String>),
+    pub(crate) templates: Vec<TemplateFacts>,
+    pub(crate) followed: Vec<Link>,
+}
+
+impl FakeApp {
+    pub(crate) fn open(&mut self, id: u64, definition: ReportDefinition, file: Option<&str>) {
+        self.state.loaded_reports.push(OpenReportState::new(id, definition, None, None, file.map(Into::into), false, Default::default()));
+        self.state.active_report_id = Some(id);
+    }
+}
+
+impl AppAccess for FakeApp {
+    fn state(&self) -> &AppState {
+        &self.state
+    }
+
+    fn page_view(&self, _: u64) -> (&'static str, Option<String>) {
+        self.view.clone()
+    }
+
+    fn templates(&self) -> Vec<TemplateFacts> {
+        self.templates.clone()
+    }
+
+    fn template(&self, id: &str) -> Result<Value, String> {
+        Ok(json!({ "template_id": id }))
+    }
+
+    fn jobs(&self) -> Pending<Result<Vec<JobFacts>, String>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn follow(&mut self, link: Link) {
+        self.followed.push(link);
+    }
+}

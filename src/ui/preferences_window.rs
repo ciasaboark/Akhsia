@@ -40,8 +40,15 @@ impl Section {
 thread_local! {
     /// A section asked for by name, to show when the window is next presented.
     static REQUESTED_SECTION: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// A row to point out in that section.
+    static REQUESTED_ROW: RefCell<Option<String>> = const { RefCell::new(None) };
     /// Shows a section by its title in the window that is open.
     static SELECTOR: RefCell<Option<Rc<dyn Fn(&str)>>> = const { RefCell::new(None) };
+}
+
+/// Has the window point out the row or group titled `title` in the section it is asked to show.
+pub(crate) fn request_highlight(title: &str) {
+    REQUESTED_ROW.with(|requested| *requested.borrow_mut() = Some(title.to_owned()));
 }
 
 /// Has the window show the section titled `title` the next time it is presented.
@@ -55,6 +62,45 @@ fn show_requested_section() {
     if let (Some(title), Some(select)) = (requested, selector) {
         select(&title);
     }
+    let row = REQUESTED_ROW.with(|requested| requested.borrow_mut().take());
+    let window = relm4::main_application().windows().into_iter().find(|window| window.widget_name() == "akhsia-preferences");
+    if let (Some(title), Some(window)) = (row, window) {
+        // After the window has been laid out, so that it can be scrolled.
+        gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(250), move || highlight(window.upcast_ref(), &title));
+    }
+}
+
+/// Scrolls to the row or group titled `title` that can be seen, and marks it for a moment.
+fn highlight(root: &gtk::Widget, title: &str) {
+    let Some(found) = find_titled(root, title) else { return };
+    let target = if found.is_focusable() { Some(found.clone()) } else { first_focusable(&found) };
+    // Focusing scrolls the page to it.
+    if let Some(target) = target {
+        target.grab_focus();
+    }
+    crate::ui::assistant::style::install();
+    found.add_css_class("assistant-highlight");
+    gtk::glib::timeout_add_local_once(std::time::Duration::from_secs(4), move || found.remove_css_class("assistant-highlight"));
+}
+
+fn find_titled(widget: &gtk::Widget, title: &str) -> Option<gtk::Widget> {
+    if !widget.is_child_visible() || !widget.is_visible() {
+        return None;
+    }
+    let matches = widget.downcast_ref::<adw::PreferencesRow>().is_some_and(|row| row.title() == title)
+        || widget.downcast_ref::<adw::PreferencesGroup>().is_some_and(|group| group.title() == title);
+    if matches {
+        return Some(widget.clone());
+    }
+    children(widget).find_map(|child| find_titled(&child, title))
+}
+
+fn first_focusable(widget: &gtk::Widget) -> Option<gtk::Widget> {
+    children(widget).find_map(|child| if child.is_focusable() && child.is_visible() { Some(child) } else { first_focusable(&child) })
+}
+
+fn children(widget: &gtk::Widget) -> impl Iterator<Item = gtk::Widget> {
+    std::iter::successors(widget.first_child(), |child| child.next_sibling())
 }
 
 thread_local! {

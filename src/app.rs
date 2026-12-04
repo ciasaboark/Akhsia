@@ -328,11 +328,15 @@ pub(crate) enum NewerWidgetSaveResume {
     SaveFlow,
 }
 
+mod assistant_access;
+
 /// Describes the application-level messages received from child components.
 #[derive(Debug)]
 pub(crate) enum AppInput {
     /// Reports an event produced by the shell subtree.
     Shell(ShellOutput),
+    /// Does something for the AI assistant with the state of the app.
+    Assistant(assistant_access::AssistantErrand),
     /// Reports a command triggered by an application-level accelerator.
     Command(ShellCommand),
     /// Creates a new in-memory report from the dialog draft.
@@ -2021,7 +2025,7 @@ impl SimpleComponent for AppModel {
                 });
                 root.set_child(Some(&crate::ui::assistant::dock::attach(
                     &assistant,
-                    Rc::new(crate::assistant::toolbox::NoTools::default()),
+                    Rc::new(assistant_access::toolbox(sender.input_sender().clone())),
                     &root,
                     &header,
                     &window_overlay,
@@ -2189,6 +2193,7 @@ impl SimpleComponent for AppModel {
                     self.remember_file_dialog_parent("files.last_export_dir", &path);
                 }
             }
+            AppInput::Assistant(errand) => errand.run(self, &sender),
             AppInput::EditReportQuery { report_id, draft } => {
                 self.edit_report_query(report_id, draft, &sender);
             }

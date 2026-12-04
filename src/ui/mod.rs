@@ -61,7 +61,7 @@ pub(crate) use new_report_dialog::{
     show_imported_report_dialog, show_new_report_dialog, sql_execution_review_reasons,
     unsafe_sql_statement_names,
 };
-pub(crate) use preferences_window::{request_section as request_preferences_section, show_preferences_window};
+pub(crate) use preferences_window::{request_highlight as request_preferences_highlight, request_section as request_preferences_section, show_preferences_window};
 pub(crate) use prompt_runner::show_prompt_runner_window;
 pub(crate) use shell::{ShellComponent, ShellInput, ShellOutput};
 pub(crate) use status_bar::{StatusBarComponent, StatusBarInput, StatusBarOutput};

@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use akhsia_ai::connection::{Connection, ConnectionKind};
+use akhsia_ai::tools::{Area, Registry, ToolSpec};
 use relm4::gtk;
 use relm4::gtk::glib;
 
@@ -162,6 +163,53 @@ fn limit_row(title: &str, subtitle: &str, value: u32) -> adw::SpinRow {
     row
 }
 
+/// One group of switches for each part of the app the tools work on.
+fn tool_groups(service: &AssistantService, registry: &Registry) -> Vec<adw::PreferencesGroup> {
+    let switches = service.preferences().tools;
+    let mut groups: Vec<(Area, adw::PreferencesGroup)> = Vec::new();
+    for spec in registry.specs() {
+        if groups.last().is_none_or(|(area, _)| *area != spec.area) {
+            let title = format!("Tools: {}", spec.area.title());
+            let group = adw::PreferencesGroup::builder().title(gtk::glib::markup_escape_text(&title)).build();
+            if groups.is_empty() {
+                group.set_description(Some("What the assistant may do. Anything that needs approval asks you each time."));
+            }
+            groups.push((spec.area, group));
+        }
+        if let Some((_, group)) = groups.last() {
+            group.add(&tool_row(service, spec, switches.is_enabled(spec)));
+        }
+    }
+    groups.into_iter().map(|(_, group)| group).collect()
+}
+
+fn tool_row(service: &AssistantService, spec: &ToolSpec, on: bool) -> adw::SwitchRow {
+    let row = adw::SwitchRow::builder().title(spec.name).subtitle(spec.summary).use_markup(false).active(on).build();
+    let tags = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    tags.set_valign(gtk::Align::Center);
+    let mut names = vec![spec.access.label()];
+    if spec.gated {
+        names.push("Asks first");
+    }
+    if spec.reads_data {
+        names.push("Sees data");
+    }
+    for name in names {
+        tags.append(&gtk::Label::builder().label(name).css_classes(["ai-pill"]).build());
+    }
+    row.add_suffix(&tags);
+    row.connect_active_notify({
+        let (service, name) = (service.clone(), spec.name);
+        move |row| {
+            let on = row.is_active();
+            save(&service, move |preferences| {
+                preferences.tools.0.insert(name.to_owned(), on);
+            });
+        }
+    });
+    row
+}
+
 pub(crate) fn build(service: &AssistantService) -> adw::PreferencesPage {
     super::style::install();
     let preferences = service.preferences();
@@ -227,6 +275,10 @@ pub(crate) fn build(service: &AssistantService) -> adw::PreferencesPage {
     limits.add(&per_turn);
     limits.add(&per_tool);
     page.add(&limits);
+
+    for group in tool_groups(service, &crate::assistant::tools::catalog().registry) {
+        page.add(&group);
+    }
 
     let records = adw::PreferencesGroup::builder()
         .title("Audit Log")

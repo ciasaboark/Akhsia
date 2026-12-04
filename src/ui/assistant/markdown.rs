@@ -4,8 +4,7 @@
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use relm4::gtk::glib::markup_escape_text;
 
-/// The start of the links that lead somewhere inside the app.
-pub(crate) const APP_LINK: &str = "akhsia:";
+pub(crate) use crate::assistant::tools::APP_LINK;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Block {

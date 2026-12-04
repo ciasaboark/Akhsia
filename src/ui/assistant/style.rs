@@ -4,6 +4,7 @@ use relm4::gtk;
 use relm4::gtk::gdk;
 
 const CSS: &str = "
+.assistant-highlight { background-color: alpha(@accent_bg_color, 0.28); }
 .ai-light { min-width: 10px; min-height: 10px; border-radius: 5px; }
 .ai-light.unknown { background-color: #b8b8b8; }
 .ai-light.good { background-color: #2ec27e; }
@@ -47,7 +48,7 @@ const CSS: &str = "
 ";
 
 /// Adds the styles to the display, once.
-pub(super) fn install() {
+pub(crate) fn install() {
     thread_local! {
         static INSTALLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }

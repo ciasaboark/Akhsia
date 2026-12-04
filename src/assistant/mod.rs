@@ -6,4 +6,6 @@ pub(crate) mod service;
 pub(crate) mod session;
 pub(crate) mod status;
 pub(crate) mod toolbox;
+pub(crate) mod tools;
+pub(crate) mod window_tools;
 pub(crate) mod transcript;
