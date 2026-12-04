@@ -11,6 +11,7 @@ pub(crate) struct FakeApp {
     pub(crate) view: (&'static str, Option<String>),
     pub(crate) templates: Vec<TemplateFacts>,
     pub(crate) followed: Vec<Link>,
+    pub(crate) saved: Vec<u64>,
 }
 
 impl FakeApp {
@@ -32,6 +33,22 @@ impl AppAccess for FakeApp {
     fn edit_report(&mut self, id: u64, edit: &mut dyn FnMut(&mut OpenReportState)) -> Result<(), String> {
         let report = self.state.loaded_reports.iter_mut().find(|report| report.id == id).ok_or("not open")?;
         edit(report);
+        Ok(())
+    }
+
+    fn add_report(&mut self, definition: ReportDefinition) -> Result<u64, String> {
+        let id = self.state.loaded_reports.iter().map(|report| report.id).max().unwrap_or(0) + 1;
+        self.open(id, definition, None);
+        Ok(id)
+    }
+
+    fn discard_report(&mut self, id: u64) -> Result<(), String> {
+        self.state.loaded_reports.retain(|report| report.id != id);
+        Ok(())
+    }
+
+    fn save_report(&mut self, id: u64) -> Result<(), String> {
+        self.saved.push(id);
         Ok(())
     }
 

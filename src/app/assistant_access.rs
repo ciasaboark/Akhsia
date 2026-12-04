@@ -7,7 +7,8 @@ use serde_json::{Value, json};
 use super::{AppInput, AppModel};
 use crate::assistant::tools::{AppAccess, JobFacts, Link, Pending, Screen, TemplateFacts, hide_folders};
 use crate::assistant::window_tools::{Errand, WindowTools};
-use crate::state::{AppState, OpenReportState};
+use crate::prompt_validation::validate_report_prompts;
+use crate::state::{AppState, OpenReportState, ReportDefinition};
 use crate::ui::ShellCommand;
 
 /// Work of the assistant on its way to the window.
@@ -54,10 +55,50 @@ impl AppAccess for MainWindow<'_> {
             .iter_mut()
             .find(|report| report.id == report_id)
             .ok_or_else(|| String::from("The report is no longer open."))?;
+        let before = report.report.page_layout.clone();
         edit(report);
+        report.outside_revision += 1;
+        // The open page editor can take the change back with Undo, like one of its own.
+        if crate::ui::workspace::page_layout::record_outside_edit(report_id, before.as_ref(), report.report.page_layout.as_ref()) {
+            report.can_undo = true;
+            report.can_redo = false;
+        }
         self.model.sync_shell_state();
         self.model.sync_accelerators();
         Ok(())
+    }
+
+    fn add_report(&mut self, mut definition: ReportDefinition) -> Result<u64, String> {
+        let report_id = self.model.next_report_id;
+        self.model.next_report_id += 1;
+        let connection = definition.connection_name.clone();
+        let schema = self.model.resolve_report_schema(connection.as_deref(), None);
+        definition.selected_schema.clone_from(&schema);
+        let validation = validate_report_prompts(&definition).prompts;
+        self.model.state.loaded_reports.push(OpenReportState::new(report_id, definition, connection, schema, None, true, validation));
+        self.model.state.active_report_id = Some(report_id);
+        self.model.state.selected_report_elements.clear();
+        self.model.sync_report_connection_usage();
+        self.model.sync_shell_state();
+        self.model.sync_accelerators();
+        Ok(report_id)
+    }
+
+    fn discard_report(&mut self, report_id: u64) -> Result<(), String> {
+        self.model.close_report(report_id);
+        Ok(())
+    }
+
+    fn save_report(&mut self, report_id: u64) -> Result<(), String> {
+        let path = self
+            .model
+            .state
+            .loaded_reports
+            .iter()
+            .find(|report| report.id == report_id)
+            .and_then(|report| report.file_path.clone())
+            .ok_or_else(|| String::from("The report has no file."))?;
+        self.model.persist_report_to_path(report_id, path).map_err(|_| String::from("The report could not be saved."))
     }
 
     fn templates(&self) -> Vec<TemplateFacts> {

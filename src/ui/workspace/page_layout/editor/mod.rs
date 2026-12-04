@@ -28,8 +28,8 @@ pub(crate) mod windows;
 
 use crate::state::{
     CurrentDateObjectV1, DEFAULT_EDIT_HISTORY_LIMIT, EditHistory, ImageFrameObjectV1,
-    ImageSourceV1, LengthV1, LineObjectV1, PageFrameV1, PageLayoutEdit, PageObjectKindV1,
-    PageObjectV1, PageSetupV1, QueryResult, QueryTableFrameObjectV1, QueryTableObjectV1, RectV1,
+    ImageSourceV1, LengthV1, LineObjectV1, PageDefinitionV1, PageFrameV1, PageLayoutEdit, PageLayoutV1,
+    PageObjectKindV1, PageObjectV1, PageSetupV1, QueryResult, QueryTableFrameObjectV1, QueryTableObjectV1, RectV1,
     ReportAssetsV1, ReportAttachmentsV1, StrokeV1, TextFrameObjectV1, WatermarkObjectV1,
 };
 use crate::ui::WorkspaceInput;
@@ -235,6 +235,57 @@ pub(crate) fn request_sidebar_refresh() -> bool {
 pub(crate) fn clear_active_page_editor() {
     SIDEBAR_REFRESH.with(|slot| slot.replace(None));
     ACTIVE_PAGE_EDITOR.with(|active_editor| active_editor.replace(None));
+}
+
+/// Adds a change made from outside the editor to the undo history it keeps, as one step. Returns whether there was a
+/// history for a page that changed.
+pub(crate) fn record_outside_edit(report_id: u64, before: Option<&PageLayoutV1>, after: Option<&PageLayoutV1>) -> bool {
+    let (Some(before), Some(after)) = (before, after) else { return false };
+    LAST_EDIT_HISTORY.with(|slot| {
+        let slot = slot.borrow();
+        let Some(kept) = slot.as_ref().filter(|kept| kept.report_id == report_id) else { return false };
+        let Some(edit) = outside_edit(&kept.page_id, before, after) else { return false };
+        kept.history.borrow_mut().record(edit);
+        true
+    })
+}
+
+/// The edit that turns one page of `before` into that of `after`. A changed widget is taken out and put in again.
+fn outside_edit(page_id: &str, before: &PageLayoutV1, after: &PageLayoutV1) -> Option<PageEditorEdit> {
+    let page = |layout: &PageLayoutV1| layout.page_definitions.iter().find(|page| page.id == page_id).cloned();
+    let (old_page, new_page) = (page(before)?, page(after)?);
+    let on_page = |layout: &PageLayoutV1| -> Vec<PageObjectV1> {
+        layout.objects.iter().filter(|object| object.page_id == page_id).cloned().collect()
+    };
+    let (old, new) = (on_page(before), on_page(after));
+    let mut edits = Vec::new();
+    let setup = |page: &PageDefinitionV1, layout: &PageLayoutV1| page.setup.clone().unwrap_or_else(|| layout.page_setup.clone());
+    let (old_setup, new_setup) = (setup(&old_page, before), setup(&new_page, after));
+    if old_setup != new_setup {
+        edits.push(PageEditorEdit::UpdatePageSetup {
+            page_id: page_id.to_string(),
+            before: old_setup,
+            before_size: (old_page.width, old_page.height),
+            after: new_setup,
+            after_size: (new_page.width, new_page.height),
+        });
+    }
+    // Removals first, from the end, so that every position holds at the time it is used.
+    let mut remaining = old.clone();
+    for (index, object) in old.iter().enumerate().rev() {
+        if !new.contains(object) {
+            edits.push(PageEditorEdit::DeleteObject { page_id: page_id.to_string(), object: object.clone(), index });
+            remaining.remove(index);
+        }
+    }
+    for (index, object) in new.iter().enumerate() {
+        if !remaining.contains(object) {
+            let index = index.min(remaining.len());
+            edits.push(PageEditorEdit::AddObject { page_id: page_id.to_string(), object: object.clone(), index });
+            remaining.insert(index, object.clone());
+        }
+    }
+    PageEditorEdit::batch(edits)
 }
 
 /// Requests undo from the currently rendered page editor.
@@ -714,6 +765,7 @@ fn make_page_editor_handle(
     let objects_changed_for_setup = objects_changed.clone();
     let report_file_path_for_undo = report_file_path.clone();
     let report_file_path_for_redo = report_file_path.clone();
+    let (refresh_for_undo, refresh_for_redo) = (refresh_sidebars.clone(), refresh_sidebars.clone());
     let canvas_for_undo = canvas.clone();
     let state_for_undo = state.clone();
     let objects_for_undo = objects.clone();
@@ -741,6 +793,8 @@ fn make_page_editor_handle(
             Some(&history_changed_for_undo),
         ) {
             canvas_for_undo.queue_draw();
+            // An undone step may have added or removed widgets, which the widget list has to show.
+            refresh_for_undo();
             let history = history_for_undo.borrow();
             return Some((history.can_undo(), history.can_redo(), history.is_dirty()));
         }
@@ -771,6 +825,7 @@ fn make_page_editor_handle(
             Some(&history_changed),
         ) {
             canvas_for_redo.queue_draw();
+            refresh_for_redo();
             let history = history.borrow();
             return Some((history.can_undo(), history.can_redo(), history.is_dirty()));
         }

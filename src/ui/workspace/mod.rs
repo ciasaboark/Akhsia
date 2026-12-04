@@ -125,6 +125,8 @@ pub(crate) struct WorkspaceHostComponent {
     /// What the report's own settings put on screen: its title, and each query's name, UUID and
     /// database name. A change rebuilds the view so widgets that show them stay current.
     rendered_report_texts: Option<ReportTexts>,
+    /// The count of changes made to the shown report from outside its view, such as by the assistant.
+    rendered_outside_revision: u64,
     /// Which static overlay card is on screen. A card that has not changed is left alone, so it
     /// is not rebuilt, and so does not flicker or lose its "Show more" state, on every update.
     rendered_overlay_card: Option<OverlayCardKey>,
@@ -321,6 +323,7 @@ impl SimpleComponent for WorkspaceHostComponent {
             rendered_header_style: None,
             rendered_body_style: None,
             rendered_report_texts: None,
+            rendered_outside_revision: 0,
             rendered_overlay_card: None,
             rendered_active_query_index: None,
             rendered_query_results: Vec::new(),
@@ -650,6 +653,7 @@ impl WorkspaceHostComponent {
         self.rendered_header_style = Some(self.state.view_table_header_style());
         self.rendered_body_style = Some(self.state.view_table_body_style());
         self.rendered_report_texts = Some(ReportTexts::of(&self.state, active_report));
+        self.rendered_outside_revision = active_report.outside_revision;
         self.rendered_active_query_index = Some(active_report.active_query_index);
         self.rendered_query_results = table_query_result_arcs(active_report);
         self.rendered_query_stack = content.query_stack;
@@ -704,6 +708,10 @@ impl WorkspaceHostComponent {
         }
 
         if self.rendered_report_texts.as_ref() != Some(&ReportTexts::of(&self.state, active_report)) {
+            return true;
+        }
+
+        if self.rendered_outside_revision != active_report.outside_revision {
             return true;
         }
 

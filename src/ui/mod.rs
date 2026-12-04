@@ -57,7 +57,7 @@ pub(crate) use menu_bar::{MenuBarComponent, MenuBarInput, MenuBarOutput, MenuBar
 pub(crate) use new_report_dialog::compute_report_editor_query_diff;
 pub(crate) use new_report_dialog::{
     EditReportDraft, NewReportDraft, ReportDialogInitialTab, ReportEditorQueryDiffV2,
-    SqlCompletionMetadataProvider, apply_editor_style_scheme, show_edit_query_dialog_at_tab,
+    SqlCompletionMetadataProvider, apply_editor_style_scheme, query_parts_from_rendered_text, show_edit_query_dialog_at_tab,
     show_imported_report_dialog, show_new_report_dialog, sql_execution_review_reasons,
     unsafe_sql_statement_names,
 };

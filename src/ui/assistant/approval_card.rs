@@ -15,7 +15,10 @@ use crate::assistant::transcript::ApprovalState;
 const MAX_CHANGE_LINES: usize = 40;
 
 pub(super) fn label(text: &str) -> gtk::Label {
-    gtk::Label::builder().label(text).xalign(0.0).wrap(true).wrap_mode(pango::WrapMode::WordChar).selectable(true).build()
+    let label = gtk::Label::builder().label(text).xalign(0.0).wrap(true).wrap_mode(pango::WrapMode::WordChar).selectable(true).build();
+    // Text can be selected with the pointer, but focus left by an answered button must not select it all.
+    label.set_focusable(false);
+    label
 }
 
 fn description(spans: &[Span]) -> gtk::Label {
@@ -148,8 +151,6 @@ pub(super) fn build(preview: &Preview, state: &ApprovalState, decide: Rc<dyn Fn(
     }
     let title = label(&preview.title);
     title.add_css_class("heading");
-    // Not selectable, or the focus left by an answered button selects it.
-    title.set_selectable(false);
     card.append(&title);
     card.append(&description(&preview.description));
     for detail in &preview.details {

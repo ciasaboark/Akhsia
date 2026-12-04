@@ -30,7 +30,7 @@ ticket and `git log`.
 | 07 | [Audit log viewer, token limits and usage charts](tickets/07-audit-usage.md) | done |
 | 08 | [App context, read-only tools and navigation links](tickets/08-read-tools.md) | done |
 | 09 | [Approval cards, change records and revert](tickets/09-approvals.md) | done |
-| 10 | [Editing tools: reports, queries, prompts, page sets](tickets/10-edit-tools.md) | todo |
+| 10 | [Editing tools: reports, queries, prompts, page sets](tickets/10-edit-tools.md) | done |
 | 11 | [Run, export and data tools](tickets/11-run-data-tools.md) | todo |
 | 12 | [Connection, template, scheduler and settings tools](tickets/12-other-tools.md) | todo |
 | 13 | [Sign in with ChatGPT](tickets/13-chatgpt-signin.md) | todo |

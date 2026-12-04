@@ -63,6 +63,8 @@ pub(crate) enum DataLoadStage {
 pub(crate) struct OpenReportState {
     /// Stable in-memory identifier used to refer to the loaded report.
     pub(crate) id: u64,
+    /// Counts the changes made from outside the report's view, which has to be rebuilt to show them.
+    pub(crate) outside_revision: u64,
     /// The persisted report definition currently being edited or viewed.
     pub(crate) report: ReportDefinition,
     /// Tracks the currently selected connection name for this open report session.
@@ -131,6 +133,7 @@ impl OpenReportState {
             file_path,
             dirty,
             model_dirty: dirty,
+            outside_revision: 0,
             view_history_dirty: false,
             active_query_index: 0,
             query_states,

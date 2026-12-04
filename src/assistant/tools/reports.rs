@@ -1,11 +1,13 @@
 //! Reading open reports: their settings, queries, prompts and the columns of their results.
 
-use akhsia_ai::agent::ChangeLine;
+use akhsia_ai::agent::{ChangeLine, Detail};
 use akhsia_ai::tools::{Access, Area, ToolSpec};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Context, Edit, Plan, Target, Tool, change_list, describe_name, name, object, preview, report_property, text};
+use super::changes::{QueryValue, ReportQueryValue, ReportValue};
+use super::queries::{checked, find_connection};
+use super::{Action, Context, Edit, Outcome, Plan, Target, Tool, change_list, describe_name, name, object, preview, report_property, text};
 use crate::state::{OpenReportState, QueryPart, ReportLayout, ReportQuery};
 
 #[derive(Deserialize)]
@@ -138,8 +140,141 @@ fn edit_report(context: &mut Context<'_>, input: EditReport) -> Result<Plan, Str
     })
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateReport {
+    title: String,
+    description: Option<String>,
+    author: Option<String>,
+    sql: String,
+    query_name: Option<String>,
+    connection: Option<String>,
+    sql_dialect: Option<String>,
+}
+
+fn create_report(context: &mut Context<'_>, input: CreateReport) -> Result<Plan, String> {
+    let state = context.app.state();
+    let trimmed = |text: &Option<String>| text.as_deref().map(str::trim).filter(|text| !text.is_empty()).map(str::to_owned);
+    let (title, description, author) = (input.title.trim().to_owned(), trimmed(&input.description), trimmed(&input.author));
+    if title.is_empty() {
+        return Err(String::from("A report needs a title."));
+    }
+    if [Some(&title), description.as_ref(), author.as_ref()].into_iter().flatten().any(|text| text.chars().count() > MAX_DETAIL_CHARS) {
+        return Err(format!("The title, description and author are each at most {MAX_DETAIL_CHARS} characters."));
+    }
+    let connection = input.connection.as_deref().map(|name| find_connection(state, name)).transpose()?;
+    let dialect = input
+        .sql_dialect
+        .clone()
+        .or_else(|| connection.and_then(crate::query_execution::target_sql_dialect).map(str::to_owned))
+        .unwrap_or_else(|| "Generic SQL".into());
+    let query = QueryValue {
+        name: trimmed(&input.query_name).unwrap_or_else(|| "Query 1".into()),
+        sql_dialect: dialect,
+        connection: input.connection.clone(),
+        sql: input.sql.clone(),
+    };
+    checked(state, &query, &[], true)?;
+    // The same call gives the same id, so that preparing it again describes the same thing.
+    let seed = blake3::hash(format!("{title}/{}", query.sql).as_bytes());
+    let id = uuid::Builder::from_random_bytes(seed.as_bytes()[..16].try_into().unwrap_or_default()).into_uuid();
+    let mut preview = preview("Allow new report?", "Allow New Report", vec![
+        text("The assistant wants to create the report "),
+        name(&title),
+        text(". It is not saved or run."),
+    ]);
+    let mut facts = vec![("Query".to_owned(), query.name.clone()), ("Dialect".to_owned(), query.sql_dialect.clone())];
+    for (label, value) in [("Connection", &query.connection), ("Description", &description), ("Author", &author)] {
+        if let Some(value) = value {
+            facts.push((label.to_owned(), value.clone()));
+        }
+    }
+    preview.details.push(Detail::Facts(facts));
+    preview.details.push(Detail::Diff { label: "SQL".into(), old: String::new(), new: query.sql.clone() });
+    let value = ReportValue {
+        title: title.clone(),
+        description,
+        author,
+        queries: vec![ReportQueryValue { query_id: id.to_string(), query }],
+        prompts: Vec::new(),
+        page_layout: None,
+    };
+    Ok(Plan {
+        preview,
+        edits: vec![Edit {
+            target: Target::new_report(),
+            label: format!("New report \"{title}\""),
+            after: Some(serde_json::to_value(value).map_err(|_| "The report cannot be recorded.")?),
+        }],
+        result: json!({ "created": true, "query_id": id.to_string(), "note": "It is now the selected report; app_context in the next message gives its id, and list_page_sets and others need it." }),
+    })
+}
+
+fn save_report(context: &mut Context<'_>, input: ForReport) -> Result<Action, String> {
+    let report = context.report(input.report_id)?;
+    let Some(file) = report.file_path.as_ref().and_then(|path| path.file_name()) else {
+        return Err(String::from("The report has never been saved. Only the user can choose where; ask them to save it."));
+    };
+    if !report.dirty {
+        return Err(String::from("The report has no unsaved changes."));
+    }
+    let newer = report.report.page_layout.iter().flat_map(|layout| &layout.objects).any(|object| object.load_info.is_from_newer_version());
+    if newer {
+        return Err(String::from("The report has widgets from a newer version of the app, and saving would lose some of their settings. Only the user can save it."));
+    }
+    let file = file.to_string_lossy().into_owned();
+    let preview = preview("Allow saving the report?", "Save Report", vec![
+        text("The assistant wants to save the report "),
+        name(report.title()),
+        text(" over its file "),
+        name(&file),
+        text(". This cannot be reverted."),
+    ]);
+    let model = format!("{:?}", report.report);
+    let ticket = json!(blake3::hash(model.as_bytes()).to_hex().to_string());
+    let id = input.report_id;
+    Ok(Action {
+        preview,
+        ticket,
+        run: Box::new(move |app| Outcome::from_result(app.save_report(id).map(|()| json!({ "saved": true })))),
+    })
+}
+
 pub(super) fn tools() -> Vec<Tool> {
     vec![
+        Tool::edit(
+            ToolSpec::action(
+                "create_report",
+                Area::Reports,
+                Access::Create,
+                "Create a new report with one query. It is not saved or run.",
+                "Creates and opens a new report with one query. SQL that is not known to only read is rejected. Add prompts, queries and page sets afterwards with their own tools.",
+                object(
+                    json!({
+                        "title": { "type": "string" },
+                        "description": { "type": "string" },
+                        "author": { "type": "string" },
+                        "sql": { "type": "string", "description": "SQL that only reads. ??schema?? is the selected schema." },
+                        "query_name": { "type": "string" },
+                        "connection": { "type": "string", "description": "The name of a saved connection." },
+                        "sql_dialect": { "type": "string" },
+                    }),
+                    &["title", "sql"],
+                ),
+            ),
+            create_report,
+        ),
+        Tool::act(
+            ToolSpec::action(
+                "save_report",
+                Area::Reports,
+                Access::Edit,
+                "Save an open report to the file it already has.",
+                "Saves a report that already has a file. It cannot choose or change the file.",
+                for_report(),
+            ),
+            save_report,
+        ),
         Tool::edit(
             ToolSpec::action(
                 "edit_report",

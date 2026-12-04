@@ -12,13 +12,16 @@ use akhsia_ai::tools::{Registry, ToolSpec};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use crate::state::{AppState, OpenReportState};
+use crate::state::{AppState, OpenReportState, ReportDefinition};
 
 mod app_info;
 pub(crate) mod changes;
 mod context;
 mod links;
+mod page_edits;
 mod pages;
+mod prompts;
+mod queries;
 mod reports;
 pub(crate) mod setting_keys;
 
@@ -61,6 +64,15 @@ pub(crate) trait AppAccess {
     /// Changes an open report, and shows the change.
     fn edit_report(&mut self, report_id: u64, edit: &mut dyn FnMut(&mut OpenReportState)) -> Result<(), String>;
 
+    /// Opens a new report that has not been saved or run, and returns its id.
+    fn add_report(&mut self, definition: ReportDefinition) -> Result<u64, String>;
+
+    /// Closes a report without saving it.
+    fn discard_report(&mut self, report_id: u64) -> Result<(), String>;
+
+    /// Saves a report to the file it already has.
+    fn save_report(&mut self, report_id: u64) -> Result<(), String>;
+
     fn templates(&self) -> Vec<TemplateFacts>;
 
     /// A saved template as the assistant is shown it, with no folder names.
@@ -101,6 +113,47 @@ impl Seen {
             .collect();
         self.told_closed.extend(closed.iter().map(|(id, _)| *id));
         closed
+    }
+}
+
+/// Refuses settings that would be silently ignored. `parse` reads a value and writes it back as it would be saved,
+/// or gives nothing when the value is not valid. A setting that is not written back is unknown if even nonsense in its
+/// place is accepted.
+pub(crate) fn unknown_setting(given: &Value, parse: &dyn Fn(&Value) -> Option<Value>) -> Result<(), String> {
+    let Some(written) = parse(given) else { return Ok(()) };
+    let mut missing = Vec::new();
+    find_missing(given, &written, &mut Vec::new(), &mut missing);
+    for path in missing {
+        let mut probe = given.clone();
+        let place = path.iter().try_fold(&mut probe, |value, step| match value {
+            Value::Object(fields) => fields.get_mut(step),
+            Value::Array(items) => step.parse::<usize>().ok().and_then(|index| items.get_mut(index)),
+            _ => None,
+        });
+        let Some(place) = place else { continue };
+        *place = json!([[[null]]]);
+        if parse(&probe).is_some() {
+            return Err(format!("There is no setting named {}.", path.join(".")));
+        }
+    }
+    Ok(())
+}
+
+/// The paths of the values in `given` that `written` has no place for.
+fn find_missing(given: &Value, written: &Value, path: &mut Vec<String>, missing: &mut Vec<Vec<String>>) {
+    let children: Vec<(String, &Value, Option<&Value>)> = match given {
+        Value::Object(fields) => fields.iter().map(|(key, value)| (key.clone(), value, written.get(key))).collect(),
+        Value::Array(items) => items.iter().enumerate().map(|(index, value)| (index.to_string(), value, written.get(index))).collect(),
+        _ => return,
+    };
+    for (key, value, kept) in children {
+        path.push(key);
+        match kept {
+            Some(kept) => find_missing(value, kept, path, missing),
+            None if !value.is_null() => missing.push(path.clone()),
+            None => {}
+        }
+        path.pop();
     }
 }
 
@@ -246,6 +299,37 @@ impl Tool {
     }
 }
 
+/// What a tool that acts, rather than writes values, would do once approved.
+pub(crate) struct Action {
+    pub(crate) preview: Preview,
+    /// What the approval was given for. Another value means it no longer applies.
+    pub(crate) ticket: Value,
+    pub(crate) run: Box<dyn FnOnce(&mut dyn AppAccess) -> Outcome>,
+}
+
+impl Tool {
+    /// A tool that does something that cannot be taken back. `plan` is asked again when the approved call is carried
+    /// out, as for [`Tool::edit`].
+    pub(crate) fn act<T: DeserializeOwned + 'static>(
+        spec: ToolSpec,
+        plan: impl Fn(&mut Context<'_>, T) -> Result<Action, String> + Send + Sync + 'static,
+    ) -> Self {
+        let plan = Arc::new(plan);
+        let again = plan.clone();
+        Self {
+            spec,
+            prepare: Arc::new(move |context, input| {
+                plan(context, arguments(input)?).map(|action| Prepared { preview: Some(action.preview), ticket: action.ticket })
+            }),
+            run: Arc::new(move |context, input, ticket| match arguments(input).and_then(|input| again(context, input)) {
+                Ok(action) if action.ticket == *ticket => (action.run)(context.app),
+                Ok(_) => stale("What this was about changed while waiting for approval, so nothing was done. Read it again."),
+                Err(reason) => stale(&reason),
+            }),
+        }
+    }
+}
+
 fn stale(reason: &str) -> Outcome {
     Outcome::Done(Execution::Stale(reason.to_owned()).into())
 }
@@ -336,7 +420,10 @@ pub(crate) fn report_property() -> Value {
 pub(crate) fn all() -> Vec<Tool> {
     let mut tools = Vec::new();
     tools.extend(reports::tools());
+    tools.extend(queries::tools());
+    tools.extend(prompts::tools());
     tools.extend(pages::tools());
+    tools.extend(page_edits::tools());
     tools.extend(app_info::tools());
     tools.extend(links::tools());
     tools

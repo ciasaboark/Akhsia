@@ -246,6 +246,7 @@ fn restore_remembered_screen(host: &Rc<PageLayoutHost>) {
 }
 
 pub(crate) use editor::{
+    record_outside_edit,
     mark_active_page_editor_saved, redo_active_page_editor, undo_active_page_editor,
 };
 

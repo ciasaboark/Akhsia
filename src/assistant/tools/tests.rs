@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use super::fake::FakeApp;
 use super::changes;
 use super::*;
+use super::Change;
 use crate::assistant::toolbox::Toolbox;
 use crate::assistant::window_tools::{Errand, WindowTools};
 use relm4::gtk::glib;
@@ -268,4 +269,153 @@ fn an_edit_that_changes_nothing_or_names_something_else_is_refused() {
     assert!(bench.prepare("edit_report", &json!({"report_id": 1, "title": " "})).is_err());
     assert!(bench.prepare("edit_report", &json!({"report_id": 1, "safe_mode": false})).is_err());
     assert!(bench.prepare("edit_report", &json!({"report_id": 7, "title": "x"})).is_err());
+}
+
+/// What a refused call would be told.
+fn refusal(bench: &mut Bench, name: &str, input: Value) -> String {
+    bench.prepare(name, &input).map(|_| ()).expect_err("the call should be refused")
+}
+
+fn changed(executed: Executed) -> Vec<Change> {
+    assert!(matches!(executed.execution, Execution::Done { .. }), "{:?}", executed.execution);
+    executed.changes
+}
+
+fn reverted(bench: &mut Bench, changes: &[Change]) {
+    for change in changes.iter().rev() {
+        changes::revert(&mut bench.app, change).unwrap();
+    }
+}
+
+#[test]
+fn sql_that_does_not_only_read_is_never_saved() {
+    let mut bench = Bench::new();
+    let id = bench.first_query();
+    for sql in ["delete from orders", "select 1; drop table orders", "update orders set a = 1", "select * from t where a = ??nobody??; delete from t", "exec cleanup"] {
+        for (tool, input) in [
+            ("edit_query", json!({"report_id": 1, "query_id": id, "sql": sql})),
+            ("create_query", json!({"report_id": 1, "name": "More", "sql": sql})),
+            ("create_report", json!({"title": "New", "sql": sql})),
+        ] {
+            assert!(refusal(&mut bench, tool, input).contains("automatically rejected"), "{tool}: {sql}");
+        }
+    }
+    let nowhere = json!({"report_id": 1, "query_id": id, "sql": "select 1", "connection": "Nowhere"});
+    assert!(refusal(&mut bench, "edit_query", nowhere).contains("no connection named"));
+    // A report flagged as unsafe is the user's alone.
+    bench.app.state.loaded_reports[0].report.safe_mode = false;
+    let input = json!({"report_id": 1, "query_id": id, "sql": "select 1"});
+    assert!(refusal(&mut bench, "edit_query", input).contains("flagged as unsafe"));
+}
+
+#[test]
+fn queries_are_created_changed_deleted_and_brought_back() {
+    let mut bench = Bench::new();
+    let first = bench.first_query();
+    let before = bench.app.state.loaded_reports[0].report.queries.clone();
+    let created = changed(bench.approved("create_query", json!({"report_id": 1, "name": "Totals", "sql": "select count(*) from ??schema??.orders"})));
+    let queries = &bench.app.state.loaded_reports[0].report.queries;
+    assert_eq!((queries.len(), queries[1].name.as_str()), (2, "Totals"));
+    assert_eq!(queries[1].connection_name.as_deref(), Some("Warehouse"));
+    assert!(queries[1].query_parts.contains(&QueryPart::SelectedSchema));
+    assert_eq!(bench.app.state.loaded_reports[0].query_states.len(), 2);
+    let edited = changed(bench.approved("edit_query", json!({"report_id": 1, "query_id": first, "sql": "select 2", "name": "Two"})));
+    let deleted = changed(bench.approved("delete_query", json!({"report_id": 1, "query_id": first})));
+    assert_eq!(bench.app.state.loaded_reports[0].report.queries.len(), 1);
+    let only = bench.first_query();
+    assert!(refusal(&mut bench, "delete_query", json!({"report_id": 1, "query_id": only})).contains("at least one"));
+    reverted(&mut bench, &[created, edited, deleted].concat());
+    assert_eq!(bench.app.state.loaded_reports[0].report.queries, before);
+}
+
+#[test]
+fn prompts_are_checked_before_they_are_saved() {
+    let mut bench = Bench::new();
+    let prompt = json!({"variable_name": "region", "prompt_message": "Region?", "data_type": {"kind": "string"}});
+    let made = bench.prepare("create_prompt", &json!({"report_id": 1, "prompt": prompt}));
+    let made = made.unwrap_or_else(|reason| panic!("{reason}"));
+    let changes = changed(bench.execute("create_prompt", &json!({"report_id": 1, "prompt": prompt}), &made.ticket));
+    let mut misspelt = prompt.clone();
+    misspelt["variable_name"] = json!("other");
+    misspelt["colour"] = json!("blue");
+    assert!(refusal(&mut bench, "create_prompt", json!({"report_id": 1, "prompt": misspelt})).contains("no setting named colour"));
+    // The new prompt may now be used, and cannot be deleted while it is.
+    let id = bench.first_query();
+    bench.approved("edit_query", json!({"report_id": 1, "query_id": id, "sql": "select * from orders where region = ??region??"}));
+    assert!(bench.app.state.loaded_reports[0].report.queries[0].query_parts.iter().any(|part| matches!(part, QueryPart::Prompt { .. })));
+    assert!(refusal(&mut bench, "delete_prompt", json!({"report_id": 1, "variable_name": "region"})).contains("still use"));
+    assert!(changes::revert(&mut bench.app, &changes[0]).unwrap_err().contains("still uses"));
+}
+
+#[test]
+fn a_report_is_created_unsaved_and_unrun_and_can_be_taken_back() {
+    let mut bench = Bench::new();
+    let changes = changed(bench.approved("create_report", json!({"title": "Stock", "sql": "select * from stock"})));
+    let report = &bench.app.state.loaded_reports[1];
+    assert!(report.report.safe_mode && report.file_path.is_none() && report.active_execution_token.is_none());
+    reverted(&mut bench, &changes);
+    assert_eq!(bench.app.state.loaded_reports.len(), 1);
+}
+
+#[test]
+fn only_a_report_with_a_file_is_saved() {
+    let mut bench = Bench::new();
+    assert!(refusal(&mut bench, "save_report", json!({"report_id": 1})).contains("no unsaved changes"));
+    bench.approved("edit_report", json!({"report_id": 1, "title": "Renamed"}));
+    let input = json!({"report_id": 1});
+    let prepared = bench.prepare("save_report", &input).unwrap();
+    // Approval of one state of the report does not cover another.
+    bench.app.state.loaded_reports[0].report.title = "Changed by hand".into();
+    assert!(matches!(bench.execute("save_report", &input, &prepared.ticket).execution, Execution::Stale(_)));
+    assert!(bench.app.saved.is_empty());
+    bench.approved("save_report", input);
+    assert_eq!(bench.app.saved, [1]);
+}
+
+#[test]
+fn page_sets_and_widgets_are_edited_and_brought_back() {
+    let mut bench = Bench::new();
+    let before = bench.app.state.loaded_reports[0].report.page_layout.clone();
+    let made = changed(bench.approved("create_page_set", json!({"report_id": 1, "name": "Wide", "page_setup": {
+        "paper_size": {"kind": "a4"}, "unit_system": "metric", "orientation": "landscape",
+        "margins": {"top": {"value": 5.0, "unit": "mm"}, "right": {"value": 5.0, "unit": "mm"}, "bottom": {"value": 5.0, "unit": "mm"}, "left": {"value": 5.0, "unit": "mm"}},
+    }})));
+    let sets = bench.run("list_page_sets", json!({"report_id": 1})).unwrap();
+    let set = sets["page_sets"][1]["page_set_id"].as_str().unwrap().to_owned();
+    assert!(sets["page_sets"][1]["width_points"].as_f64().unwrap() > 800.0);
+    let frame = json!({"x": {"value": 36, "unit": "pt"}, "y": {"value": 400, "unit": "pt"}, "width": {"value": 200, "unit": "pt"}, "height": {"value": 30, "unit": "pt"}});
+    let text = json!({"type": "text_frame", "frame": frame, "config": {"runs": [{"kind": "literal", "value": "Hello"}]}});
+    let added = changed(bench.approved("add_widgets", json!({"report_id": 1, "page_set_id": set, "widgets": [text]})));
+    let widget = bench.app.state.loaded_reports[0].report.page_layout.as_ref().unwrap().objects.last().unwrap().id.clone();
+    let edited = changed(bench.approved("edit_widgets", json!({"report_id": 1, "page_set_id": set, "widgets": [{"id": widget, "config": {"background_color": "#ff0000"}}]})));
+    let read = bench.run("get_page_set", json!({"report_id": 1, "page_set_id": set})).unwrap();
+    let last = read["widgets"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!((last["config"]["background_color"].as_str(), last["config"]["runs"][0]["value"].as_str()), (Some("#ff0000"), Some("Hello")));
+    let removed = changed(bench.approved("delete_widgets", json!({"report_id": 1, "page_set_id": set, "widget_ids": [widget]})));
+    let renamed = changed(bench.approved("edit_page_set", json!({"report_id": 1, "page_set_id": set, "name": "Wider"})));
+    let deleted = changed(bench.approved("delete_page_set", json!({"report_id": 1, "page_set_id": set})));
+    reverted(&mut bench, &[made, added, edited, removed, renamed, deleted].concat());
+    assert_eq!(bench.app.state.loaded_reports[0].report.page_layout, before);
+}
+
+#[test]
+fn widgets_with_unknown_settings_or_file_paths_are_refused() {
+    let mut bench = Bench::new();
+    let set = bench.run("list_page_sets", json!({"report_id": 1})).unwrap()["page_sets"][0]["page_set_id"].as_str().unwrap().to_owned();
+    let frame = json!({"x": {"value": 36, "unit": "pt"}, "y": {"value": 400, "unit": "pt"}, "width": {"value": 200, "unit": "pt"}, "height": {"value": 30, "unit": "pt"}});
+    let mut add = |kind: &str, config: Value| refusal(&mut bench, "add_widgets", json!({"report_id": 1, "page_set_id": set, "widgets": [{"type": kind, "frame": frame, "config": config}]}));
+    assert!(add("text_frame", json!({"runs": [], "colour": "red"})).contains("no setting named config.colour"));
+    assert!(add("text_frame", json!({"runs": [], "style": {"bold": "very"}})).contains("not valid"));
+    assert!(add("script", json!({})).contains("not a kind of widget"));
+    let linked = json!({"source": {"source_type": "linked", "path": {"kind": "absolute", "components": ["etc", "passwd"]}}});
+    assert!(add("image_frame", linked).contains("cannot be pointed at a file"));
+}
+
+#[test]
+fn every_kind_of_widget_is_described() {
+    let mut bench = Bench::new();
+    let reference = bench.run("get_widget_reference", json!({})).unwrap();
+    for widget in reference["widgets"].as_array().unwrap() {
+        assert!(widget["default_config"].is_object() && !widget["notes"].as_str().unwrap().is_empty(), "{widget}");
+    }
 }
