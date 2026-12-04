@@ -357,7 +357,10 @@ pub(crate) fn print_plan(parent: &gtk::ApplicationWindow, plan: PageRenderPlanV1
 /// Uses `GtkPrintDialog` by default; set `AKHSIA_PRINT_API=operation` to use the older
 /// `GtkPrintOperation` path for comparison.
 fn start_print(parent: &gtk::ApplicationWindow, plan: Rc<PageRenderPlanV1>, chosen_rows: Rc<Vec<usize>>, job_name: &str) {
-    if std::env::var("AKHSIA_PRINT_API").as_deref() != Ok("operation") {
+    // GtkPrintDialog only exists where GIO's Unix support does (Linux, macOS); on Windows GTK
+    // answers "not supported on this platform". GtkPrintOperation drives the native Windows
+    // print dialog, so Windows always takes that path.
+    if !cfg!(windows) && std::env::var("AKHSIA_PRINT_API").as_deref() != Ok("operation") {
         print_plan_with_print_dialog(parent, plan, chosen_rows, job_name);
         return;
     }

@@ -53,6 +53,7 @@ use crate::ui::reconcile_query_page_sets;
 use crate::ui::workspace::page_layout::common::layout_adapter;
 use crate::ui::workspace::page_layout::common::layout_adapter::page_layout_from_page_sets;
 use crate::ui::workspace::page_layout::common::runtime::PageLayoutQueryRuntime;
+use crate::ui::workspace::page_layout::renderer::report_preview;
 use crate::ui::{
     EditReportDraft, NewReportDraft, ReportDialogInitialTab, ReportEditorQueryDiffV2, ShellCommand,
     ShellComponent, ShellInput, ShellOutput, SqlCompletionMetadataProvider, action_state_for_state,
@@ -382,6 +383,10 @@ pub(crate) enum AppInput {
     },
     /// Starts the dirty-close flow for the whole application.
     RequestExitApplication,
+    /// The application is to quit because it was asked to deliberately: the user chose Exit from the tray icon, or the
+    /// installer needs the program's files. That is a choice to stop the schedules, so no warning about them, and on
+    /// to the checks for unsaved reports.
+    ExitFromTray,
     /// The main window was resized or maximized, or the other way round.
     MainWindowChanged(crate::app_settings::MainWindowSettings),
     /// Completes the asynchronous scheduled-job check before the normal dirty-report flow.
@@ -666,6 +671,32 @@ mod tests {
             !unrelated.is_cancelled(),
             "Cancelling one report must not cancel another."
         );
+    }
+
+    /// Closing with schedules switched on and nothing to keep them running asks one question with two answers, and
+    /// leaving it alone means Cancel.
+    #[gtk::test]
+    fn the_scheduler_exit_question_offers_cancel_and_quit() {
+        use adw::prelude::*;
+        use gtk::prelude::*;
+        use std::{cell::Cell, rc::Rc};
+        adw::init().unwrap();
+        let window = gtk::ApplicationWindow::new(&gtk::Application::new(None::<&str>, Default::default()));
+        for (button, quit, cancel) in [("Quit", 1, 0), ("Cancel", 0, 1)] {
+            let (quit_count, cancel_count) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+            let (on_quit, on_cancel) = (quit_count.clone(), cancel_count.clone());
+            let dialog = super::scheduler_exit_dialog(
+                &window,
+                move || on_quit.set(on_quit.get() + 1),
+                move || on_cancel.set(on_cancel.get() + 1),
+            );
+            assert_eq!(dialog.alert.heading().as_deref(), Some("Quit Akhsia?"));
+            assert!(dialog.alert.body().contains("Scheduled reports will not run"));
+            assert_eq!(dialog.alert.default_response().as_deref(), Some("cancel"));
+            dialog.window.present();
+            crate::ui::confirmation_dialog::response_button(&dialog.window, button).emit_clicked();
+            assert_eq!((quit_count.get(), cancel_count.get()), (quit, cancel), "{button}");
+        }
     }
 
     /// Consent must authorize only the exact prepared statement and parameter values, once.
@@ -1868,12 +1899,20 @@ impl SimpleComponent for AppModel {
         // Use the map containing bundled fonts for custom GTK layouts as well
         // as Cairo report output, avoiding platform-dependent font substitution.
         root.set_font_map(Some(&pangocairo::FontMap::default()));
+        // Like every other Akhsia window, draw our own title bar and window buttons
+        // instead of the host's native ones, so themes can style them.
+        root.set_titlebar(Some(&gtk::HeaderBar::new()));
         let accelerators = install_accelerators(&root, sender.input_sender().clone());
         register_accelerators(&root);
 
         let mut state = AppState::default();
         let preference_store = PreferenceStore::open_or_default();
         state.settings = preference_store.settings().clone();
+        // The Windows-style themes are only offered on Windows, so ignore a saved
+        // choice elsewhere (for example a preferences file copied between machines).
+        if cfg!(windows) {
+            crate::windows_theme::apply(&crate::windows_theme::startup_id(&state.settings.appearance.theme));
+        }
         let loaded_connection_profiles = preference_store
             .settings()
             .connection_profiles
@@ -2162,6 +2201,13 @@ impl SimpleComponent for AppModel {
                     self.request_exit_application(&sender);
                 }
             }
+            AppInput::ExitFromTray => {
+                // The window may be hidden in the tray, and the questions about unsaved reports need it.
+                if self.state.loaded_reports.iter().any(|report| report.dirty) {
+                    self.shell_root_window().present();
+                }
+                self.finish_exit_application(&sender);
+            }
             AppInput::SchedulerExitChecked(result) => match result {
                 Ok(false) => {
                     self.scheduler_exit_pending = false;
@@ -2172,16 +2218,13 @@ impl SimpleComponent for AppModel {
                     window.present();
                     let accept = sender.input_sender().clone();
                     let cancel = sender.input_sender().clone();
-                    let dialog = crate::ui::confirmation_dialog::build_confirmation(
-                        Some(window.upcast_ref()),
-                        "Close Akhsia?",
-                        "Closing the application will prevent scheduled reports from running. Any in-progress jobs will be cancelled.",
-                        "Close Application",
-                        false,
+                    scheduler_exit_dialog(
+                        &window,
                         move || accept.emit(AppInput::ConfirmSchedulerExit),
                         move || cancel.emit(AppInput::CancelSchedulerExit),
-                    );
-                    dialog.alert.present();
+                    )
+                    .alert
+                    .present();
                 }
                 Err(error) => {
                     self.scheduler_exit_pending = false;
@@ -2836,16 +2879,15 @@ impl AppModel {
                 };
                 let active_report_snapshot = active_report.file_path().map(|path| {
                     let report_definition = report_definition_for_save(active_report);
-                    let preview = active_report
-                        .preview
-                        .as_ref()
-                        .and_then(PersistedReportPreview::from_report_preview);
+                    // Drawn from the report, under the redaction policy, and not copied from the window.
+                    let preview = report_preview::preview_for_report(active_report, report_preview::default_policy());
                     (path.to_path_buf(), report_definition, preview)
                 });
 
                 if let Some((file_path, report_definition, preview)) = active_report_snapshot {
-                    let preview_png = preview.as_ref().map(|preview| preview.png_bytes.to_vec());
-                    if let Err(error) = save_report(&file_path, &report_definition, preview) {
+                    let preview_png = preview.as_ref().map(|preview| preview.png.clone());
+                    let persisted = preview.as_ref().map(PersistedReportPreview::from_saved);
+                    if let Err(error) = save_report(&file_path, &report_definition, persisted) {
                         eprintln!("{error}");
                         show_save_failed_dialog(
                             &self.shell_root_window(),
@@ -3581,10 +3623,8 @@ impl AppModel {
          * should not mark the report dirty, but the shell still needs the new
          * texture so future preview-driven navigation can stay current.
          */
-        // How the report looks now is how its file is shown too, so that the thumbnail follows what is drawn.
-        if let Some(path) = report.file_path() {
-            crate::thumbnail_cache::update_from_png(path, preview.disk_png.clone());
-        }
+        // The thumbnail of the file follows the picture that is saved with it, which is drawn when the report is
+        // saved; this one is the window as it looks, which is not what the file is shown as.
         report.preview = Some(preview);
         self.sync_shell_state();
     }
@@ -3935,7 +3975,9 @@ impl AppModel {
 
     /// Begins the close flow for the whole application window.
     fn request_exit_application(&mut self, sender: &ComponentSender<Self>) {
-        if self.services.tray_available() {
+        // With a tray icon the schedules keep running, and when the whole session is ending nobody has chosen to stop
+        // them: neither asks about them.
+        if !crate::session_end::warns_about_schedules(true, self.services.tray_available(), crate::session_end::is_ending()) {
             self.finish_exit_application(sender);
             return;
         }
@@ -3947,12 +3989,13 @@ impl AppModel {
         let input = sender.input_sender().clone();
         glib::spawn_future_local(async move {
             let result = relm4::spawn(async move {
+                // Only a schedule that is switched on stops the reports from running.
                 database
                     .lock()
                     .await
                     .jobs()
                     .await
-                    .map(|jobs| !jobs.is_empty())
+                    .map(|jobs| jobs.iter().any(|job| job.enabled))
             })
             .await
             .unwrap_or_else(|error| Err(error.to_string()));
@@ -4202,12 +4245,9 @@ impl AppModel {
         };
 
         let report_definition = report_definition_for_save(&report);
-        let preview = report
-            .preview
-            .as_ref()
-            .and_then(PersistedReportPreview::from_report_preview);
-        let preview_png = preview.as_ref().map(|preview| preview.png_bytes.to_vec());
-        save_report(&path, &report_definition, preview)?;
+        let preview = report_preview::preview_for_report(&report, report_preview::default_policy());
+        let preview_png = preview.as_ref().map(|preview| preview.png.clone());
+        save_report(&path, &report_definition, preview.as_ref().map(PersistedReportPreview::from_saved))?;
         if let Some(png) = preview_png {
             crate::thumbnail_cache::update_from_png(&path, png);
         }
@@ -6620,6 +6660,23 @@ fn show_dirty_report_dialog(
         resolve(DirtyReportDecision::SaveChanges),
     )
     .present();
+}
+
+/// The question that is asked before quitting while reports are scheduled and nothing keeps them running.
+pub(crate) fn scheduler_exit_dialog(
+    parent: &gtk::ApplicationWindow,
+    on_quit: impl Fn() + 'static,
+    on_cancel: impl Fn() + 'static,
+) -> crate::ui::confirmation_dialog::ConfirmationDialog {
+    crate::ui::confirmation_dialog::build_confirmation(
+        Some(parent.upcast_ref()),
+        "Quit Akhsia?",
+        "Scheduled reports will not run while Akhsia is closed. Any jobs in progress will be cancelled.",
+        "Quit",
+        false,
+        on_quit,
+        on_cancel,
+    )
 }
 
 /// Quits the application once every open template with unsaved changes has been dealt with.

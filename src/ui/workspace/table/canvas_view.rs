@@ -1017,7 +1017,15 @@ impl TableCanvas {
 
     /// Tells assistive tools what is selected now.
     fn announce_selection(&self, selection: &[ReportSelection]) {
-        let name = |column: usize| self.result.columns.get(column).map_or_else(String::new, |c| c.name.clone());
+        // Only the AT-SPI and AccessKit backends implement announcements. GTK's fallback
+        // ("test") context leaves that hook empty, so announcing through it calls a null
+        // pointer and kills the process. That is what happens on Windows unless GTK was built
+        // with AccessKit, so announce only when a real backend is in use.
+        let backend_announces = self.spacer.at_context().type_().name() != "GtkTestATContext";
+        if !backend_announces {
+            return;
+        }
+        let name =|column: usize| self.result.columns.get(column).map_or_else(String::new, |c| c.name.clone());
         let text = match selection.last() {
             None => "Selection cleared".to_string(),
             Some(ReportSelection::All) => "Selected all data".to_string(),

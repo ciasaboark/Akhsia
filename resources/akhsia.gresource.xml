@@ -22,5 +22,13 @@
     <file alias="icons/scalable/actions/zoom-100-symbolic.svg">icons/scalable/actions/zoom-100-symbolic.svg</file>
     <file alias="icons/scalable/actions/zoom-custom-symbolic.svg">icons/scalable/actions/zoom-custom-symbolic.svg</file>
     <file alias="icons/scalable/actions/zoom-fit-symbolic.svg">icons/scalable/actions/zoom-fit-symbolic.svg</file>
+    <file alias="icons/16x16/apps/com.akhsia.desktop.png">icons/16x16/apps/com.akhsia.desktop.png</file>
+    <file alias="icons/24x24/apps/com.akhsia.desktop.png">icons/24x24/apps/com.akhsia.desktop.png</file>
+    <file alias="icons/32x32/apps/com.akhsia.desktop.png">icons/32x32/apps/com.akhsia.desktop.png</file>
+    <file alias="icons/48x48/apps/com.akhsia.desktop.png">icons/48x48/apps/com.akhsia.desktop.png</file>
+    <file alias="icons/64x64/apps/com.akhsia.desktop.png">icons/64x64/apps/com.akhsia.desktop.png</file>
+    <file alias="icons/96x96/apps/com.akhsia.desktop.png">icons/96x96/apps/com.akhsia.desktop.png</file>
+    <file alias="icons/128x128/apps/com.akhsia.desktop.png">icons/128x128/apps/com.akhsia.desktop.png</file>
+    <file alias="icons/256x256/apps/com.akhsia.desktop.png">icons/256x256/apps/com.akhsia.desktop.png</file>
   </gresource>
 </gresources>

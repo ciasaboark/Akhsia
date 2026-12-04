@@ -1,7 +1,7 @@
 use std::sync::mpsc;
 
 use rusqlite::types::{Value, ValueRef};
-use rusqlite::{Connection, OpenFlags, params_from_iter};
+use rusqlite::{Connection, InterruptHandle, OpenFlags, Statement, params_from_iter};
 
 use super::ReportExecutionEvent;
 use super::ReportExecutionUpdate;
@@ -126,6 +126,57 @@ pub(super) fn execute_query_on_connection(
         return Ok(0);
     }
 
+    // Only a query that changes nothing is stopped part way. A write that has started is left to finish.
+    let interrupt = statement.readonly().then(|| connection.get_interrupt_handle());
+    let result = interrupting_when_cancelled(interrupt, approval, || {
+        send_rows(&mut statement, &sqlite_params, columns.len(), sender, report_id, execution_token, connection_name, query_index)
+    });
+    // The error that an interrupted query ends with is the cancellation, not a failure of the query.
+    if approval.is_cancelled() { return Ok(0); }
+    result
+}
+
+/// How often a running query looks for its cancellation.
+const SQLITE_CANCEL_POLL: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Runs `work`, interrupting the connection for as long as the query is cancelled and `work` has not returned.
+///
+/// SQLite forgets an interrupt that arrives before the statement takes its first step, so it is repeated.
+fn interrupting_when_cancelled<T>(
+    interrupt: Option<InterruptHandle>,
+    approval: &super::ApprovedQuery,
+    work: impl FnOnce() -> T,
+) -> T {
+    let Some(interrupt) = interrupt else { return work() };
+    let cancellation = approval.cancellation_handle();
+    std::thread::scope(|scope| {
+        let (finished, running) = mpsc::channel::<()>();
+        scope.spawn(move || {
+            // The sender is dropped, and the wait ends at once, when the work is done.
+            while running.recv_timeout(SQLITE_CANCEL_POLL) == Err(mpsc::RecvTimeoutError::Timeout) {
+                if cancellation.is_cancelled() {
+                    interrupt.interrupt();
+                }
+            }
+        });
+        let result = work();
+        drop(finished);
+        result
+    })
+}
+
+/// Steps through the statement's rows and sends them on in chunks.
+#[allow(clippy::too_many_arguments)]
+fn send_rows(
+    statement: &mut Statement<'_>,
+    sqlite_params: &[Value],
+    column_count: usize,
+    sender: &mpsc::Sender<ReportExecutionEvent>,
+    report_id: u64,
+    execution_token: u64,
+    connection_name: &str,
+    query_index: usize,
+) -> Result<usize, String> {
     let mut rows_read = 0usize;
     let mut pending_rows = Vec::with_capacity(SQLITE_ROW_CHUNK_SIZE);
     let mut query_rows = statement
@@ -136,8 +187,8 @@ pub(super) fn execute_query_on_connection(
         .next()
         .map_err(|error| format!("Unable to fetch query rows: {error}"))?
     {
-        let mut values = Vec::with_capacity(columns.len());
-        for column_index in 0..columns.len() {
+        let mut values = Vec::with_capacity(column_count);
+        for column_index in 0..column_count {
             values.push(sqlite_value_to_cell(row.get_ref(column_index).map_err(
                 |error| format!("Unable to read a SQLite cell value: {error}"),
             )?));
@@ -598,6 +649,30 @@ mod tests {
         );
 
         fs::remove_file(database_path).expect("Test should clean up temporary SQLite database.");
+    }
+
+    /// Cancelling must stop a query that SQLite is already working on, not only one that has yet to start.
+    #[test]
+    fn cancelling_a_running_query_stops_it() {
+        // Counting this far takes tens of seconds, so a prompt return means the query was interrupted.
+        let query = super::super::ApprovedQuery::for_test(ExecutableQuery {
+            sql: String::from("WITH RECURSIVE numbers(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM numbers WHERE n < 100000000) SELECT SUM(n) FROM numbers"),
+            params: Vec::new(),
+        });
+        let cancellation = query.cancellation_handle();
+        let canceller = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            cancellation.cancel();
+        });
+        let connection = Connection::open_in_memory().expect("an in-memory database");
+        let (sender, _receiver) = mpsc::channel();
+        let started = std::time::Instant::now();
+        let result = super::execute_query_on_connection(&connection, &query, &sender, 1, 1, "test", 0);
+        canceller.join().unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "the query ran on for {:?}", started.elapsed());
+        assert_eq!(result, Ok(0), "a cancelled query is not a failure");
+        // The connection is reused for later queries, which the cancellation must not affect.
+        assert_eq!(connection.query_row("SELECT 1", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
     }
 
     #[test]

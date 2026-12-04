@@ -41,11 +41,15 @@ rustup default stable
 rustup update
 ```
 
-Install packaging helpers:
+Install `cargo-about` and the packaging helper. `cargo-about` is required for
+**every** build, including a plain debug `cargo build`, because `build.rs`
+runs `cargo about generate` to produce the About credits. Cargo does not install
+subcommands on its own, so the build stops with `no such command: about` without it.
+`cargo-packager` is only needed to create release packages:
 
 ```bash
-cargo install cargo-packager
 cargo install cargo-about --features cli
+cargo install cargo-packager
 ```
 
 ### Distros
@@ -177,7 +181,8 @@ Install Rust and the Xcode command-line tools, then install the native GTK4,
 libadwaita, GtkSourceView 5, gettext, unixODBC, Pango >=1.56, Blueprint,
 pkg-config and Python 3 build requirements using your package manager.
 Use matching architectures throughout (arm64 on Apple Silicon, x86_64 on Intel).
-Install `cargo-about` as described above. Ensure gettext's tools and pkg-config
+Install `cargo-about` (`cargo install cargo-about --features cli`) before the
+first build; it is required for every build, not just releases. Ensure gettext's tools and pkg-config
 metadata are on PATH/PKG_CONFIG_PATH when your package manager keeps them separate.
 Verify `pkg-config --modversion gtk4 libadwaita-1 gtksourceview-5 pango`.
 
@@ -265,7 +270,12 @@ the chosen GTK distribution. DLL dependencies can be inspected with tools such
 as `dumpbin /DEPENDENTS`, `Dependencies.exe`, or `ntldd`, but GTK also requires
 non-DLL assets such as schemas, themes, icons, loaders, and modules.
 
-### Install Packaging Helpers
+### Install cargo-about
+
+`cargo-about` is required for **every** build, including a plain debug
+`cargo build`, because `build.rs` runs `cargo about generate` to produce the
+About credits. Cargo does not install subcommands on its own, so install it
+before the first build or the build stops with `no such command: about`:
 
 ```powershell
 cargo install cargo-about --features cli
@@ -353,6 +363,36 @@ two ways, and Akhsia supports both:
 
 To try the program by hand: `akhsia-thumbnailer -s 256 "My Report.akh" /tmp/thumbnail.png`.
 
+### One backend for every platform
+
+Reading the preview out of a report file and scaling it is done once, in the `akhsia-core` crate
+(`crates/akhsia-core`). It has no GTK and no operating system code. Each platform adds a thin front end that turns
+its file manager's request into a call there: `akhsia-thumbnailer` for Linux, and the handler below for Windows.
+
+## Thumbnails of Report Files (Windows)
+
+Windows Explorer asks a registered COM handler for the thumbnail of a file. Akhsia's is
+`akhsia_thumbnail.dll` (`crates/akhsia-thumbnail-windows`). Explorer gives it the file as a stream, and it returns a
+bitmap of the saved preview. A report saved without a preview, a template, or a damaged file gets no thumbnail, and
+Explorer shows the ordinary icon.
+
+- **The installer** registers the handler, and offers Akhsia for `.akh` files, for the current user, without asking.
+  Uninstalling removes both. It needs no administrator rights.
+- **The portable folder** contains the DLL but registers nothing by itself. Preferences > Windows Integration has two
+  switches: **Show report previews in Explorer** and **Offer Akhsia for .akh files**. They write the same keys as
+  the installer, under `HKCU\Software\Classes`, and turning a switch off removes them. If the portable folder is
+  moved, the registrations that are on follow it the next time Akhsia starts. Turn the switches off before deleting
+  the folder, or Explorer is left pointing at a DLL that is gone (it then shows the ordinary icon).
+- **Windows decides the default program.** The file type switch adds Akhsia to "Open with"; making it the default for
+  `.akh` is the user's choice in Windows Settings.
+- **While developing**, the page appears only in portable builds: `cargo run --features portable_config`, with
+  `cargo build --release -p akhsia-thumbnail-windows` so that `akhsia_thumbnail.dll` sits beside the executable.
+- The keys are written in three places that must stay in step: `src/windows_integration.rs`,
+  `packaging/windows.nsi` and the class id in `crates/akhsia-thumbnail-windows`.
+
+Explorer keeps thumbnails it has made. Registering the handler asks it to look again, but a folder that was open
+before may need a refresh (F5). To clear all cached thumbnails, use Disk Cleanup ("Thumbnails").
+
 ## Crash Reporting
 
 Akhsia can report crashes to Sentry, as part of its analytics. It is off until the user turns on
@@ -400,6 +440,31 @@ but builds without `portable_config` so installed preferences stay in the user
 profile. It installs per user, registers an Open With handler for `.akh`, and
 provides an uninstaller in Windows Settings. It does not override an existing
 default file association. Output: `dist/Akhsia-setup.exe`.
+
+The installer works like the one-click installer that electron-builder makes:
+
+- It has no wizard pages, only a progress window, and installs to
+  `%LOCALAPPDATA%\Programs\Akhsia` without asking for administrator rights.
+- It replaces an earlier version where that was installed, and adds Start menu and
+  desktop shortcuts, the app icon, and the version and publisher shown in Settings.
+- When it is done it starts Akhsia. A silent install (`/S`) does not.
+- If Akhsia is running, the installer and the uninstaller say so and ask whether to
+  close it, as electron-builder's installer does. OK runs `Akhsia.exe --quit`, which
+  hands a request to quit to the copy that is running, whether its window is shown or
+  it is hidden in the notification area. The program quits the way it does for Exit in
+  its tray menu: it skips the warning about scheduled reports, but still asks about
+  unsaved changes, and the user can say no there. The installer never ends the program
+  by force. If the program does not quit within thirty seconds, the user is asked to
+  close it and click Retry. A copy older than `--quit` only comes to the front, so
+  upgrading from it needs that one manual step. A silent install stops instead of
+  asking. `Akhsia.exe --quit` with nothing running does nothing and does not start the
+  program.
+- Explorer may have the thumbnail handler loaded; the installer renames that file out
+  of the way and removes it at the next restart.
+- The uninstaller asks one question: whether to remove the preferences, saved
+  connections, scheduled jobs and other application data too (`%APPDATA%\Akhsia` and
+  `%LOCALAPPDATA%\Akhsia`). The default is no, and a silent uninstall keeps them. The
+  user's reports and exports are never removed.
 
 Before distributing either platform, validate opening a report from Explorer or
 Finder with the app closed and already running, Unicode paths, translations,

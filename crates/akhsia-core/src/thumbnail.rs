@@ -4,8 +4,9 @@
 //! the file manager asked for. Nothing is drawn, and nothing here needs a window or the rest of the program, so the
 //! file managers can ask for many thumbnails in a row without starting the application.
 //!
-//! The thumbnailer program and the application share this file, and each uses part of it.
-#![allow(dead_code)]
+//! The thumbnailer of each operating system and the application share this file, and each uses part of it. A
+//! thumbnailer asks for the form its platform wants: [`thumbnail_png`] for a PNG file, [`thumbnail_rgba_from_bytes`]
+//! for pixels that become a bitmap, or [`preview_image_from_bytes`] for the picture as it was saved.
 
 use std::fmt;
 use std::io::Cursor;
@@ -19,13 +20,13 @@ use serde::Deserialize;
 use crate::akh_wrapper::{self, AKH_FLAG_TEMPLATE};
 
 /// The largest thumbnail that is made, in pixels on a side.
-pub(crate) const MAX_SIZE: u32 = 4096;
+pub const MAX_SIZE: u32 = 4096;
 /// A preview larger than this on a side is not a preview this program saved, and is not decoded.
 const MAX_PREVIEW_SIDE: u32 = 8192;
 
 /// Why no thumbnail was made.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum ThumbnailError {
+pub enum ThumbnailError {
     /// The file could not be read as a report file.
     Unreadable(String),
     /// The file is not a report: it is a page set template.
@@ -62,21 +63,37 @@ struct Preview {
 
 /// Makes a PNG thumbnail of the report file at `path` that fits within `size` pixels on a side, with its proportions
 /// kept. A preview that is smaller already is not enlarged.
-pub(crate) fn thumbnail_png(path: &Path, size: u32) -> Result<Vec<u8>, ThumbnailError> {
+pub fn thumbnail_png(path: &Path, size: u32) -> Result<Vec<u8>, ThumbnailError> {
     encode_png(&fit(&preview_image(path)?, size))
+}
+
+/// A thumbnail as pixels: 8 bits each of red, green, blue and alpha (not premultiplied), row by row from the top left.
+#[derive(Debug, PartialEq, Eq)]
+pub struct RgbaThumbnail {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u8>,
+}
+
+/// Makes a thumbnail of a report file, given as its bytes, that fits within `size` pixels on a side, as pixels. This
+/// is what a thumbnail handler that is given a stream needs: nothing is written to disk on the way.
+pub fn thumbnail_rgba_from_bytes(file: &[u8], size: u32) -> Result<RgbaThumbnail, ThumbnailError> {
+    let picture = fit(&preview_image_from_bytes(file)?, size).to_rgba8();
+    let (width, height) = picture.dimensions();
+    Ok(RgbaThumbnail { width, height, pixels: picture.into_raw() })
 }
 
 /// The preview that is saved in the report file at `path`, as it was saved.
 ///
 /// The picture is handed out as pixels, so that whoever needs it can turn it into what its platform asks for: a PNG
 /// file, a bitmap handle, or a Quick Look image.
-pub(crate) fn preview_image(path: &Path) -> Result<DynamicImage, ThumbnailError> {
+pub fn preview_image(path: &Path) -> Result<DynamicImage, ThumbnailError> {
     let bytes = std::fs::read(path).map_err(|error| ThumbnailError::Unreadable(error.to_string()))?;
     preview_image_from_bytes(&bytes)
 }
 
 /// The same from the bytes of a report file, such as a stream that a file manager hands over.
-pub(crate) fn preview_image_from_bytes(file: &[u8]) -> Result<DynamicImage, ThumbnailError> {
+pub fn preview_image_from_bytes(file: &[u8]) -> Result<DynamicImage, ThumbnailError> {
     let file = akh_wrapper::read_unversioned_akh_bytes(file).map_err(|error| ThumbnailError::Unreadable(format!("{error:?}")))?;
     if file.flags & AKH_FLAG_TEMPLATE != 0 {
         return Err(ThumbnailError::NotAReport);
@@ -85,7 +102,7 @@ pub(crate) fn preview_image_from_bytes(file: &[u8]) -> Result<DynamicImage, Thum
 }
 
 /// The same from the JSON that a report file holds.
-pub(crate) fn preview_image_from_payload(payload: &[u8]) -> Result<DynamicImage, ThumbnailError> {
+pub fn preview_image_from_payload(payload: &[u8]) -> Result<DynamicImage, ThumbnailError> {
     let json = std::str::from_utf8(payload).map_err(|error| ThumbnailError::Unreadable(error.to_string()))?;
     let json = json.strip_prefix('\u{feff}').unwrap_or(json);
     let report: ReportFile = serde_json::from_str(json).map_err(|error| ThumbnailError::Unreadable(error.to_string()))?;
@@ -100,12 +117,12 @@ pub(crate) fn preview_image_from_payload(payload: &[u8]) -> Result<DynamicImage,
 }
 
 /// The same as [`thumbnail_png`], from the JSON that a report file holds.
-pub(crate) fn thumbnail_from_payload(payload: &[u8], size: u32) -> Result<Vec<u8>, ThumbnailError> {
+pub fn thumbnail_from_payload(payload: &[u8], size: u32) -> Result<Vec<u8>, ThumbnailError> {
     encode_png(&fit(&preview_image_from_payload(payload)?, size))
 }
 
 /// Decodes a PNG that was saved as a preview.
-pub(crate) fn decode_png(bytes: &[u8]) -> Result<DynamicImage, ThumbnailError> {
+pub fn decode_png(bytes: &[u8]) -> Result<DynamicImage, ThumbnailError> {
     let bad = |error: image::ImageError| ThumbnailError::BadPreview(error.to_string());
     // The size is read before the picture is decoded, so that a false one cannot take up the memory.
     let (width, height) = image::ImageReader::with_format(Cursor::new(bytes), ImageFormat::Png)
@@ -119,14 +136,14 @@ pub(crate) fn decode_png(bytes: &[u8]) -> Result<DynamicImage, ThumbnailError> {
 
 /// Scales a picture down to fit within `size` pixels on a side, with its proportions kept. A picture that fits is
 /// not enlarged.
-pub(crate) fn fit(picture: &DynamicImage, size: u32) -> DynamicImage {
+pub fn fit(picture: &DynamicImage, size: u32) -> DynamicImage {
     let size = size.clamp(1, MAX_SIZE);
     let (width, height) = picture.dimensions();
     if width > size || height > size { picture.resize(size, size, FilterType::Lanczos3) } else { picture.clone() }
 }
 
 /// Encodes a picture as a PNG.
-pub(crate) fn encode_png(picture: &DynamicImage) -> Result<Vec<u8>, ThumbnailError> {
+pub fn encode_png(picture: &DynamicImage) -> Result<Vec<u8>, ThumbnailError> {
     let mut out = Cursor::new(Vec::new());
     picture.write_to(&mut out, ImageFormat::Png).map_err(|error| ThumbnailError::BadPreview(error.to_string()))?;
     Ok(out.into_inner())
@@ -243,6 +260,11 @@ mod tests {
         // Reading from bytes is the same as reading from the file, and handles a report saved without the wrapper too.
         assert_eq!(preview_image_from_bytes(report_with(&png(8, 8)).as_bytes()).unwrap().dimensions(), (8, 8));
         assert!(preview_image_from_bytes(b"").is_err());
+        let rgba = thumbnail_rgba_from_bytes(&bytes, 20).unwrap();
+        assert_eq!((rgba.width, rgba.height), (20, 15));
+        assert_eq!(rgba.pixels.len(), 20 * 15 * 4, "four bytes a pixel");
+        assert_eq!(&rgba.pixels[..4], &[200, 30, 30, 255], "straight RGBA, as the preview was saved");
+        assert!(thumbnail_rgba_from_bytes(b"not a report", 20).is_err());
         assert_eq!(fit(&from_path, 20).dimensions(), (20, 15));
         assert_eq!(fit(&from_path, 100).dimensions(), (40, 30));
         std::fs::remove_dir_all(dir).unwrap();

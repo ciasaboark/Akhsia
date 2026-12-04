@@ -87,8 +87,6 @@ pub(crate) fn action_state_for_state(state: &AppState) -> ReportViewActionState 
 
 /// Maximum dimension used for in-memory report previews.
 const REPORT_PREVIEW_MAX_DIMENSION_PX: i32 = 512;
-/// Maximum dimension used for PNG previews embedded into report files.
-const REPORT_PREVIEW_DISK_MAX_DIMENSION_PX: i32 = 256;
 /// Re-captures the visible report viewport often enough for preview switching UIs.
 const REPORT_PREVIEW_CAPTURE_INTERVAL_MS: u64 = 2_000;
 /// Short delay that lets GTK finish drawing a rebuilt report before snapshotting it.
@@ -861,17 +859,10 @@ impl WorkspaceHostComponent {
             source_height,
             REPORT_PREVIEW_MAX_DIMENSION_PX,
         )?;
-        let disk_preview_size = scaled_preview_dimensions(
-            source_width,
-            source_height,
-            REPORT_PREVIEW_DISK_MAX_DIMENSION_PX,
-        )?;
         let native = report_viewport.native()?;
         let renderer = native.renderer()?;
         let paintable = gtk::WidgetPaintable::new(Some(&report_viewport));
         let texture = render_paintable_to_texture(&renderer, &paintable, preview_size)?;
-        let disk_texture = render_paintable_to_texture(&renderer, &paintable, disk_preview_size)?;
-        let disk_png = disk_texture.save_to_png_bytes().as_ref().to_vec();
 
         Some((
             active_report.id,
@@ -879,10 +870,7 @@ impl WorkspaceHostComponent {
                 texture,
                 width: preview_size.width,
                 height: preview_size.height,
-                disk_width: disk_preview_size.width,
-                disk_height: disk_preview_size.height,
                 captured_at: SystemTime::now(),
-                disk_png,
             },
         ))
     }

@@ -189,11 +189,7 @@ pub(crate) fn show(
     let fixed_timezone = Choice::new(&timezone_card, "Fixed timezone", &zone_options);
     fixed_timezone.row.set_enable_search(true);
     fixed_timezone.row.set_search_match_mode(gtk::StringFilterMatchMode::Substring);
-    let local_zone = glib::TimeZone::local().identifier().to_string();
-    if !fixed_timezone.set_active_id(Some(&local_zone)) {
-        fixed_timezone.append(Some(&local_zone), &local_zone);
-        fixed_timezone.set_active_id(Some(&local_zone));
-    }
+    preselect_local_timezone(&fixed_timezone, &glib::TimeZone::local().identifier());
     let zone_help = gtk::Button::from_icon_name("help-about-symbolic");
     zone_help.set_tooltip_text(Some("Explain time zones"));
     zone_help.add_css_class("flat");
@@ -869,7 +865,7 @@ impl Editor {
     /// Uses the bundled named-zone rules for both validation and preview conversion.
     fn selected_timezone(&self) -> Result<ScheduleTimezone, String> {
         if self.timezone.active_id().as_deref() == Some("local") { return Ok(ScheduleTimezone::local()); }
-        ScheduleTimezone::parse(&self.fixed_timezone.active_id().ok_or("Choose a fixed timezone")?)
+        ScheduleTimezone::parse(&chosen_timezone(&self.fixed_timezone)?)
     }
     /// Restores a captured basis even after the computer has moved to a different timezone.
     fn select_fixed_timezone(&self, timezone: &str) {
@@ -919,7 +915,7 @@ impl Editor {
         let rule = if self.timezone.active_id().as_deref() == Some("local") {
             ScheduleRule::CronLocal { expression: cron }
         } else {
-            let timezone = self.fixed_timezone.active_id().ok_or("Choose a fixed timezone")?;
+            let timezone = chosen_timezone(&self.fixed_timezone)?;
             if let Some(offset_seconds) = timezone.strip_prefix("offset:").and_then(|value| value.parse::<i32>().ok()) {
                 ScheduleRule::CronFixedOffset { expression: cron, offset_seconds }
             } else if timezone == "UTC" {
@@ -1537,50 +1533,46 @@ mod numeric_tests {
     }
 }
 
-/// Uses today's selected time as the cadence origin, without postponing elapsed times.
-/// Retains an existing cadence when neither its period nor displayed start changed.
-fn interval_anchor(now: &glib::DateTime, hour: u32, minute: u32, seconds: i64, previous: Option<&ScheduleRule>) -> Result<i64, String> {
-    let zone = now.timezone();
-    let today = glib::DateTime::new(&zone, now.year(), now.month(), now.day_of_month(), hour as i32, minute as i32, 0.0).map_err(|error| error.to_string())?;
-    if let Some(ScheduleRule::Interval { seconds: old_seconds, anchor }) = previous {
-        let old = glib::DateTime::from_unix_utc(*anchor).and_then(|date| date.to_timezone(&zone)).map_err(|error| error.to_string())?;
-        // A future-day anchor from the old editor is repaired when saved. An
-        // unchanged historical anchor stays intact for intervals not dividing a day.
-        if *old_seconds == seconds && old.hour() == hour as i32 && old.minute() == minute as i32 && *anchor <= today.to_unix() {
-            return Ok(*anchor);
-        }
-    }
-    Ok(today.to_unix())
+/// Starts the fixed timezone list at the computer's own zone. A zone whose name the scheduler does not understand,
+/// which is what Windows gives, is not offered: the list asks for a choice instead, with an entry that has no zone
+/// behind it, because a combo row cannot be left with nothing selected.
+fn preselect_local_timezone(choice: &Choice, local_zone: &str) {
+    if choice.set_active_id(Some(local_zone)) { return; }
+    let (id, text) = if ScheduleTimezone::parse(local_zone).is_ok() {
+        (local_zone, local_zone)
+    } else {
+        ("", "Choose a timezone…")
+    };
+    choice.append(Some(id), text);
+    choice.set_active_id(Some(id));
+}
+
+/// The zone picked in the fixed timezone list.
+fn chosen_timezone(choice: &Choice) -> Result<String, String> {
+    choice.active_id().filter(|id| !id.is_empty()).ok_or_else(|| "Choose a fixed timezone".into())
 }
 
 #[cfg(test)]
-mod interval_anchor_tests {
+mod fixed_timezone_tests {
     use super::*;
-    /// Saving after the selected minute must continue today's cadence, including midnight boundaries.
-    #[test]
-    fn elapsed_start_does_not_postpone_until_tomorrow() {
-        for zone in ["UTC", "America/New_York", "Asia/Kathmandu"] {
-            let zone = glib::TimeZone::from_identifier(Some(zone)).unwrap();
-            for (hour, minute, expected_delay) in [(22, 55, 60), (0, 0, 60), (23, 40, 60)] {
-                let now = glib::DateTime::new(&zone, 2026, 11, 17, 23, 40, 0.0).unwrap();
-                let anchor = interval_anchor(&now, hour, minute, 60, None).unwrap();
-                let rule = ScheduleRule::Interval { seconds: 60, anchor };
-                assert_eq!(rule.next_after(now.to_unix()).unwrap(), Some(now.to_unix() + expected_delay), "An elapsed start must never defer a one-minute schedule to the next day");
-            }
-        }
-    }
-    /// A start later today is intentional, while old erroneous tomorrow anchors repair on save.
-    #[test]
-    fn future_start_and_saved_cadence_are_preserved_correctly() {
-        let now = glib::DateTime::from_iso8601("2026-11-17T23:40:00Z", None).unwrap();
-        let today = interval_anchor(&now, 22, 55, 60, None).unwrap();
-        let broken = ScheduleRule::Interval { seconds: 60, anchor: today + 86400 };
-        assert_eq!(interval_anchor(&now, 22, 55, 60, Some(&broken)).unwrap(), today);
-        let old = ScheduleRule::Interval { seconds: 1020, anchor: today - 86400 };
-        assert_eq!(interval_anchor(&now, 22, 55, 1020, Some(&old)).unwrap(), today - 86400, "Unchanged 17-minute schedules must retain their phase across days");
-        assert_eq!(interval_anchor(&now, 22, 56, 1020, Some(&old)).unwrap(), today + 60, "Editing the start time must update the cadence");
-        let future = interval_anchor(&now, 23, 50, 60, None).unwrap();
-        assert_eq!(ScheduleRule::Interval { seconds: 60, anchor: future }.next_after(now.to_unix()).unwrap(), Some(now.to_unix() + 600));
+    /// Whatever the list starts at must be a zone the scheduler accepts, or else plainly ask for one.
+    #[gtk::test]
+    fn a_local_zone_name_that_the_scheduler_cannot_use_is_not_preselected() {
+        let parent = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let options = [("Africa/Abidjan", "Africa/Abidjan"), ("America/New_York", "America/New_York")];
+        let usable = Choice::new(&parent, "Fixed timezone", &options);
+        preselect_local_timezone(&usable, "America/New_York");
+        assert_eq!(usable.active_id().as_deref(), Some("America/New_York"));
+        // A name outside the list that the scheduler still understands is added, as before.
+        preselect_local_timezone(&usable, "+05:45");
+        assert_eq!(usable.active_id().as_deref(), Some("+05:45"));
+        // Windows names its zones in its own way, which the scheduler does not understand.
+        let unusable = Choice::new(&parent, "Fixed timezone", &options);
+        preselect_local_timezone(&unusable, "Eastern Standard Time");
+        assert_eq!(unusable.active_id(), Some(String::new()), "nothing may stand in for a choice that was not made");
+        assert_eq!(chosen_timezone(&unusable), Err("Choose a fixed timezone".into()));
+        assert!(unusable.set_active_id(Some("America/New_York")));
+        assert_eq!(chosen_timezone(&unusable), Ok("America/New_York".into()));
     }
 }
 

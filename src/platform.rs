@@ -161,8 +161,120 @@ pub(crate) fn escape_gdk_pixbuf_cache_path(path: &str) -> String {
         .replace('\r', "\\r")
 }
 
+/// The longest path, in characters, that Windows takes without the `\\?\` prefix (`MAX_PATH`, which counts the end).
+const WINDOWS_MAX_PLAIN_PATH: usize = 260;
+
+/// The plain form of a Windows extended-length path, as a person writes it: `\\?\C:\Users\me` is `C:\Users\me`, and
+/// `\\?\UNC\server\share\x` is `\\server\share\x`. `None` when the text is not an extended-length path, or when it
+/// cannot be written plainly: a path of 260 characters or more, or one with a name that only the extended form allows,
+/// such as one that ends in a dot or a space, or is a device name like `CON`.
+///
+/// This works on the text, so that it can be tested on every system.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn simplify_extended_path(text: &str) -> Option<String> {
+    let rest = text.strip_prefix(r"\\?\")?;
+    let (plain, names) = if let Some(unc) = rest.strip_prefix(r"UNC\") {
+        // The server and the share are not names of files, and are left as they are.
+        let mut parts = unc.splitn(3, '\\');
+        let (server, share, below) = (parts.next()?, parts.next()?, parts.next().unwrap_or(""));
+        if server.is_empty() || share.is_empty() {
+            return None;
+        }
+        (format!(r"\\{unc}"), below.to_string())
+    } else {
+        let bytes = rest.as_bytes();
+        let drive = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+        if !drive || (bytes.len() > 2 && bytes[2] != b'\\') {
+            return None;
+        }
+        (rest.to_string(), rest[2..].trim_start_matches('\\').to_string())
+    };
+    if plain.chars().count() >= WINDOWS_MAX_PLAIN_PATH {
+        return None;
+    }
+    let plain_name = |name: &str| {
+        if name.is_empty() {
+            return true;
+        }
+        let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
+        let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+            || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.as_bytes()[3].is_ascii_digit());
+        !(device
+            || name.ends_with('.')
+            || name.ends_with(' ')
+            || name.contains(['<', '>', ':', '"', '|', '?', '*', '/']))
+    };
+    names.split('\\').all(plain_name).then_some(plain)
+}
+
+/// A path as a person writes it, for showing and for handing to other programs: without the `\\?\` that Windows
+/// puts on the paths it makes absolute, when the path can be written without it. Other systems keep the path as it is.
+pub(crate) fn simplify_path(path: &std::path::Path) -> std::path::PathBuf {
+    #[cfg(windows)]
+    if let Some(plain) = path.to_str().and_then(simplify_extended_path) {
+        return std::path::PathBuf::from(plain);
+    }
+    path.to_path_buf()
+}
+
 #[cfg(test)]
 mod tests {
+    use super::simplify_extended_path as simplify;
+
+    #[test]
+    fn a_drive_path_loses_its_extended_prefix() {
+        assert_eq!(simplify(r"\\?\C:\Users\Jonathan Nelson\Documents\Report1 (9).xlsx").as_deref(), Some(r"C:\Users\Jonathan Nelson\Documents\Report1 (9).xlsx"));
+        assert_eq!(simplify(r"\\?\d:\").as_deref(), Some(r"d:\"));
+        assert_eq!(simplify(r"\\?\C:").as_deref(), Some("C:"));
+    }
+
+    #[test]
+    fn a_network_path_becomes_a_plain_network_path() {
+        assert_eq!(simplify(r"\\?\UNC\server\share\folder\file.csv").as_deref(), Some(r"\\server\share\folder\file.csv"));
+        assert_eq!(simplify(r"\\?\UNC\server\share").as_deref(), Some(r"\\server\share"));
+        assert_eq!(simplify(r"\\?\UNC\server"), None, "there is no share");
+    }
+
+    #[test]
+    fn what_is_not_an_extended_path_is_left_alone() {
+        for text in [r"C:\Users\me", r"\\server\share\x", r"/home/me", "", r"\\.\COM1", r"\\?\Volume{1234}\x", r"\\?\C:file"] {
+            assert_eq!(simplify(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_path_that_only_the_extended_form_can_hold_keeps_it() {
+        let long = format!(r"\\?\C:\{}", "a".repeat(300));
+        assert_eq!(simplify(&long), None, "too long for a plain path");
+        let just_fits = format!(r"\\?\C:\{}", "a".repeat(250));
+        assert!(simplify(&just_fits).is_some());
+        for name in ["trailing.", "trailing ", "CON", "con.txt", "NUL", "COM1", "lpt9.log", "a:b", "what?", "a*b"] {
+            assert_eq!(simplify(&format!(r"\\?\C:\dir\{name}")), None, "{name}");
+        }
+        // Names that only look like device names are fine.
+        assert!(simplify(r"\\?\C:\dir\CONSOLE.txt").is_some());
+        assert!(simplify(r"\\?\C:\dir\COM10").is_some());
+    }
+
+    /// Only Windows paths are changed. On other systems `\\?\C:\x` is an ordinary, if odd, file name.
+    #[cfg(not(windows))]
+    #[test]
+    fn paths_are_never_changed_outside_windows() {
+        for text in [r"\\?\C:\Users\me\file.xlsx", r"\\?\UNC\server\share\x", "/home/me/Report (1).xlsx", "relative/path"] {
+            assert_eq!(super::simplify_path(std::path::Path::new(text)), std::path::PathBuf::from(text), "{text}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_path_made_absolute_by_windows_is_shown_plainly() {
+        let canonical = std::env::temp_dir().canonicalize().unwrap();
+        assert!(canonical.to_string_lossy().starts_with(r"\\?\"), "this is where the prefix comes from");
+        let plain = super::simplify_path(&canonical);
+        assert!(!plain.to_string_lossy().starts_with(r"\\?\"));
+        assert_eq!(plain.canonicalize().unwrap(), canonical, "and it is the same place");
+    }
+
     /// Simultaneous launches must expose only a complete cache, and each writer
     /// must clean up its own sibling file even when another writer wins the race.
     #[test]

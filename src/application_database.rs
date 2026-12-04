@@ -221,7 +221,13 @@ fn sqlite_url(path: &Path) -> Result<String, String> {
         .ok_or("Application database path is not valid Unicode")?;
     let mut url = String::from("sqlite://");
     for byte in path.bytes() {
-        if byte.is_ascii_alphanumeric() || b"/-_.:\\".contains(&byte) {
+        /*
+         * ':' and '\' must be quoted too. sea-orm validates the string with a
+         * strict URL parser first, which reads an unquoted Windows path such as
+         * `C:\Users\...` as host "C" plus an invalid port. sqlx percent-decodes
+         * the remainder, so the original filename is still recovered.
+         */
+        if byte.is_ascii_alphanumeric() || b"/-_.".contains(&byte) {
             url.push(char::from(byte));
         } else {
             use std::fmt::Write;
@@ -449,6 +455,23 @@ mod tests {
                 // a different directory and silently opening a different database.
                 assert!(directory.join("application.sqlite").is_file());
                 std::fs::remove_dir_all(directory).unwrap();
+            });
+    }
+
+    /// Windows profile folders contain a drive letter, backslashes and often spaces
+    /// ("C:\Users\Jane Doe\..."). The connection URL must survive all of them.
+    #[test]
+    fn opens_a_database_in_a_folder_with_spaces() {
+        relm4::tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(async {
+                let directory = std::env::temp_dir()
+                    .join(format!("akhsia user with spaces {}", uuid::Uuid::new_v4()))
+                    .join("Local Data");
+                let database = ApplicationDatabase::open(&directory).await.unwrap();
+                database.close().await.unwrap();
+                assert!(directory.join("application.sqlite").is_file());
+                std::fs::remove_dir_all(directory.parent().unwrap()).unwrap();
             });
     }
 

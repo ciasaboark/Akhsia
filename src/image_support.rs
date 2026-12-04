@@ -400,7 +400,8 @@ pub(crate) fn get_image_display_path(
             if let (Some(report_dir), Ok(relative)) = (report_path.and_then(Path::parent), path.to_path_buf()) {
                 let resolved = report_dir.join(relative);
                 if let Ok(rel) = resolved.strip_prefix(report_dir) {
-                    return format!("./{}", rel.display());
+                    // The separator after the dot is this system's, like those inside the path.
+                    return format!(".{}{}", std::path::MAIN_SEPARATOR, rel.display());
                 }
             }
             path.display_string()
@@ -765,7 +766,7 @@ mod tests {
             components: vec!["images".into(), "photo.png".into()],
         };
         let display_path = get_image_display_path(&source_path, Some(report_path));
-        assert_eq!(display_path, "./images/photo.png");
+        assert_eq!(display_path, if cfg!(windows) { r".\images\photo.png" } else { "./images/photo.png" });
     }
 
     /// Confirms image link mode preserves selected absolute path.

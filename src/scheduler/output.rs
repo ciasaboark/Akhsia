@@ -125,9 +125,13 @@ pub(crate) fn publish_export(
     writer: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<Option<PathBuf>, String> {
     validate_filename(filename)?;
-    let folder = folder
-        .canonicalize()
-        .map_err(|e| format!("Unable to open export folder: {e}"))?;
+    // Windows makes the path absolute with a `\\?\` in front, which is not how anyone writes it and which is shown
+    // to the user and stored with the run. The plain form names the same place.
+    let folder = crate::platform::simplify_path(
+        &folder
+            .canonicalize()
+            .map_err(|e| format!("Unable to open export folder: {e}"))?,
+    );
     if !folder.is_dir() {
         return Err("Export destination must be a folder.".into());
     }

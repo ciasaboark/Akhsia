@@ -131,6 +131,10 @@ impl ApplicationServices {
             return;
         }
         if let Some(window) = self.main_window.upgrade() {
+            // Showing and presenting are not enough for a window the user minimized or sent to the tray: it has to be
+            // brought back first, or it only blinks in the taskbar.
+            window.set_visible(true);
+            window.unminimize();
             window.present();
         }
     }

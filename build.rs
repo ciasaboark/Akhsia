@@ -24,8 +24,36 @@ const TEXT_DOMAIN: &str = "akhsia";
 /// Placeholder value embedded into normal development builds.
 const DEV_BUILD_VALUE: &str = "dev";
 
+/// Embeds the Windows version information, which the shell and the system print dialog
+/// read to name the application. Other platforms have nothing to embed.
+#[cfg(windows)]
+fn embed_windows_version_info() {
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
+    let mut resource = winresource::WindowsResource::new();
+    // The icon of the program, which Explorer, the taskbar and the Start menu shortcut show. Made from the PNG icons
+    // by scripts\make-windows-icon.ps1.
+    println!("cargo:rerun-if-changed=packaging/icons/akhsia.ico");
+    resource.set_icon("packaging/icons/akhsia.ico");
+    resource
+        .set("FileDescription", "Akhsia")
+        .set("ProductName", "Akhsia")
+        .set("InternalName", "akhsia")
+        .set("OriginalFilename", "akhsia.exe")
+        .set("CompanyName", "Phobotic");
+    if let Err(error) = resource.compile() {
+        // A missing resource compiler must not stop the build; the exe just lacks the details.
+        println!("cargo:warning=Windows version information was not embedded: {error}");
+    }
+}
+
+#[cfg(not(windows))]
+fn embed_windows_version_info() {}
+
 /// Compiles and verifies gettext catalogs as part of the Rust build.
 fn main() {
+    embed_windows_version_info();
     let manifest_dir =
         PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is set by Cargo"));
     let target_dir = target_dir(&manifest_dir);

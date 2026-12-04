@@ -38,6 +38,9 @@ mod imp {
         pub profile_id: std::cell::Cell<Option<u64>>,
         /// Shared schema editing context.
         pub(crate) context: std::cell::RefCell<Option<SchemaUiContext>>,
+        /// Called just before discovery so it sees what is typed in the dialog, not
+        /// only what was saved.
+        pub(crate) before_refresh: std::rc::Rc<std::cell::RefCell<Option<Box<dyn Fn()>>>>,
     }
 
     #[glib::object_subclass]
@@ -164,7 +167,11 @@ impl AkhConnectionSchemaEditor {
             let select_all_button = imp.select_all_button.clone();
             let select_none_button = imp.select_none_button.clone();
             let profile_id = imp.profile_id.clone();
+            let before_refresh = imp.before_refresh.clone();
             imp.refresh_button.connect_clicked(move |_| {
+                if let Some(hook) = before_refresh.borrow().as_ref() {
+                    hook();
+                }
                 let context_borrowed = context.borrow();
                 let context_ref = context_borrowed.as_ref().unwrap();
                 refresh_found_schemas(
@@ -182,6 +189,12 @@ impl AkhConnectionSchemaEditor {
         obj
     }
 
+    /// Sets a callback that runs before every discovery, so the draft profile can be
+    /// brought up to date with the unsaved connection fields.
+    pub(crate) fn set_before_refresh<F: Fn() + 'static>(&self, hook: F) {
+        self.imp().before_refresh.replace(Some(Box::new(hook)));
+    }
+
     /// Starts lazy schema discovery when it has not already been attempted.
     pub(crate) fn refresh_if_needed(&self) {
         let imp = self.imp();
@@ -195,6 +208,9 @@ impl AkhConnectionSchemaEditor {
     /// Starts schema discovery immediately.
     pub(crate) fn refresh(&self) {
         let imp = self.imp();
+        if let Some(hook) = imp.before_refresh.borrow().as_ref() {
+            hook();
+        }
         let context_borrowed = imp.context.borrow();
         let context_ref = context_borrowed.as_ref().unwrap();
         refresh_found_schemas(

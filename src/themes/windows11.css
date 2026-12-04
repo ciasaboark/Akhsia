@@ -1,0 +1,256 @@
+/* Windows 11 (Fluent, light). Original CSS written for Akhsia. */
+
+/* ---- Palette: overrides libadwaita's named colors ---- */
+@define-color accent_bg_color #0067c0;
+@define-color accent_fg_color #ffffff;
+@define-color accent_color #005a9e;
+@define-color destructive_bg_color #c42b1c;
+@define-color destructive_fg_color #ffffff;
+@define-color success_bg_color #0f7b0f;
+@define-color warning_bg_color #9d5d00;
+@define-color error_bg_color #c42b1c;
+@define-color window_bg_color #f3f3f3;
+@define-color window_fg_color #1a1a1a;
+@define-color view_bg_color #ffffff;
+@define-color view_fg_color #1a1a1a;
+@define-color headerbar_bg_color #f3f3f3;
+@define-color headerbar_fg_color #1a1a1a;
+@define-color headerbar_backdrop_color #f3f3f3;
+@define-color headerbar_border_color rgba(0, 0, 0, 0.08);
+@define-color headerbar_shade_color rgba(0, 0, 0, 0.08);
+@define-color sidebar_bg_color #eeeeee;
+@define-color sidebar_fg_color #1a1a1a;
+@define-color sidebar_backdrop_color #eeeeee;
+@define-color card_bg_color #fbfbfb;
+@define-color card_fg_color #1a1a1a;
+@define-color card_shade_color rgba(0, 0, 0, 0.06);
+@define-color dialog_bg_color #f3f3f3;
+@define-color dialog_fg_color #1a1a1a;
+@define-color popover_bg_color #fcfcfc;
+@define-color popover_fg_color #1a1a1a;
+@define-color shade_color rgba(0, 0, 0, 0.08);
+
+/* ---- Type ---- */
+window, popover, tooltip {
+  font-family: "Segoe UI Variable Text", "Segoe UI", sans-serif;
+}
+
+/* ---- Buttons ---- */
+button {
+  min-height: 30px;
+  min-width: 24px;
+  padding: 0 12px;
+  border-radius: 4px;
+  font-weight: normal;
+  color: #1a1a1a;
+  background-color: #fdfdfd;
+  background-image: none;
+  border: 1px solid rgba(0, 0, 0, 0.07);
+  border-bottom-color: rgba(0, 0, 0, 0.2);
+  box-shadow: none;
+}
+button:hover { background-color: #f6f6f6; }
+button:active, button:checked {
+  background-color: #f0f0f0;
+  color: rgba(26, 26, 26, 0.65);
+  border-color: rgba(0, 0, 0, 0.07);
+}
+button:disabled { background-color: #f9f9f9; color: rgba(26, 26, 26, 0.36); border-color: rgba(0, 0, 0, 0.05); filter: none; }
+button.image-button, button.text-button.image-button { padding: 0 6px; min-width: 32px; }
+button.flat, headerbar button, toolbar button {
+  background-color: transparent;
+  border-color: transparent;
+}
+button.flat:hover, headerbar button:hover, toolbar button:hover { background-color: rgba(0, 0, 0, 0.056); }
+button.flat:active, headerbar button:active, toolbar button:active,
+button.flat:checked, headerbar button:checked, toolbar button:checked { background-color: rgba(0, 0, 0, 0.037); }
+button.suggested-action {
+  color: #ffffff;
+  background-color: #0067c0;
+  border-color: rgba(255, 255, 255, 0.08);
+  border-bottom-color: rgba(0, 0, 0, 0.4);
+}
+button.suggested-action:hover { background-color: #1975c5; }
+button.suggested-action:active, button.suggested-action:checked { background-color: #3183ca; color: rgba(255, 255, 255, 0.7); }
+button.suggested-action:disabled { background-color: rgba(0, 0, 0, 0.22); color: #ffffff; }
+button.destructive-action { color: #ffffff; background-color: #c42b1c; border-color: rgba(255, 255, 255, 0.08); border-bottom-color: rgba(0, 0, 0, 0.4); }
+button.destructive-action:hover { background-color: #b02418; }
+button.destructive-action:active { background-color: #9c2015; }
+button:focus-visible { outline: 2px solid #1a1a1a; outline-offset: 1px; }
+
+/* ---- Text entry ---- */
+entry, spinbutton {
+  min-height: 30px;
+  padding: 0 10px;
+  border-radius: 4px;
+  color: #1a1a1a;
+  background-color: #fbfbfb;
+  background-image: none;
+  border: 1px solid rgba(0, 0, 0, 0.07);
+  border-bottom: 1px solid rgba(0, 0, 0, 0.55);
+  box-shadow: none;
+}
+entry:hover, spinbutton:hover { background-color: #f6f6f6; }
+entry:focus-within, spinbutton:focus-within {
+  background-color: #ffffff;
+  border-bottom: 2px solid #0067c0;
+  outline: none;
+}
+entry:disabled, spinbutton:disabled { background-color: rgba(249, 249, 249, 0.5); color: rgba(26, 26, 26, 0.36); }
+spinbutton entry { border: none; background: transparent; min-height: 0; box-shadow: none; }
+spinbutton button { min-height: 0; border-radius: 3px; }
+entry selection, textview selection, text selection { background-color: #0067c0; color: #ffffff; }
+textview, textview text { background-color: #ffffff; color: #1a1a1a; }
+
+/* ---- Checks, radios ---- */
+check, radio {
+  min-width: 18px;
+  min-height: 18px;
+  padding: 0;
+  margin: 2px;
+  background-color: #fdfdfd;
+  background-image: none;
+  border: 1px solid #8a8a8a;
+  box-shadow: none;
+  color: #ffffff;
+}
+check { border-radius: 4px; }
+radio { border-radius: 100px; }
+check:hover, radio:hover { background-color: #f3f3f3; }
+check:checked, check:indeterminate, radio:checked {
+  background-color: #0067c0;
+  border-color: #0067c0;
+  color: #ffffff;
+}
+check:checked:hover, radio:checked:hover { background-color: #1975c5; border-color: #1975c5; }
+radio:checked { -gtk-icon-source: none; background-image: radial-gradient(circle, #ffffff 0, #ffffff 4px, transparent 4.5px); }
+check:disabled, radio:disabled { opacity: 0.4; }
+
+/* ---- Switch ---- */
+switch {
+  min-width: 40px;
+  min-height: 20px;
+  border-radius: 100px;
+  background-color: transparent;
+  background-image: none;
+  border: 1px solid #5c5c5c;
+  box-shadow: none;
+}
+switch:hover { background-color: rgba(0, 0, 0, 0.04); }
+switch:checked { background-color: #0067c0; border-color: #0067c0; }
+switch:checked:hover { background-color: #1975c5; }
+switch slider {
+  min-width: 12px;
+  min-height: 12px;
+  margin: 3px;
+  border-radius: 100px;
+  background-color: #5c5c5c;
+  background-image: none;
+  border: none;
+  box-shadow: none;
+}
+switch:checked slider { background-color: #ffffff; }
+
+/* ---- Scale ---- */
+scale trough { min-height: 4px; min-width: 4px; border-radius: 100px; background-color: #868686; border: none; box-shadow: none; }
+scale highlight { background-color: #0067c0; border-radius: 100px; border: none; }
+scale slider {
+  min-width: 18px;
+  min-height: 18px;
+  margin: -8px;
+  border-radius: 100px;
+  border: 1px solid rgba(0, 0, 0, 0.1);
+  background-color: #ffffff;
+  background-image: radial-gradient(circle, #0067c0 0, #0067c0 4px, #ffffff 4.5px);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+}
+
+/* ---- Progress ---- */
+progressbar trough { min-height: 3px; border-radius: 100px; background-color: #868686; border: none; }
+progressbar progress { min-height: 3px; border-radius: 100px; background-color: #0067c0; border: none; }
+
+/* ---- Lists and frames ---- */
+list, listview, columnview { background-color: #ffffff; color: #1a1a1a; }
+row, listview > row { border-radius: 4px; }
+row:hover { background-color: rgba(0, 0, 0, 0.04); }
+row:selected, row:selected:hover { background-color: rgba(0, 0, 0, 0.06); color: #1a1a1a; }
+frame, .frame { border: 1px solid rgba(0, 0, 0, 0.1); border-radius: 6px; }
+.card, .boxed-list { border-radius: 8px; border: 1px solid rgba(0, 0, 0, 0.08); background-color: #fbfbfb; box-shadow: none; }
+
+/* ---- Menus and popovers ---- */
+popover > contents {
+  border-radius: 8px;
+  background-color: #fcfcfc;
+  border: 1px solid rgba(0, 0, 0, 0.12);
+  box-shadow: 0 8px 16px rgba(0, 0, 0, 0.14);
+}
+popover modelbutton, popover.menu modelbutton { border-radius: 4px; min-height: 32px; padding: 0 12px; }
+popover modelbutton:hover { background-color: rgba(0, 0, 0, 0.056); }
+menubar, popovermenubar { background-color: #f3f3f3; }
+menubar > item, popovermenubar > item { border-radius: 4px; padding: 4px 10px; }
+menubar > item:hover, popovermenubar > item:hover, menubar > item:checked { background-color: rgba(0, 0, 0, 0.056); }
+
+/* ---- Window chrome ---- */
+headerbar { background-color: #f3f3f3; box-shadow: none; border-bottom: 1px solid rgba(0, 0, 0, 0.06); }
+notebook > header { background-color: #f3f3f3; }
+notebook > header > tabs > tab { border-radius: 4px 4px 0 0; padding: 6px 14px; }
+notebook > header > tabs > tab:checked { background-color: #fbfbfb; box-shadow: inset 0 2px 0 #0067c0; }
+scrollbar slider { background-color: #8a8a8a; border-radius: 100px; min-width: 6px; min-height: 6px; }
+scrollbar slider:hover { background-color: #5c5c5c; }
+tooltip { background-color: #f9f9f9; color: #1a1a1a; border: 1px solid rgba(0, 0, 0, 0.1); border-radius: 4px; }
+tooltip label { color: #1a1a1a; }
+
+/* ---- Client-drawn title bar (Preferences and other libadwaita windows) ---- */
+headerbar { min-height: 32px; }
+headerbar label.title, headerbar windowtitle label { font-weight: 600; }
+windowcontrols > button {
+  min-width: 46px;
+  min-height: 32px;
+  margin: 0;
+  padding: 0;
+  border-radius: 0;
+  border: none;
+  background-color: transparent;
+  background-image: none;
+  box-shadow: none;
+}
+windowcontrols > button:hover { background-color: rgba(0, 0, 0, 0.056); }
+windowcontrols > button:active { background-color: rgba(0, 0, 0, 0.037); }
+windowcontrols > button.close:hover { background-color: #c42b1c; color: #ffffff; }
+windowcontrols > button.close:active { background-color: #b02418; color: #ffffff; }
+windowcontrols > button > image,
+windowcontrols > button:hover > image,
+windowcontrols > button:active > image {
+  background: none;
+  border-radius: 0;
+  box-shadow: none;
+  padding: 0;
+}
+
+/* ---- Refinements ---- */
+.card, .boxed-list { border-radius: 4px; }
+popover modelbutton:focus, popover modelbutton:focus-visible { background-color: rgba(0, 0, 0, 0.056); }
+.akh-main-toolbar button { background-color: transparent; border-color: transparent; }
+.akh-main-toolbar button:hover { background-color: rgba(0, 0, 0, 0.056); }
+.akh-main-toolbar button:active { background-color: rgba(0, 0, 0, 0.037); }
+.akh-main-toolbar button:disabled { background-color: transparent; }
+
+/* Windows 11 rounds its windows by 8px. */
+window.csd, window.background.csd, decoration { border-radius: 8px; }
+headerbar { border-radius: 8px 8px 0 0; }
+
+/* ---- Dropdown / combo row: the current value is a list-item widget (css name "row")
+   inside the button. It must not draw its own list background or hover, so the
+   whole control reacts as one. ---- */
+dropdown > button row, dropdown > button listview, dropdown > button list,
+row.combo > box row, row.combo > box listview, row.combo > box list,
+row.combo > box > box row {
+  background-color: transparent;
+  background-image: none;
+  box-shadow: none;
+}
+dropdown > button row:hover, dropdown > button row:selected, dropdown > button row:selected:hover,
+row.combo > box row:hover, row.combo > box row:selected, row.combo > box row:selected:hover {
+  background-color: transparent;
+  color: inherit;
+}

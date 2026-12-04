@@ -1,4 +1,10 @@
-mod akh_wrapper;
+// Release builds on Windows are GUI programs so no console window opens beside
+// the application. Debug builds keep the console for `cargo run` output.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+// The report file container and the thumbnail code live in `akhsia-core`, which the thumbnailers share. They are
+// named here so that `crate::akh_wrapper` and `crate::thumbnail` keep working throughout the application.
+use akhsia_core::{akh_wrapper, thumbnail};
 mod app;
 mod app_settings;
 mod appimage_desktop_integration;
@@ -11,7 +17,6 @@ mod chart_rules;
 mod chart_style;
 mod connection_storage;
 mod analytics;
-mod thumbnail;
 mod thumbnail_cache;
 mod window_state;
 mod crash_reporting;
@@ -39,6 +44,12 @@ mod template_storage;
 #[cfg(test)]
 mod uat_data;
 mod ui;
+mod session_end;
+mod single_instance;
+mod window_chrome;
+#[cfg(windows)]
+mod windows_integration;
+mod windows_theme;
 
 use app::AppModel;
 use relm4::RelmApp;
@@ -48,19 +59,106 @@ use relm4::gtk::prelude::*;
 /// Delivers document-open requests even when they arrive before the root model exists.
 static DOCUMENT_MESSAGES: relm4::MessageBroker<app::AppInput> = relm4::MessageBroker::new();
 
+/// Reports a failure that prevents the application from starting, then exits.
+///
+/// A Windows release build has no console, so the message is also shown in a
+/// GTK alert; otherwise the application would silently fail to open.
+fn exit_with_startup_error(message: &str) -> ! {
+    eprintln!("{message}");
+    if relm4::gtk::init().is_ok() {
+        let main_loop = glib::MainLoop::new(None, false);
+        let dialog = relm4::gtk::AlertDialog::builder()
+            .message("Akhsia could not start")
+            .detail(message)
+            .buttons(["Close"])
+            .cancel_button(0)
+            .default_button(0)
+            .build();
+        let quit = main_loop.clone();
+        dialog.choose(
+            None::<&relm4::gtk::Window>,
+            None::<&relm4::gtk::gio::Cancellable>,
+            move |_| quit.quit(),
+        );
+        main_loop.run();
+    }
+    std::process::exit(1);
+}
+
+/// Whether the GTK application exists yet, so that a request from a later launch does not reach for it too early.
+static APPLICATION_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Acts, in the running instance, on what a later launch handed over: opens its files and brings the window forward.
+fn handle_forwarded_launch(request: single_instance::Request) {
+    if request.quit {
+        // The installer needs the program's files. The checks for unsaved reports still run, and show their windows.
+        DOCUMENT_MESSAGES.send(app::AppInput::ExitFromTray);
+        return;
+    }
+    if request.activate && APPLICATION_READY.load(std::sync::atomic::Ordering::SeqCst) {
+        relm4::main_application().activate();
+    }
+    // The broker queues these until the root model can receive them, as it does for a launch with files.
+    for path in request.files {
+        DOCUMENT_MESSAGES.send(app::AppInput::OpenReport { path });
+    }
+}
+
+/// Makes the first launch for this data directory the running instance. A later launch hands its files to that
+/// instance and ends here, instead of starting a second copy that would fail on the application database.
+fn claim_single_instance() -> Option<single_instance::Instance> {
+    let directory = application_database::ApplicationDatabase::data_directory().ok()?;
+    // A launch at login only finds out whether Akhsia is running; it must not bring a hidden window back.
+    let autostart = std::env::args_os().any(|arg| arg == "--autostart");
+    // `--quit` asks the running copy to quit, as the installer does before it replaces the program. It never starts one.
+    let quit = std::env::args_os().any(|arg| arg == "--quit");
+    let request = if quit {
+        Some(single_instance::Request { files: Vec::new(), activate: false, quit: true })
+    } else {
+        (!autostart).then(|| single_instance::Request {
+            files: std::env::args_os()
+                .skip(1)
+                .filter(|arg| !arg.to_string_lossy().starts_with('-'))
+                // Resolves relative names against this launch's folder, and addresses such as file:///.
+                .filter_map(|arg| relm4::gtk::gio::File::for_commandline_arg(arg).path())
+                .collect(),
+            activate: true,
+            quit: false,
+        })
+    };
+    match single_instance::claim(&directory, request.as_ref(), single_instance::FORWARD_PATIENCE) {
+        // Nothing was running, so there is nothing to quit, and a launch that was only to quit does not start.
+        _ if quit => std::process::exit(0),
+        single_instance::Claim::Primary(instance) => {
+            // The request runs on the main thread, where GTK may be used.
+            let _ = instance.listen(|request| {
+                glib::MainContext::default().invoke(move || handle_forwarded_launch(request));
+            });
+            Some(instance)
+        }
+        single_instance::Claim::Forwarded => std::process::exit(0),
+        single_instance::Claim::Unavailable => None,
+    }
+}
+
 /// Starts the Akhsia desktop application using the Relm4 component tree.
 fn main() {
+    // First of all, so that a launch that only hands its files to the running copy does no other work.
+    let _single_instance = claim_single_instance();
     // Reporting starts first, if the user allowed it, so that a crash while starting is reported too.
     analytics::mark_started();
     let settings = app_settings::PreferenceStore::open_or_default().settings().clone();
     crash_reporting::apply(&settings.analytics);
     analytics::apply(&settings.analytics);
     analytics::settings_snapshot(&settings);
+    // A portable folder can be moved. Registrations the user turned on follow it; nothing new is registered.
+    #[cfg(all(windows, feature = "portable_config"))]
+    windows_integration::repair_registrations();
     if let Err(error) = platform::initialize_runtime() {
-        eprintln!("Unable to initialize bundled runtime: {error}");
+        // Report before the alert: the alert waits for the user to close it.
         crate::crash_reporting::report("startup.runtime", "failed");
         crate::crash_reporting::flush();
-        std::process::exit(1);
+        exit_with_startup_error(&format!("Unable to initialize bundled runtime: {error}"));
     }
     /*
      * GTK reads this before window creation to decide whether to use
@@ -79,17 +177,23 @@ fn main() {
     let application = RelmApp::new("com.akhsia.desktop")
         .with_broker(&DOCUMENT_MESSAGES)
         .visible_on_activate(false);
+    window_chrome::install();
     if let Err(error) = fonts::initialize() {
-        eprintln!("Unable to initialize report fonts: {error}");
         crate::crash_reporting::report("startup.fonts", "failed");
         crate::crash_reporting::flush();
-        std::process::exit(1);
+        exit_with_startup_error(&format!("Unable to initialize report fonts: {error}"));
     }
     let gtk_application = relm4::main_application();
+    APPLICATION_READY.store(true, std::sync::atomic::Ordering::SeqCst);
     gtk_application.set_flags(
         relm4::gtk::gio::ApplicationFlags::HANDLES_OPEN
             | relm4::gtk::gio::ApplicationFlags::HANDLES_COMMAND_LINE,
     );
+    // Where the desktop has a session manager, GTK hears from it that the user is logging out or the computer is
+    // shutting down, and closing the window then does not ask about scheduled reports. Windows has no such manager;
+    // `session_end` asks the system itself.
+    gtk_application.set_register_session(true);
+    gtk_application.connect_query_end(|_| session_end::mark_ending());
     gtk_application.add_main_option(
         "autostart",
         0u8.into(),

@@ -1357,6 +1357,8 @@ mod tests {
     }
 
     fn settle(manager: &TemplatesWindow, width: i32) {
+        // A window that is showing is not resized everywhere, so the size is set while it is hidden.
+        manager.window.set_visible(false);
         manager.window.set_default_size(width, 500);
         manager.window.present();
         for _ in 0..30 {
@@ -1393,7 +1395,10 @@ mod tests {
         let narrow = cell_widths(manager.list_header.upcast_ref());
         let actions = specs[4].max.expect("the actions are fixed");
         assert_eq!(narrow[4], actions, "the actions keep the width their buttons need");
-        assert!(narrow[1] < first[1] && narrow[1] < 60, "the description gave way first: {narrow:?}");
+        // How much is left for the description depends on the fonts, but while any other column is
+        // short of its widest cell there is nothing left for it.
+        let others_are_full = [0, 2, 3].iter().all(|&index| Some(narrow[index]) == specs[index].max);
+        assert!(narrow[1] < first[1] && (narrow[1] == 0 || others_are_full), "the description gave way first: {narrow:?}");
         assert!(narrow[0] >= specs[0].min, "the name kept its minimum: {narrow:?}");
         manager.window.close();
     }

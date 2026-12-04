@@ -197,17 +197,13 @@ pub(crate) struct PersistedReportPreview<'a> {
 }
 
 impl<'a> PersistedReportPreview<'a> {
-    /// Builds a persisted preview payload from a runtime report preview.
-    pub(crate) fn from_report_preview(preview: &'a ReportPreview) -> Option<Self> {
-        if preview.disk_png.is_empty() {
-            return None;
+    /// Builds a persisted preview payload from the picture drawn of a report for saving.
+    pub(crate) fn from_saved(preview: &'a crate::ui::workspace::page_layout::renderer::report_preview::SavedPreview) -> Self {
+        Self {
+            width: preview.width as i32,
+            height: preview.height as i32,
+            png_bytes: preview.png.as_slice(),
         }
-
-        Some(Self {
-            width: preview.disk_width,
-            height: preview.disk_height,
-            png_bytes: preview.disk_png.as_slice(),
-        })
     }
 }
 

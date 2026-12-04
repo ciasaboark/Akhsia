@@ -116,7 +116,10 @@ pub(crate) fn show(
     let search_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     search_row.set_halign(gtk::Align::Center);
     search_row.set_hexpand(true);
-    search_row.set_visible(false);
+    // The row itself stays visible and only its children come and go. `is_visible()` is false
+    // for any widget inside a hidden parent, so a hidden row could never learn that its
+    // entry had been shown. An empty row takes no space.
+    search_row.set_visible(true);
     let search_chip = gtk::Button::new();
     search_chip.set_visible(false);
     search_row.append(&search_chip);
@@ -284,10 +287,9 @@ impl SchedulerView {
         if let Some((_, name)) = scope.as_ref() {
             let limit = if self.search_entry.is_visible() { 20 } else { 30 };
             let caption = if name.chars().count() > limit { format!("{}...", name.chars().take(limit).collect::<String>()) } else { name.clone() };
-            self.search_chip.set_label(&format!("Schedule: {caption} ×"));
+            self.search_chip.set_label(&format!("Schedule: {caption} Ã—"));
             self.search_chip.set_tooltip_text(Some(&format!("{name} — remove schedule filter")));
         }
-        self.search_row.set_visible(scope.is_some() || self.search_entry.is_visible());
     }
 
     /// Starts a fresh filtered page and invalidates asynchronous responses for the previous search.
@@ -460,7 +462,13 @@ impl SchedulerView {
             return;
         };
         let previous = self.definitions.borrow().clone();
-        if previous == jobs { return; }
+        // The scheduler moves `checkpoint_at` forward on every tick. Nothing on screen shows it,
+        // so a change to it alone must not rebuild the rows: that would close any open
+        // row menu every refresh.
+        if previous.len() == jobs.len() && previous.iter().zip(&jobs).all(|(old, new)| same_job(old, new)) {
+            *self.definitions.borrow_mut() = jobs;
+            return;
+        }
         *self.definitions.borrow_mut() = jobs.clone();
         let scroll = list
             .ancestor(gtk::ScrolledWindow::static_type())
@@ -470,7 +478,7 @@ impl SchedulerView {
         let wanted = self.selected.borrow().clone();
         let mut selected = None;
         for job in jobs {
-            if previous.iter().any(|old| old == &job) {
+            if previous.iter().any(|old| same_job(old, &job)) {
                 if let Some(row) = find_row(&list, &job.id) {
                     if wanted.as_deref() == Some(&job.id) { selected = Some(row.clone()); }
                     retained.push(row);
@@ -595,7 +603,7 @@ impl SchedulerView {
             selected = list.row_at_index(0);
         }
         if list.selected_row() != selected { list.select_row(selected.as_ref()); }
-        else if wanted.as_ref().is_some_and(|id| previous.iter().find(|job| &job.id == id) != self.definitions.borrow().iter().find(|job| &job.id == id)) { self.render_details(); }
+        else if wanted.as_ref().is_some_and(|id| !matches!((previous.iter().find(|job| &job.id == id), self.definitions.borrow().iter().find(|job| &job.id == id)), (Some(old), Some(new)) if same_job(old, new))) { self.render_details(); }
         if selected.is_none() {
             self.selected.borrow_mut().take();
             self.render_details();
@@ -1045,7 +1053,15 @@ impl SchedulerView {
         time.set_tooltip_text(record.finished_at.map(display_time).as_deref());
         self.history_columns[2].add_widget(&time);
         body.attach(&time, 2, 0, 1, 1);
-        let outputs = record.outputs_json.as_deref().and_then(|json| serde_json::from_str::<Vec<std::path::PathBuf>>(json).ok()).unwrap_or_default();
+        // Runs made before the `\\?\` was dropped when a file is written still have it in what was stored.
+        let outputs: Vec<std::path::PathBuf> = record
+            .outputs_json
+            .as_deref()
+            .and_then(|json| serde_json::from_str::<Vec<std::path::PathBuf>>(json).ok())
+            .unwrap_or_default()
+            .iter()
+            .map(|path| crate::platform::simplify_path(path))
+            .collect();
         // Describe actual outputs rather than the configured template, which
         // may differ after interpolation or collision handling.
         let outcome = if record.status == "completed" && !outputs.is_empty() {
@@ -1186,9 +1202,12 @@ fn output_row(folder: &std::path::Path, filename: &str, outputs: Option<&str>) -
         "Reveal the most recent export, or open the export folder",
     ));
     let folder = folder.to_path_buf();
-    let outputs = outputs
+    let outputs: Vec<std::path::PathBuf> = outputs
         .and_then(|json| serde_json::from_str::<Vec<std::path::PathBuf>>(json).ok())
-        .unwrap_or_default();
+        .unwrap_or_default()
+        .iter()
+        .map(|path| crate::platform::simplify_path(path))
+        .collect();
     reveal.connect_clicked(move |_| {
         // Recheck at click time: a file may have been moved since the last refresh.
         if let Some(target) = reveal_target(&folder, &outputs) {
@@ -1568,6 +1587,14 @@ fn relative_completion(at: i64) -> String {
 }
 
 /// Finds a retained row by persistent identity without disturbing its popovers.
+/// Whether two loads of a job look the same on screen. The scheduler's internal progress
+/// marker (`checkpoint_at`) is not displayed and moves constantly, so it is ignored.
+fn same_job(a: &crate::application_database::jobs::Model, b: &crate::application_database::jobs::Model) -> bool {
+    let mut a = a.clone();
+    a.checkpoint_at = b.checkpoint_at;
+    a == *b
+}
+
 fn find_row(list: &gtk::ListBox, key: &str) -> Option<gtk::ListBoxRow> {
     let mut index = 0;
     while let Some(row) = list.row_at_index(index) {

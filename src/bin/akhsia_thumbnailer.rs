@@ -5,16 +5,12 @@
 //! the PNG that is written. The program does not need a window, a display or the rest of Akhsia. It exits with 0
 //! when it wrote a thumbnail, 1 when it could not make one (a damaged file, or a report saved without a preview), and
 //! 2 when it was started wrongly.
-#![allow(dead_code)]
 
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-#[path = "../akh_wrapper/mod.rs"]
-mod akh_wrapper;
-#[path = "../thumbnail.rs"]
-mod thumbnail;
+use akhsia_core::thumbnail;
 
 /// The thumbnail size that is made when none is asked for, in pixels.
 const DEFAULT_SIZE: u32 = 128;

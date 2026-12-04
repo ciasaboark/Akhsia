@@ -35,6 +35,8 @@ impl SimpleComponent for MainToolbarComponent {
             set_margin_bottom: 4,
             set_margin_start: 6,
             set_margin_end: 6,
+            // Lets themes restyle the toolbar buttons (for example as flat buttons).
+            add_css_class: "akh-main-toolbar",
 
             append = &create_toolbar_button(
                 "document-new-symbolic",
