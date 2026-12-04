@@ -64,7 +64,7 @@ fn get_settings(context: &mut Context<'_>, input: Read) -> Result<Action, String
         found.push((setting, current(&context.app.state().settings, key)?));
     }
     let mut preview = preview("Allow reading settings?", "Allow Reading", vec![text("The assistant wants to read these settings.")]);
-    preview.details.push(Detail::Facts(found.iter().map(|(setting, value)| (setting.about.to_owned(), shown(value))).collect()));
+    preview.details.push(Detail::Facts(found.iter().map(|(setting, value)| (setting.about.trim_end_matches('.').to_owned(), shown(value))).collect()));
     preview.warnings.push("Their values are sent to the AI provider.".into());
     let values: serde_json::Map<String, Value> = found.into_iter().map(|(setting, value)| (setting.key.to_owned(), value)).collect();
     // What was shown is what is sent.
@@ -83,7 +83,7 @@ fn edit_settings(context: &mut Context<'_>, input: Write) -> Result<Plan, String
         if old == value {
             continue;
         }
-        lines.push(ChangeLine::modified(setting.about, shown(&old), shown(&value)));
+        lines.push(ChangeLine::modified(setting.about.trim_end_matches('.'), shown(&old), shown(&value)));
         edits.push(Edit { target: Target::setting(setting.key), label: format!("Setting {}", setting.title), after: Some(value) });
     }
     if edits.is_empty() {
