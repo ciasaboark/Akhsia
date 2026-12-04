@@ -23,6 +23,15 @@ struct Dock {
 }
 
 impl Dock {
+    /// The size of the window in the terms it is set in. Its allocated width and height leave out any border the
+    /// toolkit draws, so setting those back would shrink the window a little each time.
+    fn size(&self) -> (i32, i32) {
+        match self.window.default_size() {
+            (width, height) if width > 0 && height > 0 => (width, height),
+            _ => (self.window.width(), self.window.height()),
+        }
+    }
+
     /// Whether the window can grow by `extra` and still fit on its screen.
     fn can_widen(&self, extra: i32) -> bool {
         if self.window.is_maximized() || self.window.is_fullscreen() {
@@ -30,7 +39,7 @@ impl Dock {
         }
         let Some(surface) = self.window.surface() else { return false };
         let screen = gtk::prelude::WidgetExt::display(&self.window).monitor_at_surface(&surface);
-        screen.is_some_and(|screen| self.window.width() + extra <= screen.geometry().width())
+        screen.is_some_and(|screen| self.size().0 + extra <= screen.geometry().width())
     }
 
     fn open(&self) {
@@ -38,16 +47,17 @@ impl Dock {
         if panel.parent().is_some() {
             return;
         }
-        let before = self.window.width();
+        let (before, height) = self.size();
+        let content = self.paned.width();
         let widen = self.can_widen(OPEN_WIDTH);
         self.paned.set_end_child(Some(&panel));
         let wanted = if widen {
-            self.window.set_default_size(before + OPEN_WIDTH, self.window.height());
+            self.window.set_default_size(before + OPEN_WIDTH, height);
             self.widened.set(OPEN_WIDTH);
-            before + OPEN_WIDTH
+            content + OPEN_WIDTH
         } else {
             self.widened.set(0);
-            before
+            content
         };
         self.paned.set_position((wanted - OPEN_WIDTH).max(0));
         // The window takes a few frames to grow, and the divider is placed again once it has.
@@ -63,11 +73,15 @@ impl Dock {
     }
 
     fn close(&self) {
-        let Some(panel) = self.paned.end_child() else { return };
-        let width = panel.width();
+        if self.paned.end_child().is_none() {
+            return;
+        }
+        // All that the sidebar takes, the handle beside it included.
+        let width = self.paned.width() - self.paned.start_child().map_or(0, |content| content.width());
         self.paned.set_end_child(None::<&gtk::Widget>);
         if self.widened.replace(0) > 0 && !self.window.is_maximized() && !self.window.is_fullscreen() {
-            self.window.set_default_size((self.window.width() - width).max(600), self.window.height());
+            let (before, height) = self.size();
+            self.window.set_default_size((before - width).max(600), height);
         }
     }
 }
