@@ -416,6 +416,17 @@ mod tests {
     }
 
     #[gtk::test]
+    fn a_diff_of_a_few_long_lines_has_room_for_six_lines() {
+        adw::init().unwrap();
+        let sql = |last: &str| format!("select {}\nfrom orders\nwhere {last}", "a_rather_long_column_name, ".repeat(12));
+        let shown = diff("SQL", &sql("x = 1"), &sql("x = 2"), false);
+        let scrolled = shown.last_child().and_downcast::<gtk::ScrolledWindow>().unwrap();
+        assert_eq!(scrolled.min_content_height(), 6 * DIFF_LINE_HEIGHT);
+        let (_, natural, _, _) = scrolled.measure(gtk::Orientation::Vertical, 380);
+        assert!(natural >= 6 * DIFF_LINE_HEIGHT, "{natural}");
+    }
+
+    #[gtk::test]
     fn a_label_given_the_focus_can_be_copied_from_and_is_not_all_selected() {
         let text = label("select * from orders");
         let window = gtk::Window::new();

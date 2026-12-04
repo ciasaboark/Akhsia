@@ -213,7 +213,7 @@ fn settings(kind: &str) -> Value {
     let overflow = "clip|visible: what happens to text that does not fit.";
     match kind {
         "text_frame" => json!({
-            "runs": "Required. A list of parts joined into one text: {kind: literal, value}, {kind: report_title}, {kind: generated_date, format: optional}, {kind: database_name, query_id} or {kind: page_number, format: decimal|plain_numbers|roman_lower|roman_upper, include_set_name, include_total}.",
+            "runs": "Required. A list of parts joined into one text: {kind: literal, value}, {kind: report_title}, {kind: generated_date} (its format is not applied; for a date format of your choice use a current_date widget), {kind: database_name, query_id} or {kind: page_number, format: decimal|plain_numbers|roman_lower|roman_upper, include_set_name, include_total}.",
             "style": "A text_style.", "background_color": "A color, optional.", "border": "A stroke, optional.", "overflow": overflow,
         }),
         "current_date" => json!({
@@ -252,6 +252,25 @@ fn settings(kind: &str) -> Value {
             "background_color": "A color, optional.", "border": "A stroke, optional.",
         }),
     }
+}
+
+/// The paper, direction and margins of a page set.
+fn page_setup() -> Value {
+    json!({
+        "about": "The page_setup of create_page_set, edit_page_set and templates. Give all of it. Widgets are not moved or resized when it changes.",
+        "paper_size": "{kind: letter|legal|tabloid|executive|statement|a3|a4|a5|a6|b4|b5} or {kind: custom, width, height} with lengths. tabloid is 11 x 17 in.",
+        "orientation": "portrait|landscape",
+        "unit_system": "us_customary|metric",
+        "margins": "{top, right, bottom, left}, each a length.",
+        "background_color": "A color, optional.",
+        "sample": sample_page_setup(),
+        "usable_area": "x from the left margin to the page width less the right margin; y the same with top and bottom. Tabloid landscape is 1224 x 792 pt.",
+    })
+}
+
+fn sample_page_setup() -> Value {
+    let inch = json!({ "value": 0.5, "unit": "in" });
+    json!({ "paper_size": { "kind": "tabloid" }, "orientation": "landscape", "unit_system": "us_customary", "margins": { "top": inch, "right": inch, "bottom": inch, "left": inch } })
 }
 
 /// What can be said about one kind of widget, and for a chart about one type of it.
@@ -299,6 +318,7 @@ pub(super) fn answer(kind: Option<&str>, chart: Option<&str>) -> Result<Value, S
             "widgets": WIDGET_TYPES.map(|kind| json!({ "type": kind, "sample": sample(kind) })),
             "chart_types": ChartTypeV1::all().iter().map(|chart| json!(chart)).collect::<Vec<_>>(),
             "common": common(),
+            "page_setup": page_setup(),
             "form": WIDGET_FORM,
             "more": "Ask again with a type for every setting of that kind, and with a chart_type for the roles, style options and a sample of that chart.",
         })),
@@ -408,6 +428,118 @@ mod tests {
             for (id, _) in style.as_object().unwrap().iter().chain(series.as_object().unwrap()) {
                 assert!(option_for(id).is_some(), "{id}");
             }
+        }
+    }
+
+    #[test]
+    fn every_chart_sample_draws_something_from_its_columns() {
+        use crate::formatting::DataKind;
+        use crate::state::{QueryResult, ResultCell, ResultColumn, ResultRow};
+        let column = |name: &str, kind| ResultColumn { name: name.into(), source: None, kind };
+        let columns = vec![column("region", DataKind::Text), column("year", DataKind::Text), column("total", DataKind::Number), column("quantity", DataKind::Number)];
+        let rows = [["north", "2025", "10", "1"], ["south", "2026", "32", "4"]]
+            .map(|row| ResultRow { values: row.map(|value| ResultCell::value(value.into())).to_vec() })
+            .to_vec();
+        let result = QueryResult { columns, rows, row_count: 2 };
+        for chart in ChartTypeV1::all() {
+            let mut sample = chart_sample(*chart);
+            sample["id"] = json!("widget-1");
+            sample["page_id"] = json!("page-1");
+            sample["config"]["series"][0]["query_id"] = json!(uuid::Uuid::new_v4().to_string());
+            let PageObjectKindV1::Chart(object) = read_widget(&sample).unwrap().kind else { panic!("not a chart") };
+            let result_of = |_: &str| Some(&result);
+            // The problems are only worked out, and only shown, for a chart that has nothing to draw.
+            let drawn = crate::chart_data::chart_input(&object, &result_of);
+            assert!(drawn.is_some(), "{chart:?}: {:?}", crate::chart_data::chart_problems(&object, &result_of));
+        }
+    }
+
+    /// The lists of values written out in the reference, each put where it belongs in a widget.
+    #[test]
+    fn every_value_the_reference_lists_is_accepted() {
+        let accept = |kind: &str, change: &dyn Fn(&mut Value)| {
+            let mut widget = sample(kind);
+            change(&mut widget["config"]);
+            read(widget);
+        };
+        for preset in "confidential|draft|internal_use_only|for_review|do_not_distribute|sample|specimen|proof|uncontrolled_copy|preliminary|rejected|approved|final|private|sensitive|custom".split('|') {
+            accept("watermark", &|config| config["preset"] = json!(preset));
+        }
+        for run in [json!({"kind": "report_title"}), json!({"kind": "generated_date", "format": null}), json!({"kind": "database_name", "query_id": SAMPLE_QUERY})] {
+            accept("text_frame", &|config| config["runs"] = json!([run]));
+        }
+        for format in ["decimal", "plain_numbers", "roman_lower", "roman_upper"] {
+            accept("text_frame", &|config| config["runs"] = json!([{"kind": "page_number", "format": format, "include_set_name": true, "include_total": true}]));
+        }
+        for mode in ["none", "fill", "contain", "cover"] {
+            accept("image_frame", &|config| config["fit_mode"] = json!(mode));
+        }
+        for method in [
+            json!({"method": "normal"}),
+            json!({"method": "grayscale", "levels": 16}),
+            json!({"method": "dither", "algorithm": "atkinson", "color": true, "palette_colors": 8}),
+            json!({"method": "halftone", "lpi": 90.0, "angle_degrees": 30.0, "shape": "line", "ink_color": "#000000"}),
+            json!({"method": "newsprint", "lpi": 80.0, "dot_gain_percent": 10.0, "misregistration_percent": 5.0, "paper_tone": "#eeeeee", "color": false}),
+        ] {
+            accept("image_frame", &|config| config["render"] = json!({"dpi": 150, "method": method}));
+        }
+        let formats = |data_type: &str, format: Value| json!({"data_type": data_type, "format": format});
+        let mut columns = Vec::new();
+        for mode in ["as_is", "number", "currency", "percentage", "epoch_seconds", "epoch_milliseconds"] {
+            columns.push(formats("number", json!({"mode": mode, "template": "#,##0.00", "currency": "USD", "timezone": "", "pattern": ""})));
+        }
+        for data_type in ["date", "time", "date_time"] {
+            columns.push(formats(data_type, json!({"mode": "system"})));
+            columns.push(formats(data_type, json!({"mode": "custom", "pattern": "YYYY"})));
+        }
+        for unit in ["milliseconds", "seconds", "minutes", "hours", "days"] {
+            columns.push(formats("duration", json!({"mode": "as_is", "template": "", "source_unit": unit})));
+        }
+        for mode in ["as_is", "true_false", "yes_no"] {
+            columns.push(formats("boolean", json!({"mode": mode})));
+        }
+        columns.push(formats("boolean", json!({"mode": "custom", "true_label": "Y", "false_label": "N"})));
+        for case in ["as_is", "upper", "lower", "title"] {
+            columns.push(formats("string", json!({"case": case, "trim": true})));
+        }
+        for format in columns {
+            accept("query_table", &|config| config["table"]["columns"][0]["format"] = format.clone());
+        }
+        accept("query_table", &|config| config["table"]["columns"][0]["source"] = json!({"kind": "expression", "expression": "1 + 1"}));
+        let mut rules = vec![json!({"type": "blank", "blank": true}), json!({"type": "boolean", "value": true})];
+        for op in "equals|not_equals|contains|not_contains|starts_with|ends_with".split('|') {
+            rules.push(json!({"type": "text", "op": op, "value": "a", "ignore_case": true}));
+        }
+        for op in "equals|not_equals|greater|less|between".split('|') {
+            rules.push(json!({"type": "number", "op": op, "value": 1.0, "upper": 2.0, "low_inclusive": true, "high_inclusive": true}));
+            rules.push(json!({"type": "time", "op": op, "from": "10:00", "to": "11:00"}));
+        }
+        for op in "equals|before|after|between|today|yesterday|tomorrow|this_week|last_week|next_week|this_month|last_month|next_month|this_quarter|last_quarter|next_quarter|this_year|last_year|next_year|year_to_date|day_of_week|month|day_of_month".split('|') {
+            rules.push(json!({"type": "date", "op": op, "from": "2026-01-01", "to": "2026-02-01", "number": 1}));
+        }
+        for rule in rules {
+            accept("chart", &|config| config["series"][0]["filters"] = json!([{"column": field("region"), "mode": "except", "values": [], "rules": {"any": true, "rules": [rule]}}]));
+        }
+        for paper in "letter|legal|tabloid|executive|statement|a3|a4|a5|a6|b4|b5".split('|') {
+            let mut setup = sample_page_setup();
+            setup["paper_size"] = json!({ "kind": paper });
+            super::super::page_edits::page_setup(&setup).unwrap_or_else(|reason| panic!("{paper}: {reason}"));
+        }
+        let mut custom = sample_page_setup();
+        custom["paper_size"] = json!({"kind": "custom", "width": length(500.0), "height": length(400.0)});
+        super::super::page_edits::page_setup(&custom).unwrap();
+    }
+
+    /// Every answer goes into the conversation, which a small local model has little room for.
+    #[test]
+    fn no_answer_of_the_reference_is_very_long() {
+        let length = |kind: Option<&str>, chart: Option<&str>| answer(kind, chart).unwrap().to_string().len();
+        let overview = length(None, None);
+        assert!(overview < 16_000, "overview: {overview}");
+        for chart in ChartTypeV1::all() {
+            let name = json!(chart);
+            let length = length(Some("chart"), name.as_str());
+            assert!(length < 32_000, "{chart:?}: {length}");
         }
     }
 

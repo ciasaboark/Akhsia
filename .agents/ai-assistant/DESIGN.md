@@ -89,6 +89,16 @@ The assistant is optional and **disabled by default**. The user's privacy comes 
 * Afterwards the card turns light green "Approved by user" or light red "Denied by user"; also "Approved, but
   failed", "Expired", "Reverted". Light and dark themes.
 * The app builds every card from the real arguments and current data, never from the model's words.
+* A diff keeps room for at least six lines on its card, with **View full diff** under it; a change list shows ten,
+  then **View all N changes**. Both open a modal window with the whole request, with Approve and Deny while it is
+  pending; Close and Escape leave it pending.
+* Every result of a call that did not work carries instructions for the model after the reason, firmer each time the
+  same tool fails, and shown to the user on the opened call. Calls made in one response count once. After four such
+  responses without the tool working, the turn ends.
+* An opened call is one card tinted by its status: name and status, arguments, result, instructions. All chat text
+  can be selected; labels keep the focus (copying needs it) but not GTK's select-all on focus.
+* `get_widget_reference` documents every setting of every widget, with a sample of each widget and chart type. Chart
+  style options come from the option table, and unknown ones are refused. Tests read every sample and listed value.
 * A card whose target changed expires; the old change is never applied over the user's edit.
 
 ## 6. Undo

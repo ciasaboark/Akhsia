@@ -328,3 +328,18 @@ async fn calls_that_fail_together_are_one_attempt() {
     let (end, _) = run_patiently(&provider, &host).await;
     assert_eq!(end, TurnEnd::Completed);
 }
+
+#[tokio::test]
+async fn a_denied_call_comes_with_what_to_do_next_and_the_user_sees_it_too() {
+    let provider = ScriptedProvider::new([Step::calls(&[("edit", json!({}))]), Step::text("ok")]);
+    let host = Fake::approving(&[Decision::Denied]);
+    let (_, history) = run(&provider, &host, cancellation().1).await;
+    let told = history
+        .iter()
+        .flat_map(|message| &message.blocks)
+        .find_map(|block| if let Block::ToolResult(result) = block { Some(result.content.clone()) } else { None })
+        .unwrap();
+    assert!(told.starts_with("The user denied this request.") && told.contains("Do not call edit with these arguments again"), "{told}");
+    let shown = host.events.lock().unwrap().iter().any(|event| matches!(event, Event::ToolAdvice { text, .. } if told.ends_with(text)));
+    assert!(shown);
+}

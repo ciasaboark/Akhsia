@@ -41,8 +41,16 @@ connection settings, database structure or application settings asks too.
 * Any change to a connection empties its passwords; you enter them again. It cannot allow writing to a database.
 * Tools that let it see query results are off unless you switch them on in the settings.
 * It cannot see or change its own settings or your analytics choice.
+* A request that shows only part of a change has a link to all of it, in a window where you can also allow or deny
+  it. Closing the window leaves the request waiting.
+
+## Tool calls
+
+Each call shows as a pill: green when you allowed it and it worked, red when it was rejected or you denied it, orange
+when it failed, and plain otherwise. Opening it shows what was sent, what came back and what the model was told to do
+next. All of it can be selected and copied.
 
 ## Limits
 
-At most 50 tool calls in one turn, and 10 of the same tool (both adjustable). Long conversations are summarized to
-fit the model.
+At most 50 tool calls in one turn, and 10 of the same tool (both adjustable). A tool that fails in four responses
+without working in between also ends the turn. Long conversations are summarized to fit the model.

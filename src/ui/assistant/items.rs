@@ -396,6 +396,37 @@ impl ItemView {
 mod tests {
     use super::*;
 
+    fn all<T: IsA<gtk::Widget>>(widget: &gtk::Widget, found: &mut Vec<T>) {
+        if let Some(widget) = widget.downcast_ref::<T>() {
+            found.push(widget.clone());
+        }
+        let mut child = widget.first_child();
+        while let Some(widget) = child {
+            all(&widget, found);
+            child = widget.next_sibling();
+        }
+    }
+
+    #[gtk::test]
+    fn an_opened_call_is_one_card_with_all_of_its_text_selectable() {
+        adw::init().unwrap();
+        let call = ToolCall { id: "1".into(), name: "edit_query".into(), input: serde_json::json!({ "sql": "select 1" }) };
+        let expanded = Rc::new(std::cell::Cell::new(false));
+        let outcome = (CallStatus::Denied, String::from("The user denied this request."));
+        let column = tool_pill(&call, Some(&outcome), false, "Do not call edit_query again.", &expanded);
+        let pill = column.first_child().and_downcast::<gtk::Button>().unwrap();
+        let card = column.last_child().unwrap();
+        assert!(pill.is_visible() && !card.is_visible() && pill.has_css_class("rejected") && card.has_css_class("rejected"));
+        pill.emit_clicked();
+        assert!(expanded.get() && !pill.is_visible() && card.is_visible());
+        let mut labels = Vec::<gtk::Label>::new();
+        all(&card, &mut labels);
+        let texts: Vec<String> = labels.iter().filter(|label| label.is_selectable()).map(|label| label.text().to_string()).collect();
+        for wanted in ["Tool: edit_query", "Status: Denied by user", "Arguments", "Result", "The user denied this request.", "Instructions to the model", "Do not call edit_query again."] {
+            assert!(texts.iter().any(|text| text == wanted), "{wanted}: {texts:?}");
+        }
+    }
+
     #[test]
     fn line_breaks_inside_texts_are_shown_as_such_and_other_escapes_kept() {
         let json = pretty(&serde_json::json!({ "sql": "select 1\nfrom \"t\"", "path": "a\\nb" }));

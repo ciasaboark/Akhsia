@@ -10,6 +10,9 @@ use crate::tools::{Registry, ToolSpec, ToolSwitches};
 /// A turn ends when a tool has failed in this many responses without working in between.
 pub(super) const MAX_FAILED_ATTEMPTS: u32 = 4;
 
+/// The most of a call's arguments that is repeated back; the model has the call itself.
+const MAX_ECHOED_CHARS: usize = 1500;
+
 /// How a tool has been doing.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Record {
@@ -38,7 +41,12 @@ fn look_up(registry: &Registry, switches: &ToolSwitches, spec: &ToolSpec) -> Opt
 
 fn arguments_of(spec: &ToolSpec, input: &Value) -> String {
     let required: Vec<&str> = spec.input_schema["required"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-    let mut text = format!("You sent: {input}\n\nAbout {}: {}\nIt accepts these arguments:", spec.name, spec.instructions);
+    let mut sent = input.to_string();
+    if let Some((end, _)) = sent.char_indices().nth(MAX_ECHOED_CHARS) {
+        sent.truncate(end);
+        sent.push_str("… (cut short)");
+    }
+    let mut text = format!("You sent: {sent}\n\nAbout {}: {}\nIt accepts these arguments:", spec.name, spec.instructions);
     let properties = spec.input_schema["properties"].as_object();
     for (name, schema) in properties.into_iter().flatten() {
         let need = if required.contains(&name.as_str()) { "required" } else { "optional" };
@@ -76,7 +84,7 @@ fn after_failure(registry: &Registry, switches: &ToolSwitches, spec: &ToolSpec, 
         format!("It was allowed to run and then did not work. {source} before trying again, or tell the user what went wrong.")
     } else {
         format!(
-            "Tool call refused, so nothing was done. Do not send the same call again: change what the reason is about. {source}. \
+            "The call did not work, so nothing was done. Do not send the same call again: change what the reason is about. {source}. \
              If the reason says that this is not allowed, or you cannot tell what to change, tell the user instead."
         )
     };

@@ -303,7 +303,9 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
     conversation.append(&empty);
     conversation.append(&items);
     conversation.append(&progress);
-    let scrolled = gtk::ScrolledWindow::builder().child(&conversation).vexpand(true).hscrollbar_policy(gtk::PolicyType::Never).build();
+    // Clicking into a long text to select some of it must not move the chat.
+    let viewport = gtk::Viewport::builder().child(&conversation).scroll_to_focus(false).build();
+    let scrolled = gtk::ScrolledWindow::builder().child(&viewport).vexpand(true).hscrollbar_policy(gtk::PolicyType::Never).build();
 
     let connection = chooser("Provider");
     let model = chooser("Model");

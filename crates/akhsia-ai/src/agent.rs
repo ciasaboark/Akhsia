@@ -383,10 +383,12 @@ impl Turn<'_> {
             let mut counted = HashSet::new();
             for call in &calls {
                 self.host.event(Event::ToolRequested(call.clone()));
+                let mut over_limit = false;
                 let (mut block, status) = if self.cancelled.is_cancelled() {
                     self.finish(call, CallStatus::Cancelled, "The user stopped the response.")
                 } else if let Err(reason) = counter.count(&call.name) {
                     limit = Some(reason.clone());
+                    over_limit = true;
                     self.finish(call, CallStatus::Rejected, &reason)
                 } else {
                     self.call(call).await
@@ -394,7 +396,7 @@ impl Turn<'_> {
                 let mut record = advice::Record::default();
                 if status == CallStatus::Succeeded {
                     attempts.remove(&call.name);
-                } else if advice::is_failure(status) {
+                } else if advice::is_failure(status) && !over_limit {
                     let tool = attempts.entry(call.name.clone()).or_default();
                     *tool += u32::from(counted.insert(call.name.clone()));
                     let same = identical.entry((call.name.clone(), call.input.to_string())).or_default();
@@ -407,7 +409,9 @@ impl Turn<'_> {
                         ));
                     }
                 }
-                if let Some(text) = advice::advice(self.registry, self.switches, call, status, record)
+                // A call over a limit says all there is to say about it.
+                if !over_limit
+                    && let Some(text) = advice::advice(self.registry, self.switches, call, status, record)
                     && let Block::ToolResult(result) = &mut block
                 {
                     result.content.push_str("\n\n");

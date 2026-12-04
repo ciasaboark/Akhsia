@@ -606,7 +606,7 @@ pub(super) fn tools() -> Vec<Tool> {
         }
         object(properties, required)
     };
-    let setup = json!({ "type": "object", "description": "A page setup, as get_page_set shows it. Give all of it." });
+    let setup = json!({ "type": "object", "description": "A page setup, as get_page_set shows it and get_widget_reference (without a type) describes it. Give all of it." });
     let widgets = |description: &str| json!({ "widgets": { "type": "array", "items": { "type": "object" }, "description": description } });
     vec![
         Tool::view(
