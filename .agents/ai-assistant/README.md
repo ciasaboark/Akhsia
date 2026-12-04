@@ -25,7 +25,7 @@ ticket and `git log`.
 | 02 | [Tools, policy gate, limits and the turn loop](tickets/02-turn-loop.md) | done |
 | 03 | [Provider adapters: Ollama, Claude, OpenAI](tickets/03-adapters.md) | done |
 | 04 | [Storage: connections, usage, audit log, changes](tickets/04-storage.md) | done |
-| 05 | [Settings: AI Assistant section and connection windows](tickets/05-settings.md) | todo |
+| 05 | [Settings: AI Assistant section and connection windows](tickets/05-settings.md) | done |
 | 06 | [Chat sidebar](tickets/06-sidebar.md) | todo |
 | 07 | [Audit log viewer, token limits and usage charts](tickets/07-audit-usage.md) | todo |
 | 08 | [App context, read-only tools and navigation links](tickets/08-read-tools.md) | todo |

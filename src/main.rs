@@ -10,6 +10,7 @@ mod app_settings;
 mod appimage_desktop_integration;
 mod application_database;
 mod application_services;
+mod assistant;
 mod build_info;
 mod chart_data;
 mod chart_render;

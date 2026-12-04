@@ -68,6 +68,9 @@ fn build_sections(
         // What leaves the computer.
         Section { page: build_analytics_page(settings, on_change), separator_above: true },
     ]);
+    if let Some(assistant) = crate::assistant::service::current() {
+        sections.push(Section { page: super::assistant::settings_page::build(&assistant), separator_above: true });
+    }
     // A portable Windows copy registers itself with Explorer only when asked; the installer does it automatically.
     #[cfg(windows)]
     if cfg!(feature = "portable_config") {

@@ -1,0 +1,12 @@
+//! The windows of the optional AI assistant.
+
+mod connection_draft;
+mod connection_window;
+pub(crate) mod settings_page;
+mod style;
+
+/// What is said about privacy where a conversation starts.
+pub(crate) const PRIVACY_SHORT: &str = "What you type, and what you let the assistant read, is sent to the provider you choose.";
+
+/// What is said about privacy where the assistant is turned on.
+pub(crate) const PRIVACY_FULL: &str = "The assistant is off unless you turn it on. When you use it, your messages, the names of your open reports and anything you let it read are sent to the provider you choose, and that provider's terms apply. Choose Ollama on this computer to keep them here. Passwords and other secrets of your database connections are never sent. It cannot use the web, and it asks before it changes or runs anything. A record of conversations is kept on this computer for three months.";

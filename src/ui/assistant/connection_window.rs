@@ -1,0 +1,367 @@
+//! The window that sets up one connection: its credentials, defaults and limits.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use adw::prelude::*;
+use akhsia_ai::connection::{Connection, ConnectionKind};
+use akhsia_ai::model::ReasoningLevel;
+use akhsia_ai::provider::ModelInfo;
+use relm4::gtk;
+use relm4::gtk::glib;
+
+use super::connection_draft::ConnectionDraft;
+use crate::application_database::assistant::StoredSecrets;
+use crate::assistant::service::AssistantService;
+use crate::assistant::status::usage_summary;
+
+const AUTOMATIC: &str = "Choose automatically";
+const NO_LEVEL: &str = "Provider default";
+
+/// What the window is working on.
+struct Editing {
+    base: Connection,
+    secrets: StoredSecrets,
+    draft: ConnectionDraft,
+    models: Vec<ModelInfo>,
+    is_new: bool,
+}
+
+#[derive(Clone)]
+struct Widgets {
+    model: adw::ComboRow,
+    model_warning: adw::ActionRow,
+    reasoning: adw::ComboRow,
+    result: gtk::Label,
+}
+
+/// The reasoning levels offered for the chosen model, after the choice of not saying.
+fn levels_of(models: &[ModelInfo], model: Option<&str>) -> Vec<ReasoningLevel> {
+    let chosen = model.and_then(|id| models.iter().find(|model| model.id == id));
+    match chosen {
+        Some(model) => model.reasoning_levels.clone(),
+        None => {
+            let mut levels: Vec<ReasoningLevel> = Vec::new();
+            for level in ReasoningLevel::ALL {
+                if models.iter().any(|model| model.reasoning_levels.contains(&level)) {
+                    levels.push(level);
+                }
+            }
+            levels
+        }
+    }
+}
+
+fn model_ids(editing: &Editing) -> Vec<String> {
+    let mut ids: Vec<String> = editing.models.iter().map(|model| model.id.clone()).collect();
+    // A chosen model stays listed even when the provider no longer offers it.
+    if let Some(chosen) = &editing.draft.model
+        && !ids.contains(chosen)
+    {
+        ids.insert(0, chosen.clone());
+    }
+    ids
+}
+
+/// Fills the model and reasoning lists from what is being edited.
+fn show_models(widgets: &Widgets, editing: &Rc<RefCell<Editing>>) {
+    // The lists are replaced without the lock held, as replacing them reports a selection.
+    let (ids, chosen) = {
+        let editing = editing.borrow();
+        (model_ids(&editing), editing.draft.model.clone())
+    };
+    let mut names = vec![AUTOMATIC];
+    names.extend(ids.iter().map(String::as_str));
+    let selected = chosen.as_ref().and_then(|chosen| ids.iter().position(|id| id == chosen)).map_or(0, |index| index + 1);
+    widgets.model.set_model(Some(&gtk::StringList::new(&names)));
+    widgets.model.set_selected(u32::try_from(selected).unwrap_or(0));
+    editing.borrow_mut().draft.model = chosen;
+    show_model_details(widgets, editing);
+}
+
+fn show_model_details(widgets: &Widgets, editing: &Rc<RefCell<Editing>>) {
+    let (levels, reasoning, no_tools) = {
+        let editing = editing.borrow();
+        let model = editing.draft.model.as_deref();
+        let no_tools = model
+            .and_then(|id| editing.models.iter().find(|model| model.id == id))
+            .is_some_and(|model| model.supports_tools == Some(false));
+        (levels_of(&editing.models, model), editing.draft.reasoning, no_tools)
+    };
+    widgets.model_warning.set_visible(no_tools);
+    let mut names = vec![NO_LEVEL];
+    names.extend(levels.iter().map(|level| level.label()));
+    let selected = reasoning.and_then(|level| levels.iter().position(|offered| *offered == level)).map_or(0, |index| index + 1);
+    widgets.reasoning.set_visible(!levels.is_empty());
+    widgets.reasoning.set_model(Some(&gtk::StringList::new(&names)));
+    widgets.reasoning.set_selected(u32::try_from(selected).unwrap_or(0));
+    editing.borrow_mut().draft.reasoning = reasoning.filter(|level| levels.contains(level));
+}
+
+fn entry(row: &impl IsA<gtk::Editable>, text: &str, editing: &Rc<RefCell<Editing>>, set: fn(&mut ConnectionDraft, String)) {
+    row.set_text(text);
+    let editing = editing.clone();
+    row.connect_changed(move |row| set(&mut editing.borrow_mut().draft, row.text().to_string()));
+}
+
+fn credentials_group(editing: &Rc<RefCell<Editing>>) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::builder().title("Connection").build();
+    let (kind, draft, account) = {
+        let editing = editing.borrow();
+        (editing.base.kind, editing.draft.clone(), editing.base.account.clone())
+    };
+    match kind {
+        ConnectionKind::Ollama => {
+            let name = adw::EntryRow::builder().title("Name").build();
+            entry(&name, &draft.name, editing, |draft, text| draft.name = text);
+            group.add(&name);
+            let server = adw::EntryRow::builder().title("Server address").build();
+            entry(&server, &draft.server, editing, |draft, text| draft.server = text);
+            group.add(&server);
+        }
+        ConnectionKind::Claude | ConnectionKind::OpenAiApiKey => {
+            let key = adw::PasswordEntryRow::builder().title("API key").build();
+            entry(&key, &draft.api_key, editing, |draft, text| draft.api_key = text);
+            group.add(&key);
+            group.set_description(Some("The key is stored on this computer, in a file only you can read. It is not encrypted."));
+        }
+        ConnectionKind::OpenAiSignIn => {
+            let title = account.map_or_else(|| "Not logged in".to_owned(), |account| format!("Logged in as {account}"));
+            let row = adw::ActionRow::builder().title(title).use_markup(false).build();
+            let connect = gtk::Button::builder().label("Connect").valign(gtk::Align::Center).sensitive(false).build();
+            row.add_suffix(&connect);
+            group.add(&row);
+        }
+    }
+    group
+}
+
+/// Opens the window for `connection`. A new connection is only kept once it is added.
+pub(super) fn show(parent: Option<&gtk::Window>, service: &AssistantService, connection: Connection, is_new: bool) {
+    super::style::install();
+    let secrets = if is_new { StoredSecrets::default() } else { service.secrets(&connection.id) };
+    let models = service.connection(&connection.id).map(|stored| stored.models).unwrap_or_default();
+    let used = service.usage(&connection.id);
+    let draft = ConnectionDraft::of(&connection, &secrets);
+    let limits = connection.limits;
+    let title = if is_new { format!("Add {}", connection.kind.title()) } else { connection.title() };
+    let id = connection.id.clone();
+    let editing = Rc::new(RefCell::new(Editing { base: connection, secrets, draft: draft.clone(), models, is_new }));
+
+    let window = adw::Window::builder().title(&title).default_width(560).default_height(680).modal(true).build();
+    window.set_transient_for(parent);
+    let header = adw::HeaderBar::builder().show_end_title_buttons(false).show_start_title_buttons(false).build();
+    let cancel = gtk::Button::with_label("Cancel");
+    let save = gtk::Button::builder().label(if is_new { "Add" } else { "Save" }).css_classes(["suggested-action"]).build();
+    header.pack_start(&cancel);
+    header.pack_end(&save);
+
+    let page = adw::PreferencesPage::new();
+    page.add(&credentials_group(&editing));
+
+    let defaults = adw::PreferencesGroup::builder().title("Defaults for New Conversations").build();
+    let load = gtk::Button::builder().label("Load models").css_classes(["flat", "caption"]).valign(gtk::Align::Center).build();
+    defaults.set_header_suffix(Some(&load));
+    let widgets = Widgets {
+        model: adw::ComboRow::builder().title("Model").build(),
+        model_warning: adw::ActionRow::builder()
+            .title("This model does not say it can use tools")
+            .subtitle("The assistant may only be able to chat with it.")
+            .build(),
+        reasoning: adw::ComboRow::builder().title("Reasoning level").build(),
+        result: gtk::Label::builder().wrap(true).xalign(0.0).selectable(true).visible(false).build(),
+    };
+    widgets.model_warning.add_prefix(&gtk::Image::from_icon_name("dialog-warning-symbolic"));
+    let thinking = adw::SwitchRow::builder().title("Show thinking").active(draft.show_thinking).build();
+    defaults.add(&widgets.model);
+    defaults.add(&widgets.model_warning);
+    defaults.add(&widgets.reasoning);
+    defaults.add(&thinking);
+    page.add(&defaults);
+
+    let tokens = adw::PreferencesGroup::builder().title("Token Limits").description("Leave a limit empty for none.").build();
+    let daily = adw::EntryRow::builder().title("Tokens each day").build();
+    entry(&daily, &draft.daily_limit, &editing, |draft, text| draft.daily_limit = text);
+    let monthly = adw::EntryRow::builder().title("Tokens each month").build();
+    entry(&monthly, &draft.monthly_limit, &editing, |draft, text| draft.monthly_limit = text);
+    tokens.add(&daily);
+    tokens.add(&monthly);
+    if !is_new {
+        tokens.add(&adw::ActionRow::builder().title(usage_summary(&limits, used)).build());
+    }
+    page.add(&tokens);
+
+    // Testing stays at the bottom of the window, with what it found above it, however far the page is scrolled.
+    let testing = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).margin_top(10).margin_bottom(12).margin_start(18).margin_end(18).build();
+    let test = gtk::Button::builder().label("Test Connection").halign(gtk::Align::Center).css_classes(["pill"]).build();
+    widgets.result.set_justify(gtk::Justification::Center);
+    widgets.result.set_xalign(0.5);
+    testing.append(&widgets.result);
+    testing.append(&test);
+
+    if !is_new {
+        let removal = adw::PreferencesGroup::new();
+        let remove = gtk::Button::builder().label("Remove Connection").halign(gtk::Align::Center).css_classes(["destructive-action"]).build();
+        removal.add(&remove);
+        page.add(&removal);
+        let (service, window, name) = (service.clone(), window.downgrade(), title.clone());
+        remove.connect_clicked(move |_| {
+            let (service, window, id) = (service.clone(), window.clone(), id.clone());
+            let owner = window.upgrade().map(|window| window.upcast::<gtk::Window>());
+            let dialog = crate::ui::confirmation_dialog::build_confirmation(
+                owner.as_ref(),
+                &format!("Remove {name}?"),
+                "Its settings and its key or sign-in are removed from this computer.",
+                "Remove",
+                true,
+                move || {
+                    if let Err(error) = service.remove_connection(&id) {
+                        log::warn!("An assistant connection could not be removed: {error}");
+                    }
+                    if let Some(window) = window.upgrade() {
+                        window.close();
+                    }
+                },
+                || {},
+            );
+            dialog.window.present();
+        });
+    }
+
+    show_models(&widgets, &editing);
+    widgets.model.connect_selected_notify({
+        let (widgets, editing) = (widgets.clone(), editing.clone());
+        move |row| {
+            let chosen = (row.selected() > 0)
+                .then(|| row.selected_item().and_downcast::<gtk::StringObject>().map(|item| item.string().to_string()))
+                .flatten();
+            // Replacing the list reports a selection too, while the choice is being read.
+            let Ok(mut state) = editing.try_borrow_mut() else { return };
+            if state.draft.model == chosen {
+                return;
+            }
+            state.draft.model = chosen;
+            drop(state);
+            show_model_details(&widgets, &editing);
+        }
+    });
+    widgets.reasoning.connect_selected_notify({
+        let editing = editing.clone();
+        move |row| {
+            let Ok(mut editing) = editing.try_borrow_mut() else { return };
+            let levels = levels_of(&editing.models, editing.draft.model.as_deref());
+            let chosen = (row.selected() as usize).checked_sub(1).and_then(|index| levels.get(index)).copied();
+            // An emptied list says nothing about the choice.
+            if row.model().is_some_and(|list| list.n_items() as usize == levels.len() + 1) {
+                editing.draft.reasoning = chosen;
+            }
+        }
+    });
+    thinking.connect_active_notify({
+        let editing = editing.clone();
+        move |row| editing.borrow_mut().draft.show_thinking = row.is_active()
+    });
+
+    // Loading the models and testing the connection are the same request.
+    for (button, testing) in [(load.clone(), false), (test.clone(), true)] {
+        let (service, widgets, editing) = (service.clone(), widgets.clone(), editing.clone());
+        button.connect_clicked(move |button| {
+            let built = {
+                let editing = editing.borrow();
+                editing.draft.build(&editing.base, &editing.secrets)
+            };
+            let (connection, secrets) = match built {
+                Ok(built) => built,
+                Err(message) => return say(&widgets.result, &message, false),
+            };
+            button.set_sensitive(false);
+            say(&widgets.result, "Checking the connection…", true);
+            let (service, widgets, editing, button) = (service.clone(), widgets.clone(), editing.clone(), button.clone());
+            glib::spawn_future_local(async move {
+                let result = service.try_connection(connection, secrets).await;
+                button.set_sensitive(true);
+                match result {
+                    Ok(models) => {
+                        let found = match models.len() {
+                            1 => "1 model".to_owned(),
+                            count => format!("{count} models"),
+                        };
+                        let message = if testing { format!("The connection works. It offers {found}.") } else { format!("Loaded {found}.") };
+                        say(&widgets.result, &message, true);
+                        editing.borrow_mut().models = models;
+                        show_models(&widgets, &editing);
+                    }
+                    Err(error) => say(&widgets.result, &error.full_message(), false),
+                }
+            });
+        });
+    }
+
+    save.connect_clicked({
+        let (service, editing, widgets, window) = (service.clone(), editing.clone(), widgets.clone(), window.downgrade());
+        move |_| {
+            let (built, models, is_new) = {
+                let editing = editing.borrow();
+                (editing.draft.build(&editing.base, &editing.secrets), editing.models.clone(), editing.is_new)
+            };
+            let saved = built.and_then(|(connection, secrets)| {
+                // Secrets are written only when they were typed here.
+                let typed = (is_new || connection.kind.needs_api_key()).then_some(&secrets);
+                service.save_connection(&connection, typed)?;
+                service.set_models(&connection.id, &models)?;
+                Ok(connection.id)
+            });
+            match saved {
+                Ok(id) => {
+                    let checking = service.clone();
+                    if checking.preferences().enabled {
+                        glib::spawn_future_local(async move { checking.check(id).await });
+                    }
+                    if let Some(window) = window.upgrade() {
+                        window.close();
+                    }
+                }
+                Err(message) => say(&widgets.result, &message, false),
+            }
+        }
+    });
+    cancel.connect_clicked({
+        let window = window.downgrade();
+        move |_| {
+            if let Some(window) = window.upgrade() {
+                window.close();
+            }
+        }
+    });
+
+    let view = adw::ToolbarView::new();
+    view.add_top_bar(&header);
+    view.set_content(Some(&page));
+    view.add_bottom_bar(&testing);
+    window.set_content(Some(&view));
+    window.present();
+}
+
+fn say(label: &gtk::Label, message: &str, good: bool) {
+    label.set_text(message);
+    label.set_visible(true);
+    if good {
+        label.remove_css_class("error");
+    } else {
+        label.add_css_class("error");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn levels_come_from_the_chosen_model_or_all_of_them() {
+        let mut thinker = ModelInfo::named("a");
+        thinker.reasoning_levels = vec![ReasoningLevel::High, ReasoningLevel::Low];
+        let models = vec![thinker, ModelInfo::named("b")];
+        assert_eq!(levels_of(&models, Some("b")), Vec::new());
+        assert_eq!(levels_of(&models, None), vec![ReasoningLevel::Low, ReasoningLevel::High]);
+    }
+}
