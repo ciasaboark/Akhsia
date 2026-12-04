@@ -4,7 +4,42 @@ use serde_json::{Value, json};
 
 use super::{AppAccess, JobFacts, JobRecord, JobValue, Link, Pending, TemplateFacts};
 use crate::state::template::AktFileV1;
-use crate::state::{AppState, ConnectionProfile, OpenReportState, ReportDefinition};
+use crate::state::default_page_report::build_default_page_layout_for_queries;
+use crate::state::{AppState, ConnectionProfile, OpenReportState, QueryPart, ReportAssetsV1, ReportAttachmentsV1, ReportDefinition, ReportLayout, ReportPrompt, ReportQuery};
+
+pub(crate) fn query(name: &str, sql: &str) -> ReportQuery {
+    ReportQuery {
+        query_uuid: ReportQuery::new_uuid(),
+        name: name.to_owned(),
+        sql_variant: "Generic SQL".to_owned(),
+        query_text: sql.to_owned(),
+        query_parts: QueryPart::from_query_text(sql.to_owned()),
+        connection_name: Some("Warehouse".to_owned()),
+    }
+}
+
+pub(crate) fn report(title: &str, queries: Vec<ReportQuery>) -> ReportDefinition {
+    let names: Vec<String> = queries.iter().map(|query| query.name.clone()).collect();
+    let ids: Vec<uuid::Uuid> = queries.iter().map(|query| query.query_uuid).collect();
+    ReportDefinition {
+        title: title.to_owned(),
+        description: None,
+        author: None,
+        sql_variant: queries[0].sql_variant.clone(),
+        query_text: queries[0].query_text.clone(),
+        query_parts: queries[0].query_parts.clone(),
+        safe_mode: true,
+        connection_name: queries[0].connection_name.clone(),
+        selected_schema: None,
+        layout: ReportLayout::Page,
+        page_layout: Some(build_default_page_layout_for_queries(&names, &ids)),
+        assets: ReportAssetsV1::default(),
+        attachments: ReportAttachmentsV1::default(),
+        zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
+        prompts: Vec::<ReportPrompt>::new(),
+        queries,
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct FakeApp {

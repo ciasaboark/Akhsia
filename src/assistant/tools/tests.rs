@@ -2,7 +2,9 @@ use akhsia_ai::agent::Execution;
 use akhsia_ai::model::ToolCall;
 use serde_json::{Value, json};
 
-use super::fake::FakeApp;
+use super::fake::{FakeApp, query, report};
+use super::permissions;
+use crate::assistant::gates::{Gate, Offer, Permission, Thing};
 use super::changes;
 use super::*;
 use super::Change;
@@ -12,43 +14,7 @@ use crate::state::{DataLoadStage, QueryResult, ResultCell, ResultColumn, ResultR
 use crate::assistant::toolbox::Toolbox;
 use crate::assistant::window_tools::{Errand, WindowTools};
 use relm4::gtk::glib;
-use crate::state::default_page_report::build_default_page_layout_for_queries;
-use crate::state::ReportDefinition;
-use crate::state::{ReportAssetsV1, ReportAttachmentsV1, ReportLayout, ReportPrompt, ReportQuery, QueryPart};
-
-fn query(name: &str, sql: &str) -> ReportQuery {
-    ReportQuery {
-        query_uuid: ReportQuery::new_uuid(),
-        name: name.to_owned(),
-        sql_variant: "Generic SQL".to_owned(),
-        query_text: sql.to_owned(),
-        query_parts: QueryPart::from_query_text(sql.to_owned()),
-        connection_name: Some("Warehouse".to_owned()),
-    }
-}
-
-fn report(title: &str, queries: Vec<ReportQuery>) -> ReportDefinition {
-    let names: Vec<String> = queries.iter().map(|query| query.name.clone()).collect();
-    let ids: Vec<uuid::Uuid> = queries.iter().map(|query| query.query_uuid).collect();
-    ReportDefinition {
-        title: title.to_owned(),
-        description: None,
-        author: None,
-        sql_variant: queries[0].sql_variant.clone(),
-        query_text: queries[0].query_text.clone(),
-        query_parts: queries[0].query_parts.clone(),
-        safe_mode: true,
-        connection_name: queries[0].connection_name.clone(),
-        selected_schema: None,
-        layout: ReportLayout::Page,
-        page_layout: Some(build_default_page_layout_for_queries(&names, &ids)),
-        assets: ReportAssetsV1::default(),
-        attachments: ReportAttachmentsV1::default(),
-        zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
-        prompts: Vec::<ReportPrompt>::new(),
-        queries,
-    }
-}
+use crate::state::{ReportQuery, QueryPart};
 
 struct Bench {
     app: FakeApp,
@@ -215,7 +181,7 @@ fn calls_are_carried_out_where_the_app_is() {
     let mut app = Bench::new().app;
     let call = |name: &str| ToolCall { id: "1".into(), name: name.into(), input: json!({"report_id": 1}) };
     let context = tools.app_context();
-    let result = tools.execute(call("get_report"), Default::default());
+    let result = tools.execute(call("get_report"), Default::default(), None);
     let unknown = tools.prepare(call("launch"));
     tools.open_link("akhsia:screen:templates");
     tools.open_link("https://example.com");
@@ -229,7 +195,7 @@ fn calls_are_carried_out_where_the_app_is() {
     assert_eq!(app.followed, vec![Link::Screen(Screen::Templates)]);
     // A window that is gone answers nothing, rather than hanging.
     let gone = WindowTools::new(Box::new(drop));
-    assert!(matches!(main.block_on(gone.execute(call("get_report"), Default::default())).execution, Execution::Failed(_)));
+    assert!(matches!(main.block_on(gone.execute(call("get_report"), Default::default(), None)).execution, Execution::Failed(_)));
 }
 
 #[test]
@@ -793,4 +759,193 @@ fn every_tool_of_the_design_exists() {
     there.sort();
     wanted.sort();
     assert_eq!(there, wanted);
+}
+
+/// Which gate each tool that asks may go through. A new tool fails this until someone decides, and until then it is
+/// asked about every time.
+const GATED: [(&str, Option<Gate>); 36] = [
+    ("add_widgets", Some(Gate::PageLayout)),
+    ("browse_database_schema", None),
+    ("create_connection", None),
+    ("create_job", None),
+    ("create_page_set", Some(Gate::PageLayout)),
+    ("create_prompt", Some(Gate::ReportEdits)),
+    ("create_query", Some(Gate::QueryEdits)),
+    ("create_report", None),
+    ("create_template", None),
+    ("delete_connection", None),
+    ("delete_job", None),
+    ("delete_page_set", Some(Gate::ReportEdits)),
+    ("delete_prompt", Some(Gate::ReportEdits)),
+    ("delete_query", Some(Gate::ReportEdits)),
+    ("delete_template", None),
+    ("delete_widgets", Some(Gate::PageLayout)),
+    ("edit_connection", None),
+    ("edit_job", None),
+    ("edit_page_set", Some(Gate::PageLayout)),
+    ("edit_prompt", Some(Gate::ReportEdits)),
+    ("edit_query", Some(Gate::QueryEdits)),
+    ("edit_report", Some(Gate::ReportEdits)),
+    ("edit_settings", None),
+    ("edit_template", Some(Gate::TemplateEdits)),
+    ("edit_widgets", Some(Gate::PageLayout)),
+    ("export_report", None),
+    ("get_connection", None),
+    ("get_job", Some(Gate::ReadJob)),
+    ("get_settings", Some(Gate::ReadSettings)),
+    ("inspect_rendered_page", None),
+    ("read_results", None),
+    ("run_job", None),
+    ("run_report", Some(Gate::RunReport)),
+    ("save_report", None),
+    ("summarize_results", Some(Gate::DataSummaries)),
+    ("test_connection", Some(Gate::TestConnection)),
+];
+
+/// A bench with a connection, a template and a job, and arguments that name things that exist.
+fn permitting() -> (Bench, Value) {
+    let mut bench = Bench::new();
+    changed(bench.approved("create_template", json!({"title": "Mine"})));
+    // Also adds the connection "Warehouse".
+    let job = scheduled(&mut bench);
+    changed(bench.approved("create_job", job));
+    let query = bench.first_query();
+    let everything = json!({"report_id": 1, "query_id": query, "template_id": "t1", "name": "Warehouse", "job_id": "j1", "keys": ["formats.numbers"]});
+    (bench, everything)
+}
+
+fn offered(bench: &Bench, tool: &str, input: &Value) -> Option<Permission> {
+    match permissions::offer(&bench.app, tool, input) {
+        Offer::Remember(permission) => Some(permission),
+        Offer::Nothing | Offer::EditNewReport => None,
+    }
+}
+
+#[test]
+fn every_tool_that_asks_has_been_given_its_gate_or_none() {
+    let (bench, input) = permitting();
+    let mut gated: Vec<&str> = catalog().registry.specs().iter().filter(|spec| spec.gated).map(|spec| spec.name).collect();
+    gated.sort_unstable();
+    assert_eq!(gated, GATED.map(|(name, _)| name));
+    for (tool, gate) in GATED {
+        assert_eq!(offered(&bench, tool, &input).map(|permission| permission.gate), gate, "{tool}");
+    }
+    assert_eq!(permissions::offer(&bench.app, "create_report", &input), Offer::EditNewReport);
+    assert_eq!(permissions::offer(&bench.app, "a_tool_of_tomorrow", &input), Offer::Nothing);
+    // Each gate is for one kind of thing, named by its id.
+    for (tool, thing) in [
+        ("edit_report", Thing::Report(1)),
+        ("run_report", Thing::Report(1)),
+        ("edit_template", Thing::Template("t1".into())),
+        ("test_connection", Thing::Connection(1)),
+        ("get_job", Thing::Job("j1".into())),
+    ] {
+        assert_eq!(offered(&bench, tool, &input).unwrap().subjects.iter().map(|subject| subject.thing.clone()).collect::<Vec<_>>(), [thing], "{tool}");
+    }
+}
+
+#[test]
+fn nothing_is_offered_for_what_does_not_exist() {
+    let (bench, _) = permitting();
+    let missing = json!({"report_id": 9, "template_id": "t9", "name": "Nowhere", "job_id": "j9", "keys": ["no.such.key"]});
+    for (tool, _) in GATED {
+        for input in [&missing, &json!({}), &json!({"report_id": "1", "keys": []}), &json!({"keys": [1]})] {
+            assert_eq!(offered(&bench, tool, input), None, "{tool} {input}");
+        }
+    }
+}
+
+#[test]
+fn a_query_that_leaves_the_reports_connection_is_always_asked_about() {
+    let (mut bench, input) = permitting();
+    let query = input["query_id"].clone();
+    let mut other = connection("Other");
+    other.id = 2;
+    bench.app.state.connection_profiles.push(other);
+    for tool in ["create_query", "edit_query"] {
+        let mut call = json!({"report_id": 1, "sql": "select 1"});
+        if tool == "edit_query" {
+            call["query_id"] = query.clone();
+        }
+        assert!(offered(&bench, tool, &call).is_some(), "{tool}");
+        call["connection"] = json!("Warehouse");
+        assert!(offered(&bench, tool, &call).is_some(), "{tool}");
+        for elsewhere in [json!("Other"), json!("Unknown"), json!(5)] {
+            call["connection"] = elsewhere;
+            assert_eq!(offered(&bench, tool, &call), None, "{tool} {call}");
+        }
+    }
+    // The report now uses another connection than the query does.
+    bench.app.state.loaded_reports[0].active_connection_name = Some("Other".into());
+    assert_eq!(offered(&bench, "edit_query", &json!({"report_id": 1, "query_id": query, "sql": "select 1"})), None);
+    assert!(offered(&bench, "edit_query", &json!({"report_id": 1, "query_id": query, "connection": "Other"})).is_some());
+    assert_eq!(offered(&bench, "edit_query", &json!({"report_id": 1, "query_id": "no such query", "connection": "Other"})), None);
+}
+
+#[test]
+fn a_connection_that_allows_writes_is_never_run_or_tested_through_a_gate() {
+    let (mut bench, input) = permitting();
+    let run = offered(&bench, "run_report", &input).unwrap();
+    let test = offered(&bench, "test_connection", &input).unwrap();
+    bench.app.state.connection_profiles[0].allow_writes = true;
+    for (tool, held) in [("run_report", run), ("test_connection", test)] {
+        assert_eq!(offered(&bench, tool, &input), None, "{tool}");
+        assert_eq!(permissions::subject(&bench.app, held.gate, &held.subjects[0].thing), None, "{tool}: an open gate closes");
+    }
+}
+
+#[test]
+fn what_running_would_do_is_part_of_a_run_gate() {
+    type Edit = fn(&mut Bench);
+    let changes: [(&str, Edit); 6] = [
+        ("sql", |bench| bench.app.state.loaded_reports[0].report.queries[0].query_parts = QueryPart::from_query_text("select 2".into())),
+        ("another query", |bench| {
+            let mut second = bench.app.state.loaded_reports[0].report.queries[0].clone();
+            second.query_uuid = ReportQuery::new_uuid();
+            second.name = "More".into();
+            bench.app.state.loaded_reports[0].report.queries.push(second);
+        }),
+        ("connection", |bench| bench.app.state.connection_profiles[0].description = Some("moved".into())),
+        ("active connection", |bench| bench.app.state.loaded_reports[0].active_connection_name = Some("Warehouse".into())),
+        ("schema", |bench| bench.app.state.loaded_reports[0].active_schema_name = Some("other".into())),
+        ("prompt", |bench| {
+            let prompt = serde_json::from_value(json!({"variable_name": "region", "prompt_message": "Region?", "data_type": {"kind": "string"}})).unwrap();
+            bench.app.state.loaded_reports[0].report.prompts.push(prompt);
+        }),
+    ];
+    for (what, change) in changes {
+        let (mut bench, input) = permitting();
+        let before = offered(&bench, "run_report", &input).unwrap();
+        assert!(before.same_as(&offered(&bench, "run_report", &input).unwrap()));
+        change(&mut bench);
+        let after = permissions::subject(&bench.app, Gate::RunReport, &Thing::Report(1));
+        assert_ne!(after.map(|subject| subject.state), Some(before.subjects[0].state.clone()), "{what}");
+    }
+    // A report that may no longer be run has no gate at all.
+    let (mut bench, input) = permitting();
+    bench.app.state.loaded_reports[0].report.safe_mode = false;
+    assert_eq!(offered(&bench, "run_report", &input), None);
+}
+
+#[test]
+fn a_call_let_through_is_not_carried_out_once_it_needs_something_else() {
+    let (bench, input) = permitting();
+    let allowed = offered(&bench, "run_report", &input).unwrap();
+    let app = std::rc::Rc::new(std::cell::RefCell::new(bench.app));
+    let tools = {
+        let app = app.clone();
+        WindowTools::new(Box::new(move |errand: Errand| errand(&mut *app.borrow_mut())))
+    };
+    let main = glib::MainContext::new();
+    let call = ToolCall { id: "1".into(), name: "run_report".into(), input: json!({"report_id": 1}) };
+    let checked = main.block_on(tools.prepare(call.clone())).unwrap();
+    assert_eq!(checked.offer, Offer::Remember(allowed.clone()));
+    app.borrow_mut().state.loaded_reports[0].report.queries[0].query_parts = QueryPart::from_query_text("select 2".into());
+    // Even with a ticket for the changed report, what the gate was for is not what would run.
+    let fresh = main.block_on(tools.prepare(call.clone())).unwrap();
+    assert!(matches!(main.block_on(tools.execute(call.clone(), fresh.prepared.clone(), Some(allowed))).execution, Execution::Stale(_)));
+    assert!(app.borrow().ran.is_empty());
+    // A call that only reads is offered nothing, and carries no gate.
+    let read = ToolCall { id: "2".into(), name: "get_report".into(), input: json!({"report_id": 1}) };
+    assert_eq!(main.block_on(tools.prepare(read)).unwrap().offer, Offer::Nothing);
 }

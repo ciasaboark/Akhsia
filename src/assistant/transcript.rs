@@ -13,6 +13,8 @@ pub(crate) enum NoticeKind {
 pub(crate) enum ApprovalState {
     Pending,
     Approved,
+    /// Let through a gate the user had opened, which is named.
+    AutoApproved(&'static str),
     Denied,
     /// Approved, and then it did not work.
     ApprovedButFailed,
@@ -44,8 +46,8 @@ pub(crate) enum Item {
     User(String),
     Thinking(String),
     Response(String),
-    /// `approved` says that the user was asked and agreed; `advice` is what the model was told to do next.
-    Tool { call: ToolCall, outcome: Option<(CallStatus, String)>, approved: bool, advice: String },
+    /// `approved` says how a call that needed approval got it; `advice` is what the model was told to do next.
+    Tool { call: ToolCall, outcome: Option<(CallStatus, String)>, approved: Option<&'static str>, advice: String },
     Approval { call: ToolCall, preview: Preview, state: ApprovalState },
     Notice { kind: NoticeKind, text: String },
     /// A failure, shortly and in full.
@@ -121,14 +123,19 @@ impl Transcript {
     }
 
     pub(crate) fn tool_requested(&mut self, call: ToolCall) -> Change {
-        self.push(Item::Tool { call, outcome: None, approved: false, advice: String::new() })
+        self.push(Item::Tool { call, outcome: None, approved: None, advice: String::new() })
     }
 
     /// Records how a call ended on its pill, and on its approval card when it had one.
     pub(crate) fn tool_finished(&mut self, call: &ToolCall, status: CallStatus, detail: &str) -> Vec<Change> {
         let mut changes = Vec::new();
-        let agreed = self.items.iter().any(|item| {
-            matches!(item, Item::Approval { call: shown, state: ApprovalState::Approved | ApprovalState::ApprovedButFailed, .. } if shown.id == call.id)
+        let agreed = self.items.iter().rev().find_map(|item| match item {
+            Item::Approval { call: shown, state, .. } if shown.id == call.id => match state {
+                ApprovalState::Approved | ApprovalState::ApprovedButFailed => Some("Approved"),
+                ApprovalState::AutoApproved(_) => Some("Auto-approved"),
+                _ => None,
+            },
+            _ => None,
         });
         if let Some(index) = self.find(|item| matches!(item, Item::Tool { call: shown, .. } if shown.id == call.id))
             && let Some(Item::Tool { outcome, approved, .. }) = self.items.get_mut(index)
@@ -141,9 +148,9 @@ impl Transcript {
             && let Some(Item::Approval { state, .. }) = self.items.get_mut(index)
         {
             let next = match (status, &state) {
-                (CallStatus::Failed, ApprovalState::Approved) => Some(ApprovalState::ApprovedButFailed),
+                (CallStatus::Failed, ApprovalState::Approved | ApprovalState::AutoApproved(_)) => Some(ApprovalState::ApprovedButFailed),
                 (CallStatus::Expired, _) => Some(ApprovalState::Expired),
-                (CallStatus::Cancelled, ApprovalState::Pending | ApprovalState::Approved) => Some(ApprovalState::Cancelled),
+                (CallStatus::Cancelled, ApprovalState::Pending | ApprovalState::Approved | ApprovalState::AutoApproved(_)) => Some(ApprovalState::Cancelled),
                 _ => None,
             };
             if let Some(next) = next {
@@ -191,15 +198,18 @@ impl Transcript {
                 changed.push(Change::Updated(index));
                 for row in rows.iter() {
                     if rows.iter().filter(|other| other.call_id == row.call_id).all(|other| other.state == ChangeState::Reverted) {
-                        calls.push(row.call_id.clone());
+                        calls.push((index, row.call_id.clone()));
                     }
                 }
             }
         }
-        for (index, item) in self.items.iter_mut().enumerate() {
-            if let Item::Approval { call, state, .. } = item
-                && *state == ApprovalState::Approved
-                && calls.contains(&call.id)
+        // Some providers use the id of a call again, so the card meant is the last one before the list of changes.
+        for (listed, call_id) in calls {
+            let Some(index) = self.items[..listed].iter().rposition(|item| matches!(item, Item::Approval { call, .. } if call.id == call_id)) else {
+                continue;
+            };
+            if let Some(Item::Approval { state, .. }) = self.items.get_mut(index)
+                && matches!(state, ApprovalState::Approved | ApprovalState::AutoApproved(_))
             {
                 *state = ApprovalState::Reverted;
                 changed.push(Change::Updated(index));
@@ -258,6 +268,6 @@ mod tests {
         assert_eq!(transcript.decided("1", false), None, "an answer is given once");
         assert_eq!(transcript.tool_finished(&call(), CallStatus::Failed, "no").len(), 2);
         assert!(matches!(&transcript.items()[1], Item::Approval { state: ApprovalState::ApprovedButFailed, .. }));
-        assert!(matches!(&transcript.items()[0], Item::Tool { approved: true, .. }));
+        assert!(matches!(&transcript.items()[0], Item::Tool { approved: Some("Approved"), .. }));
     }
 }

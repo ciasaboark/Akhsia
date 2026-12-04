@@ -47,6 +47,37 @@ connection settings, database structure or application settings asks too.
 * A request that shows only part of a change has a link to all of it, in a window where you can also allow or deny
   it. Closing the window leaves the request waiting.
 
+## Remembering approvals
+
+Normally every such request needs your answer. If you switch on **Offer to remember approvals** in the settings, a
+request for some kinds of work has a box, **Allow for the next … minutes**. Leave it ticked when you allow the request
+and further calls of that kind, on that one thing, go through without asking until the time is up. Untick it to allow
+only the one call. The box starts out as you last left it, and ticked when Akhsia starts. Denying never remembers
+anything.
+
+| Tag | Lets through | On | Minutes |
+|---|---|---|---|
+| Page layout | Creating and changing page sets; adding, changing and deleting widgets | one report | 10 |
+| Report edits | Report details; adding, changing and deleting prompts; deleting queries and page sets | one report | 5 |
+| Data summaries | Summaries of query results | one report | 5 |
+| Test connection | Testing it | one connection | 5 |
+| Read job | Reading it | one scheduled job | 5 |
+| Read settings | Reading them | the settings you were shown | 5 |
+| Query edits | Adding and changing queries | one report | 3 |
+| Template edits | Changing it | one template | 3 |
+| Run report | Running it | one report | 2 |
+
+Everything else always asks, among it reading a connection or a database's structure, reading rows of data or a
+picture of a page, any change to a connection, job or setting, deleting a template, saving and exporting. So do a query
+that uses another connection than its report, and running or testing through a connection that allows writes. When
+creating a report, **Create and Allow Edits** also opens Page layout and Report edits for the new report.
+
+Open permissions show as tags at the top of the chat, counting down. Using one does not extend it, and its **×** closes
+it. They also close when you stop a response, start a new conversation, choose another provider or model, switch the
+option or the assistant off, or quit; when what they are about is closed or deleted; and, for Run report and Test
+connection, when what would run or connect changes. Calls let through show **Auto-approved** and can be reverted like
+any other.
+
 ## Tool calls
 
 Each call shows as a pill: green when you allowed it and it worked, red when it was rejected or you denied it, orange

@@ -3,7 +3,7 @@
 //! Like the template catalog, the methods that only read or write block until the database answers, which it does
 //! quickly. Anything that talks to a provider runs on the runtime and is awaited. The service lives on the GTK thread.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
@@ -45,6 +45,10 @@ pub(crate) fn current() -> Option<AssistantService> {
 struct Shared {
     statuses: RefCell<HashMap<String, Status>>,
     listeners: RefCell<Vec<Weak<dyn Fn()>>>,
+    /// Whether the user last left the box for remembering an approval unticked. It starts out ticked.
+    not_remembering: Cell<bool>,
+    /// Counts the times remembered approvals were taken back as a whole.
+    revocations: Cell<u64>,
 }
 
 #[derive(Clone)]
@@ -162,9 +166,33 @@ impl AssistantService {
         if preferences.enabled {
             crate::crash_reporting::withhold_error_texts();
         }
+        // Before saving, so that permissions are gone even if saving fails.
+        if !(preferences.enabled && preferences.remember_approvals) {
+            self.shared.revocations.set(self.shared.revocations.get() + 1);
+        }
         self.block(async { self.database.lock().await.save_ai_preferences(&preferences).await })?;
         self.changed();
         Ok(())
+    }
+
+    /// Whether approvals may be remembered at all.
+    pub(crate) fn remembering_allowed(&self) -> bool {
+        let preferences = self.preferences();
+        preferences.enabled && preferences.remember_approvals
+    }
+
+    /// Changes whenever remembered approvals have to be forgotten.
+    pub(crate) fn revocations(&self) -> u64 {
+        self.shared.revocations.get()
+    }
+
+    /// Whether the box for remembering an approval starts out ticked: as the user last left it.
+    pub(crate) fn remember_choice(&self) -> bool {
+        !self.shared.not_remembering.get()
+    }
+
+    pub(crate) fn set_remember_choice(&self, remember: bool) {
+        self.shared.not_remembering.set(!remember);
     }
 
     pub(crate) fn connections(&self) -> Vec<StoredConnection> {

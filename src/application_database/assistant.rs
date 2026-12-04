@@ -127,6 +127,8 @@ pub(crate) struct AssistantPreferences {
     pub(crate) last_model: Option<String>,
     pub(crate) calls: CallLimits,
     pub(crate) tools: ToolSwitches,
+    /// Whether a request for approval may offer to remember it for a short while.
+    pub(crate) remember_approvals: bool,
 }
 
 /// One change the assistant made. The values before and after are kept as JSON, and hold no secrets.

@@ -11,6 +11,7 @@ use relm4::gtk::glib::markup_escape_text;
 use relm4::gtk::pango;
 
 use super::diff::{DiffLine, full_diff, line_diff};
+use crate::assistant::session::Reply;
 use crate::assistant::transcript::ApprovalState;
 
 /// The most changes listed on a card; the rest are in the full view.
@@ -215,12 +216,57 @@ fn warning(text: &str) -> gtk::Box {
     row
 }
 
+/// What a pending request offers besides allowing or denying the one call.
+#[derive(Clone)]
+pub(super) enum Extra {
+    Nothing,
+    /// A box for letting calls like it through for a while. `ticked` is how it starts out, and `changed` is told when
+    /// the user ticks or unticks it.
+    Remember { minutes: u64, covers: String, ticked: bool, changed: Rc<dyn Fn(bool)> },
+    /// A second way of allowing the creation of a report, which allows edits of it too.
+    NewReport { covers: String },
+}
+
+type Decide = Rc<dyn Fn(Reply)>;
+
+/// The box of an offer, telling of what the user does with it.
+fn remember_box(extra: &Extra) -> Option<(gtk::CheckButton, gtk::Label)> {
+    let Extra::Remember { minutes, covers, ticked, changed } = extra else { return None };
+    let tick = gtk::CheckButton::builder().label(format!("Allow for the next {minutes} minutes")).active(*ticked).build();
+    let changed = changed.clone();
+    tick.connect_toggled(move |tick| changed(tick.is_active()));
+    Some((tick, caption(covers)))
+}
+
+fn caption(text: &str) -> gtk::Label {
+    let caption = label(text);
+    caption.add_css_class("caption");
+    caption.add_css_class("dim-label");
+    caption
+}
+
+/// The answer that allowing gives, going by the box if there is one.
+fn allowing(tick: Option<&gtk::CheckButton>) -> Reply {
+    if tick.is_some_and(|tick| tick.is_active()) { Reply::AllowAndRemember } else { Reply::Allow }
+}
+
+/// What all of a request is shown from.
+#[derive(Clone)]
+struct Request {
+    preview: Preview,
+    pending: bool,
+    extra: Extra,
+    decide: Decide,
+    /// The box on the card, which the one in the full view goes along with.
+    tick: Option<gtk::CheckButton>,
+}
+
 /// A button that reads as a link, for seeing all of what a card shows only part of.
-fn link(text: &str, preview: &Preview, pending: bool, decide: &Rc<dyn Fn(bool)>) -> gtk::Button {
+fn link(text: &str, request: &Request) -> gtk::Button {
     let button = gtk::Button::builder().label(text).halign(gtk::Align::Start).css_classes(["flat", "ai-link"]).build();
-    let (preview, decide) = (preview.clone(), decide.clone());
+    let request = request.clone();
     button.connect_clicked(move |button| {
-        let dialog = full_view(&preview, pending, decide.clone());
+        let dialog = full_view(&request.preview, request.pending, &request.extra, request.decide.clone(), request.tick.as_ref());
         dialog.set_transient_for(button.root().and_downcast_ref::<gtk::Window>());
         // A card that is replaced, because the request was answered or expired, takes its dialog with it.
         let open = dialog.downgrade();
@@ -236,7 +282,7 @@ fn link(text: &str, preview: &Preview, pending: bool, decide: &Rc<dyn Fn(bool)>)
 
 /// The whole of a request in a window of its own. While it is pending it can be answered there; closing the window
 /// leaves it pending.
-pub(super) fn full_view(preview: &Preview, pending: bool, decide: Rc<dyn Fn(bool)>) -> adw::Window {
+pub(super) fn full_view(preview: &Preview, pending: bool, extra: &Extra, decide: Decide, card_tick: Option<&gtk::CheckButton>) -> adw::Window {
     let window = adw::Window::builder().modal(true).title(&preview.title).default_width(900).default_height(680).build();
     let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).margin_top(16).margin_bottom(16).margin_start(16).margin_end(16).build();
     content.append(&description(&preview.description));
@@ -270,25 +316,53 @@ pub(super) fn full_view(preview: &Preview, pending: bool, decide: Rc<dyn Fn(bool
         }
     });
     buttons.append(&close);
+    let offered = remember_box(extra).filter(|_| pending);
+    if let (Some((tick, _)), Some(card)) = (&offered, card_tick) {
+        card.bind_property("active", tick, "active").bidirectional().sync_create().build();
+    }
     if pending {
-        let deny = gtk::Button::with_label("Deny");
-        let approve = approve_button(preview);
-        for (button, answer) in [(&deny, false), (&approve, true)] {
-            let (decide, window) = (decide.clone(), window.downgrade());
+        let tick = offered.as_ref().map(|(tick, _)| tick.clone());
+        let mut answers = vec![(gtk::Button::with_label("Deny"), None)];
+        if matches!(extra, Extra::NewReport { .. }) {
+            answers.push((gtk::Button::with_label(NEW_REPORT), Some(Some(Reply::AllowAndRemember))));
+        }
+        answers.push((approve_button(preview), Some(None)));
+        for (button, answer) in answers {
+            let (decide, window, tick) = (decide.clone(), window.downgrade(), tick.clone());
             button.connect_clicked(move |_| {
+                // Read before the window and its box go away.
+                let reply = match answer {
+                    None => Reply::Deny,
+                    Some(fixed) => fixed.unwrap_or_else(|| allowing(tick.as_ref())),
+                };
                 if let Some(window) = window.upgrade() {
                     window.close();
                 }
-                decide(answer);
+                decide(reply);
             });
-            buttons.append(button);
+            buttons.append(&button);
         }
     }
+    let bottom = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let chosen = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(2).margin_top(10).margin_start(16).margin_end(16).build();
+    match (&offered, extra) {
+        (Some((tick, covers)), _) => {
+            chosen.append(tick);
+            chosen.append(covers);
+            bottom.append(&chosen);
+        }
+        (None, Extra::NewReport { covers }) if pending => {
+            chosen.append(&caption(covers));
+            bottom.append(&chosen);
+        }
+        _ => {}
+    }
+    bottom.append(&buttons);
     let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
     column.append(&adw::HeaderBar::new());
     column.append(&scrolled);
     column.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    column.append(&buttons);
+    column.append(&bottom);
     window.set_content(Some(&column));
     // The safe button has the focus, so that a key pressed by habit approves nothing.
     GtkWindowExt::set_focus(&window, Some(&close));
@@ -314,17 +388,20 @@ fn approve_button(preview: &Preview) -> gtk::Button {
         .build()
 }
 
+const NEW_REPORT: &str = "Create and Allow Edits";
+
 /// Builds the card for `preview` in `state`. `decide` is called with the user's answer.
-pub(super) fn build(preview: &Preview, state: &ApprovalState, decide: Rc<dyn Fn(bool)>) -> gtk::Box {
+pub(super) fn build(preview: &Preview, state: &ApprovalState, extra: &Extra, decide: Decide) -> gtk::Box {
     let card = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).css_classes(["card", "ai-approval"]).build();
     let (class, verdict) = match state {
         ApprovalState::Pending => (None, None),
-        ApprovalState::Approved => (Some("approved"), Some("Approved by user")),
-        ApprovalState::ApprovedButFailed => (Some("failed"), Some("Approved, but failed")),
-        ApprovalState::Denied => (Some("denied"), Some("Denied by user")),
-        ApprovalState::Expired => (Some("expired"), Some("Expired")),
-        ApprovalState::Cancelled => (Some("expired"), Some("Cancelled")),
-        ApprovalState::Reverted => (Some("expired"), Some("Reverted")),
+        ApprovalState::Approved => (Some("approved"), Some("Approved by user".to_owned())),
+        ApprovalState::AutoApproved(gate) => (Some("approved"), Some(format!("Auto-approved ({gate})"))),
+        ApprovalState::ApprovedButFailed => (Some("failed"), Some("Approved, but failed".to_owned())),
+        ApprovalState::Denied => (Some("denied"), Some("Denied by user".to_owned())),
+        ApprovalState::Expired => (Some("expired"), Some("Expired".to_owned())),
+        ApprovalState::Cancelled => (Some("expired"), Some("Cancelled".to_owned())),
+        ApprovalState::Reverted => (Some("expired"), Some("Reverted".to_owned())),
     };
     if let Some(class) = class {
         card.add_css_class(class);
@@ -334,16 +411,24 @@ pub(super) fn build(preview: &Preview, state: &ApprovalState, decide: Rc<dyn Fn(
     card.append(&title);
     card.append(&description(&preview.description));
     let pending = *state == ApprovalState::Pending;
+    let offered = remember_box(extra).filter(|_| pending);
+    let request = Request {
+        preview: preview.clone(),
+        pending,
+        extra: if pending { extra.clone() } else { Extra::Nothing },
+        decide: decide.clone(),
+        tick: offered.as_ref().map(|(tick, _)| tick.clone()),
+    };
     for detail in &preview.details {
         match detail {
             Detail::Diff { label, old, new } => {
                 card.append(&diff(label, old, new, false));
-                card.append(&link("View full diff", preview, pending, &decide));
+                card.append(&link("View full diff", &request));
             }
             Detail::Changes(lines) => {
                 card.append(&changes(lines, MAX_CHANGE_LINES));
                 if lines.len() > MAX_CHANGE_LINES {
-                    card.append(&link(&format!("View all {} changes", lines.len()), preview, pending, &decide));
+                    card.append(&link(&format!("View all {} changes", lines.len()), &request));
                 }
             }
             Detail::Facts(list) => card.append(&facts(list)),
@@ -354,32 +439,58 @@ pub(super) fn build(preview: &Preview, state: &ApprovalState, decide: Rc<dyn Fn(
         card.append(&warning(text));
     }
     if preview.details.iter().any(|detail| matches!(detail, Detail::Sent(_))) {
-        card.append(&link("Show sent values", preview, pending, &decide));
+        card.append(&link("Show sent values", &request));
     }
     match verdict {
         Some(verdict) => {
-            let verdict = label(verdict);
+            let verdict = label(&verdict);
             verdict.add_css_class("caption-heading");
             card.append(&verdict);
         }
-        None => {
-            let buttons = gtk::FlowBox::builder()
-                .selection_mode(gtk::SelectionMode::None)
-                .max_children_per_line(2)
-                .column_spacing(8)
-                .row_spacing(8)
-                .halign(gtk::Align::End)
-                .build();
-            let deny = gtk::Button::with_label("Deny");
-            let approve = approve_button(preview);
-            for (button, answer) in [(&deny, false), (&approve, true)] {
-                let decide = decide.clone();
-                button.connect_clicked(move |_| decide(answer));
-                buttons.append(button);
+        None => match offered {
+            Some((tick, covers)) => {
+                card.append(&tick);
+                card.append(&covers);
+                // Apart from each other, with the box above them.
+                let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+                let deny = gtk::Button::with_label("Deny");
+                deny.connect_clicked({
+                    let decide = decide.clone();
+                    move |_| decide(Reply::Deny)
+                });
+                let approve = approve_button(preview);
+                approve.set_hexpand(true);
+                approve.set_halign(gtk::Align::End);
+                approve.connect_clicked(move |_| decide(allowing(Some(&tick))));
+                buttons.append(&deny);
+                buttons.append(&approve);
+                card.append(&buttons);
             }
-            // Neither button takes the focus, so that a key pressed while typing approves nothing.
-            card.append(&buttons);
-        }
+            None => {
+                if let Extra::NewReport { covers } = extra {
+                    card.append(&caption(covers));
+                }
+                let buttons = gtk::FlowBox::builder()
+                    .selection_mode(gtk::SelectionMode::None)
+                    .max_children_per_line(3)
+                    .column_spacing(8)
+                    .row_spacing(8)
+                    .halign(gtk::Align::End)
+                    .build();
+                let mut answers = vec![(gtk::Button::with_label("Deny"), Reply::Deny)];
+                if matches!(extra, Extra::NewReport { .. }) {
+                    answers.push((gtk::Button::with_label(NEW_REPORT), Reply::AllowAndRemember));
+                }
+                answers.push((approve_button(preview), Reply::Allow));
+                for (button, reply) in answers {
+                    let decide = decide.clone();
+                    button.connect_clicked(move |_| decide(reply));
+                    buttons.append(&button);
+                }
+                // No button takes the focus, so that a key pressed while typing approves nothing.
+                card.append(&buttons);
+            }
+        },
     }
     card
 }
@@ -429,26 +540,26 @@ mod tests {
     fn the_full_view_answers_the_request_or_leaves_it_pending() {
         adw::init().unwrap();
         let answers = Rc::new(std::cell::RefCell::new(Vec::new()));
-        let decide: Rc<dyn Fn(bool)> = {
+        let decide: Decide = {
             let answers = answers.clone();
             Rc::new(move |answer| answers.borrow_mut().push(answer))
         };
         let button = |window: &adw::Window, text: &str| find::<gtk::Button>(window.upcast_ref(), &|button| button.label().is_some_and(|label| label == text));
-        let window = full_view(&preview(), true, decide.clone());
+        let window = full_view(&preview(), true, &Extra::Nothing, decide.clone(), None);
         button(&window, "Close").unwrap().emit_clicked();
         assert!(answers.borrow().is_empty());
-        let window = full_view(&preview(), true, decide.clone());
+        let window = full_view(&preview(), true, &Extra::Nothing, decide.clone(), None);
         button(&window, "Allow Query Edit").unwrap().emit_clicked();
-        assert_eq!(*answers.borrow(), [true]);
-        let answered = full_view(&preview(), false, decide.clone());
+        assert_eq!(*answers.borrow(), [Reply::Allow]);
+        let answered = full_view(&preview(), false, &Extra::Nothing, decide.clone(), None);
         assert!(button(&answered, "Deny").is_none() && button(&answered, "Close").is_some());
         let mut reading = preview();
         reading.details = vec![Detail::Sent(vec![("Server".into(), "db.example".into())])];
-        let card = build(&reading, &ApprovalState::Pending, decide.clone());
+        let card = build(&reading, &ApprovalState::Pending, &Extra::Nothing, decide.clone());
         assert!(find::<gtk::Button>(card.upcast_ref(), &|button| button.label().is_some_and(|label| label == "Show sent values")).is_some());
         let shown = |widget: &gtk::Widget| find::<gtk::Label>(widget, &|label| label.text() == "db.example").is_some();
-        assert!(!shown(card.upcast_ref()) && shown(full_view(&reading, true, decide.clone()).upcast_ref()));
-        let card = build(&preview(), &ApprovalState::Pending, decide);
+        assert!(!shown(card.upcast_ref()) && shown(full_view(&reading, true, &Extra::Nothing, decide.clone(), None).upcast_ref()));
+        let card = build(&preview(), &ApprovalState::Pending, &Extra::Nothing, decide);
         assert!(find::<gtk::Button>(card.upcast_ref(), &|button| button.label().is_some_and(|label| label == "View full diff")).is_some());
     }
 
@@ -476,5 +587,125 @@ mod tests {
         text.select_region(0, 6);
         assert_eq!(text.selection_bounds(), Some((0, 6)));
         window.close();
+    }
+
+    /// A card that offers to remember, the answers it gives, and what it told of its box.
+    struct Offering {
+        answers: Rc<std::cell::RefCell<Vec<Reply>>>,
+        ticked: Rc<std::cell::Cell<bool>>,
+        decide: Decide,
+    }
+
+    impl Offering {
+        fn new() -> Self {
+            adw::init().unwrap();
+            let answers = Rc::new(std::cell::RefCell::new(Vec::new()));
+            let decide: Decide = {
+                let answers = answers.clone();
+                Rc::new(move |answer| answers.borrow_mut().push(answer))
+            };
+            Self { answers, ticked: Rc::new(std::cell::Cell::new(true)), decide }
+        }
+
+        fn extra(&self) -> Extra {
+            let ticked = self.ticked.clone();
+            Extra::Remember { minutes: 10, covers: "Changes to Sales".into(), ticked: self.ticked.get(), changed: Rc::new(move |now| ticked.set(now)) }
+        }
+
+        fn card(&self, state: &ApprovalState, extra: &Extra) -> gtk::Box {
+            let mut long = preview();
+            long.details = vec![Detail::Diff { label: "SQL".into(), old: "a".into(), new: "b".into() }];
+            build(&long, state, extra, self.decide.clone())
+        }
+
+        fn last(&self) -> Option<Reply> {
+            self.answers.borrow().last().copied()
+        }
+    }
+
+    fn button(widget: &impl IsA<gtk::Widget>, text: &str) -> Option<gtk::Button> {
+        find::<gtk::Button>(widget.upcast_ref(), &|button| button.label().is_some_and(|label| label == text))
+    }
+
+    fn ticking(widget: &impl IsA<gtk::Widget>) -> Option<gtk::CheckButton> {
+        find::<gtk::CheckButton>(widget.upcast_ref(), &|_| true)
+    }
+
+    #[gtk::test]
+    fn the_box_starts_as_the_user_left_it_and_decides_what_allowing_means() {
+        let offering = Offering::new();
+        let card = offering.card(&ApprovalState::Pending, &offering.extra());
+        let tick = ticking(&card).unwrap();
+        assert!(tick.is_active() && tick.label().unwrap() == "Allow for the next 10 minutes");
+        button(&card, "Allow Query Edit").unwrap().emit_clicked();
+        assert_eq!(offering.last(), Some(Reply::AllowAndRemember));
+        tick.set_active(false);
+        assert!(!offering.ticked.get());
+        button(&card, "Allow Query Edit").unwrap().emit_clicked();
+        assert_eq!(offering.last(), Some(Reply::Allow));
+        let next = offering.card(&ApprovalState::Pending, &offering.extra());
+        assert!(!ticking(&next).unwrap().is_active());
+        ticking(&next).unwrap().set_active(true);
+        assert!(offering.ticked.get());
+        // Denying never remembers anything, whatever the box says.
+        button(&next, "Deny").unwrap().emit_clicked();
+        assert_eq!(offering.last(), Some(Reply::Deny));
+    }
+
+    #[gtk::test]
+    fn the_full_view_has_the_same_box_as_its_card() {
+        let offering = Offering::new();
+        let extra = offering.extra();
+        let card = offering.card(&ApprovalState::Pending, &extra);
+        let tick = ticking(&card).unwrap();
+        let open = || full_view(&preview(), true, &extra, offering.decide.clone(), Some(&tick));
+        let window = open();
+        let inner = ticking(&window).unwrap();
+        assert!(inner.is_active());
+        inner.set_active(false);
+        assert!(!tick.is_active() && !offering.ticked.get());
+        button(&window, "Allow Query Edit").unwrap().emit_clicked();
+        assert_eq!(offering.last(), Some(Reply::Allow));
+        tick.set_active(true);
+        let window = open();
+        assert!(ticking(&window).unwrap().is_active());
+        button(&window, "Allow Query Edit").unwrap().emit_clicked();
+        assert_eq!(offering.last(), Some(Reply::AllowAndRemember));
+        let window = open();
+        button(&window, "Deny").unwrap().emit_clicked();
+        assert_eq!(offering.last(), Some(Reply::Deny));
+        let before = offering.answers.borrow().len();
+        button(&open(), "Close").unwrap().emit_clicked();
+        assert_eq!(offering.answers.borrow().len(), before);
+    }
+
+    #[gtk::test]
+    fn a_request_that_is_always_asked_or_already_answered_has_no_box() {
+        let offering = Offering::new();
+        let card = offering.card(&ApprovalState::Pending, &Extra::Nothing);
+        assert!(ticking(&card).is_none() && button(&card, NEW_REPORT).is_none());
+        assert!(ticking(&full_view(&preview(), true, &Extra::Nothing, offering.decide.clone(), None)).is_none());
+        button(&card, "Allow Query Edit").unwrap().emit_clicked();
+        assert_eq!(offering.last(), Some(Reply::Allow));
+        for state in [ApprovalState::Approved, ApprovalState::AutoApproved("Page layout"), ApprovalState::Denied, ApprovalState::Expired] {
+            let card = offering.card(&state, &offering.extra());
+            assert!(ticking(&card).is_none() && button(&card, "Deny").is_none(), "{state:?}");
+        }
+        assert!(ticking(&full_view(&preview(), false, &offering.extra(), offering.decide.clone(), None)).is_none());
+    }
+
+    #[gtk::test]
+    fn creating_a_report_can_be_allowed_with_or_without_its_edits() {
+        let offering = Offering::new();
+        let extra = Extra::NewReport { covers: "Edits".into() };
+        let card = offering.card(&ApprovalState::Pending, &extra);
+        assert!(ticking(&card).is_none());
+        let window = full_view(&preview(), true, &extra, offering.decide.clone(), None);
+        for shown in [card.upcast::<gtk::Widget>(), window.upcast::<gtk::Widget>()] {
+            button(&shown, "Allow Query Edit").unwrap().emit_clicked();
+            assert_eq!(offering.last(), Some(Reply::Allow));
+            button(&shown, NEW_REPORT).unwrap().emit_clicked();
+            assert_eq!(offering.last(), Some(Reply::AllowAndRemember));
+        }
     }
 }

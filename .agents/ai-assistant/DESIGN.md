@@ -100,6 +100,11 @@ The assistant is optional and **disabled by default**. The user's privacy comes 
 * `get_widget_reference` documents every setting of every widget, with a sample of each widget and chart type. Chart
   style options come from the option table, and unknown ones are refused. Tests read every sample and listed value.
 * A card whose target changed expires; the old change is never applied over the user's edit.
+* **Remembered approvals** (ticket 15), off unless switched on. The user's table of gates, tools and times is in
+  `docs/ai-assistant.md`. Rules: only the user's answer opens a gate; it is for one kind of work on things named by id;
+  `src/assistant/tools/permissions.rs` is the whole list of tools that may use one, and anything not named there always
+  asks; use never extends it; both clocks count; it is checked when a call is checked and again in the same step that
+  carries it out; the model is told nothing about gates. Anything in doubt closes the gate.
 
 ## 6. Undo
 

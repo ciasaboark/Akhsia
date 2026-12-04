@@ -69,6 +69,14 @@ impl Target {
         Self::Setting { key: key.to_owned() }
     }
 
+    /// The id of the report, when this is a report as a whole.
+    pub(crate) fn report_id(&self) -> Option<u64> {
+        match self {
+            Self::Report { report_id, .. } => Some(*report_id),
+            _ => None,
+        }
+    }
+
     pub(crate) fn new_report() -> Self {
         Self::Report { run: this_run().to_owned(), report_id: 0 }
     }

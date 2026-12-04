@@ -23,6 +23,7 @@ mod data;
 mod jobs;
 mod links;
 mod page_edits;
+pub(crate) mod permissions;
 mod secrets;
 mod widget_reference;
 mod pages;

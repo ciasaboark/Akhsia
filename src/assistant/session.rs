@@ -25,6 +25,8 @@ use super::selection::Selection;
 use super::service::{AssistantService, now_millis, today};
 use super::toolbox::Toolbox;
 use super::tools;
+use super::gates::{Check, Gate, Gates, Grant, Moment, Offer, Permission};
+use super::toolbox::Checked;
 use super::transcript::{ApprovalState, Change, ChangeRow, ChangeState, Item, NoticeKind, Transcript};
 use crate::application_database::assistant::{AuditEntry, RecordedChange, StoredConnection};
 use crate::application_services::SharedDatabase;
@@ -32,6 +34,8 @@ use crate::application_services::SharedDatabase;
 /// What the view is told.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Update {
+    /// The open gates, or the time left on them, changed.
+    Gates,
     Transcript(Change),
     /// The conversation was emptied.
     Cleared,
@@ -120,7 +124,15 @@ struct Running {
     connection: String,
     model: String,
     /// The calls that were prepared, which a request for approval is checked against.
-    prepared: Vec<(String, Prepared)>,
+    prepared: Vec<(String, Checked)>,
+    /// Calls let through a gate that have yet to be carried out.
+    through: Vec<(String, Permission)>,
+    /// The gates the user opened in answer to a call, closed again if it does not work.
+    opened: Vec<(String, u64)>,
+    /// Calls creating a report whose edits the user allowed, and when.
+    new_reports: Vec<(String, Moment, u64)>,
+    /// Once the user has asked for the turn to stop, nothing more is allowed in it.
+    stopped: bool,
     /// What the turn changed.
     changes: Vec<ChangeRow>,
 }
@@ -136,9 +148,52 @@ struct State {
     generation: u64,
     /// What the model is to be told with the next message.
     notes: Vec<String>,
+    /// Approvals being remembered.
+    gates: Gates,
+    clock: Rc<dyn Fn() -> Moment>,
+    /// Whether the gates are being watched.
+    watching: bool,
+    /// Whether the request for approval on screen was drawn with an offer to remember it.
+    offering: bool,
 }
 
 type Listener = Rc<dyn Fn(&Update)>;
+
+/// The user's answer to a request for approval.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reply {
+    Deny,
+    Allow,
+    /// Allow, and let what the request offered through for a while.
+    AllowAndRemember,
+}
+
+/// A gate as the chat shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct OpenGate {
+    pub(crate) id: u64,
+    pub(crate) gate: Gate,
+    pub(crate) names: String,
+    pub(crate) subjects: Vec<String>,
+    pub(crate) remaining: std::time::Duration,
+}
+
+/// How often open gates are looked at.
+const WATCH: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The provider and model that are chosen, which remembered approvals do not outlive.
+fn chosen(selection: &Selection) -> (Option<String>, Option<String>) {
+    (selection.connection.clone(), selection.model.clone())
+}
+
+fn offered(running: &Running, call_id: &str) -> Offer {
+    running.prepared.iter().rev().find(|(id, _)| id == call_id).map(|(_, checked)| checked.offer.clone()).unwrap_or_default()
+}
+
+fn described(permission: &Permission) -> String {
+    let names: Vec<&str> = permission.subjects.iter().map(|subject| subject.name.as_str()).collect();
+    format!("{} for {}", permission.gate.title(), names.join(", "))
+}
 
 /// How often a request for approval is checked against what it is about.
 const RECHECK: std::time::Duration = std::time::Duration::from_millis(700);
@@ -165,9 +220,19 @@ impl ChatSession {
                 running: None,
                 generation: 0,
                 notes: Vec::new(),
+                gates: Gates::default(),
+                clock: Rc::new(Moment::now),
+                watching: false,
+                offering: false,
             })),
             listener: Rc::default(),
         }
+    }
+
+    /// Puts another clock in place of the computer's.
+    #[cfg(test)]
+    fn set_clock(&self, clock: impl Fn() -> Moment + 'static) {
+        self.state.borrow_mut().clock = Rc::new(clock);
     }
 
     pub(crate) fn toolbox(&self) -> Rc<dyn Toolbox> {
@@ -213,14 +278,20 @@ impl ChatSession {
     /// Takes note of connections that were added, changed or removed.
     pub(crate) fn connections_changed(&self) {
         let connections = self.service.connections();
-        {
+        let moved = {
             let mut state = self.state.borrow_mut();
+            let before = chosen(&state.selection);
             if state.selection.connection.is_none() {
                 state.selection = Selection::initial(&self.service.preferences(), &connections);
             } else {
                 state.selection.fit(&connections);
             }
+            before != chosen(&state.selection)
+        };
+        if moved {
+            self.close_all_gates("the provider or model changed");
         }
+        self.sync_gates();
         self.tell(Update::Selection);
     }
 
@@ -231,19 +302,23 @@ impl ChatSession {
             return;
         }
         self.state.borrow_mut().selection = Selection::of(&stored);
+        self.close_all_gates("the provider was changed");
         self.tell(Update::Selection);
     }
 
     /// Changes the model, reasoning level or thinking for now.
     pub(crate) fn adjust(&self, change: impl FnOnce(&mut Selection)) {
         let connections = self.service.connections();
-        let changed = {
+        let (changed, moved) = {
             let mut state = self.state.borrow_mut();
             let before = state.selection.clone();
             change(&mut state.selection);
             state.selection.fit(&connections);
-            state.selection != before
+            (state.selection != before, chosen(&state.selection) != chosen(&before))
         };
+        if moved {
+            self.close_all_gates("the provider or model changed");
+        }
         if changed {
             self.tell(Update::Selection);
         }
@@ -288,6 +363,7 @@ impl ChatSession {
     /// Empties the conversation, stopping what is running. The choices stay.
     pub(crate) fn new_conversation(&self) {
         self.stop();
+        self.close_all_gates("a new conversation was started");
         {
             let mut state = self.state.borrow_mut();
             state.generation += 1;
@@ -303,13 +379,16 @@ impl ChatSession {
     }
 
     pub(crate) fn stop(&self) {
-        if let Some(running) = &self.state.borrow().running {
+        if let Some(running) = self.state.borrow_mut().running.as_mut() {
+            running.stopped = true;
             running.canceller.cancel();
         }
+        self.close_all_gates("the response was stopped");
     }
 
     /// Answers the approval that is being waited for.
-    pub(crate) fn decide(&self, call_id: &str, approved: bool) {
+    pub(crate) fn decide(&self, call_id: &str, answer: Reply) {
+        let approved = answer != Reply::Deny;
         let reply = {
             let mut state = self.state.borrow_mut();
             let Some(running) = state.running.as_mut() else { return };
@@ -324,6 +403,9 @@ impl ChatSession {
         }
         let decision = if approved { Decision::Approved } else { Decision::Denied };
         self.audit("approval", "", if approved { "approved" } else { "denied" }, call_id);
+        if answer == Reply::AllowAndRemember {
+            self.remember(call_id);
+        }
         if let Some(reply) = reply {
             let _ = reply.send(decision);
         }
@@ -340,11 +422,15 @@ impl ChatSession {
             return false;
         }
         let connections = self.service.connections();
-        let selection = {
+        let (selection, moved) = {
             let mut state = self.state.borrow_mut();
+            let before = chosen(&state.selection);
             state.selection.fit(&connections);
-            state.selection.clone()
+            (state.selection.clone(), before != chosen(&state.selection))
         };
+        if moved {
+            self.close_all_gates("the provider or model changed");
+        }
         let Some(stored) = connections.iter().find(|stored| Some(&stored.connection.id) == selection.connection.as_ref())
         else {
             self.notice(NoticeKind::Warning, "No provider is set up. Add one in Preferences, under AI Assistant.");
@@ -364,6 +450,10 @@ impl ChatSession {
                 connection: stored.connection.title(),
                 model,
                 prepared: Vec::new(),
+                through: Vec::new(),
+                opened: Vec::new(),
+                new_reports: Vec::new(),
+                stopped: false,
                 changes: Vec::new(),
             });
             state.generation
@@ -463,29 +553,69 @@ impl ChatSession {
                 let id = call.id.clone();
                 let preparing = self.toolbox.prepare(call);
                 let session = self.clone();
+                let generation = self.state.borrow().generation;
                 glib::spawn_future_local(async move {
-                    let prepared = preparing.await;
-                    if let (Ok(prepared), Some(running)) = (&prepared, session.state.borrow_mut().running.as_mut()) {
-                        running.prepared.push((id, prepared.clone()));
+                    let checked = preparing.await;
+                    {
+                        let mut state = session.state.borrow_mut();
+                        // What a conversation that was left asked for does not count in the next.
+                        let current = state.generation == generation;
+                        if let (Ok(checked), Some(running), true) = (&checked, state.running.as_mut(), current) {
+                            running.prepared.push((id, checked.clone()));
+                        }
                     }
-                    let _ = reply.send(prepared);
+                    let _ = reply.send(checked.map(|checked| checked.prepared));
                 });
             }
             Ask::Approve(call, preview, reply) => {
+                // Some providers use the id of a call again. Nothing left over from an earlier one may count for this.
                 if let Some(running) = self.state.borrow_mut().running.as_mut() {
-                    running.approval = Some((call.id.clone(), reply));
+                    running.through.retain(|(id, _)| *id != call.id);
+                    running.opened.retain(|(id, _)| *id != call.id);
+                    running.new_reports.retain(|(id, _, _)| *id != call.id);
+                }
+                if let Some(permission) = self.gate_covering(&call.id) {
+                    self.let_through(call, preview, permission, reply);
+                    return true;
+                }
+                let offering = self.service.remembering_allowed();
+                {
+                    let mut state = self.state.borrow_mut();
+                    state.offering = offering;
+                    if let Some(running) = state.running.as_mut() {
+                        running.approval = Some((call.id.clone(), reply));
+                    }
                 }
                 self.expire_when_outdated(call.clone());
                 self.show(|transcript| transcript.push(Item::Approval { call, preview, state: ApprovalState::Pending }));
             }
             Ask::Execute(call, prepared, reply) => {
                 let (id, tool) = (call.id.clone(), call.name.clone());
-                let executing = self.toolbox.execute(call, prepared);
+                let through = {
+                    let mut state = self.state.borrow_mut();
+                    state.running.as_mut().and_then(|running| {
+                        let index = running.through.iter().position(|(waiting, _)| *waiting == id)?;
+                        Some(running.through.remove(index).1)
+                    })
+                };
+                // The user may have closed the gate in the moment since the call was let through.
+                if through.as_ref().is_some_and(|permission| !self.covered(permission)) {
+                    let _ = reply.send(Execution::Stale("The permission was closed before this ran, so nothing was done.".to_owned()));
+                    return true;
+                }
+                self.watch_gates();
+                let executing = self.toolbox.execute(call, prepared, through);
                 let session = self.clone();
+                let generation = self.state.borrow().generation;
                 glib::spawn_future_local(async move {
                     let executed = executing.await;
+                    let done = matches!(executed.execution, Execution::Done { .. });
+                    let created = executed.changes.iter().find_map(|change| change.target.report_id());
                     // Recorded before anything else hears of the result, so that it is never lost.
                     session.record(&id, &tool, executed.changes);
+                    if session.state.borrow().generation == generation {
+                        session.settle(&id, done, created).await;
+                    }
                     let _ = reply.send(executed.execution);
                 });
             }
@@ -507,7 +637,7 @@ impl ChatSession {
                     let state = session.state.borrow();
                     state.running.as_ref().and_then(|running| {
                         running.approval.as_ref().filter(|(id, _)| *id == call.id)?;
-                        running.prepared.iter().rev().find(|(id, _)| *id == call.id).map(|(_, prepared)| prepared.clone())
+                        running.prepared.iter().rev().find(|(id, _)| *id == call.id).map(|(_, checked)| checked.prepared.clone())
                     })
                 };
                 let Some(prepared) = waiting else { return };
@@ -532,6 +662,241 @@ impl ChatSession {
                     let _ = reply.send(Decision::Expired);
                 }
                 return;
+            }
+        });
+    }
+
+    fn check(&self) -> Check {
+        let clock = self.state.borrow().clock.clone();
+        Check { now: clock(), revocations: self.service.revocations() }
+    }
+
+    /// Records gates that closed and has them taken off the screen.
+    fn closed(&self, grants: Vec<Grant>, why: &str) {
+        if grants.is_empty() {
+            return;
+        }
+        for grant in grants {
+            self.audit("gate", "", "closed", &format!("{}: {why}", described(&grant.permission)));
+        }
+        self.tell(Update::Gates);
+    }
+
+    fn close_all_gates(&self, why: &str) {
+        let grants = self.state.borrow_mut().gates.clear();
+        self.closed(grants, why);
+    }
+
+    /// Closes a gate at the user's wish.
+    pub(crate) fn close_gate(&self, id: u64) {
+        let grants = self.state.borrow_mut().gates.close(&[id]);
+        self.closed(grants, "closed by the user");
+    }
+
+    /// Closes the gates that have run out or been taken back.
+    fn lapse(&self) {
+        if !self.service.remembering_allowed() {
+            self.close_all_gates("remembering approvals is off");
+            return;
+        }
+        let check = self.check();
+        let grants = self.state.borrow_mut().gates.lapse(check);
+        self.closed(grants, "its time ran out");
+    }
+
+    /// Brings the gates and the request on screen up to date with the settings.
+    pub(crate) fn sync_gates(&self) {
+        self.lapse();
+        let offering = self.service.remembering_allowed();
+        let waiting = {
+            let mut state = self.state.borrow_mut();
+            if std::mem::replace(&mut state.offering, offering) == offering {
+                return;
+            }
+            state.running.as_ref().and_then(|running| running.approval.as_ref()).map(|(id, _)| id.clone()).and_then(|id| {
+                state.transcript.items().iter().rposition(|item| matches!(item, Item::Approval { call, .. } if call.id == id))
+            })
+        };
+        if let Some(index) = waiting {
+            self.tell(Update::Transcript(Change::Updated(index)));
+        }
+    }
+
+    /// The gates that are open.
+    pub(crate) fn open_gates(&self) -> Vec<OpenGate> {
+        let check = self.check();
+        if !self.service.remembering_allowed() {
+            return Vec::new();
+        }
+        let state = self.state.borrow();
+        state
+            .gates
+            .grants()
+            .iter()
+            .filter(|grant| !grant.remaining(check.now).is_zero())
+            .map(|grant| OpenGate {
+                id: grant.id,
+                gate: grant.permission.gate,
+                names: grant.permission.names(),
+                subjects: grant.permission.subjects.iter().map(|subject| subject.name.clone()).collect(),
+                remaining: grant.remaining(check.now),
+            })
+            .collect()
+    }
+
+    /// What the request waiting for an answer may offer, if it is the one for `call_id`.
+    pub(crate) fn offer(&self, call_id: &str) -> Offer {
+        if !self.service.remembering_allowed() {
+            return Offer::Nothing;
+        }
+        let state = self.state.borrow();
+        let Some(running) = state.running.as_ref() else { return Offer::Nothing };
+        if running.approval.as_ref().is_none_or(|(waiting, _)| waiting != call_id) {
+            return Offer::Nothing;
+        }
+        offered(running, call_id)
+    }
+
+    /// Opens what the user allowed to be remembered along with their answer.
+    fn remember(&self, call_id: &str) {
+        if !self.service.remembering_allowed() {
+            return;
+        }
+        let check = self.check();
+        let permission = {
+            let mut state = self.state.borrow_mut();
+            let Some(running) = state.running.as_mut().filter(|running| !running.stopped) else { return };
+            match offered(running, call_id) {
+                Offer::Nothing => return,
+                Offer::EditNewReport => {
+                    running.new_reports.push((call_id.to_owned(), check.now, check.revocations));
+                    return;
+                }
+                Offer::Remember(permission) => permission,
+            }
+        };
+        self.open_gate(call_id, &permission, check.now, check.revocations);
+    }
+
+    fn open_gate(&self, call_id: &str, permission: &Permission, since: Moment, revocations: u64) {
+        let check = self.check();
+        // Nothing that was allowed before permissions were taken back is opened after it.
+        if check.revocations != revocations {
+            return;
+        }
+        let opened = self.state.borrow_mut().gates.open(permission, since, check);
+        if let Some(id) = opened {
+            if let Some(running) = self.state.borrow_mut().running.as_mut() {
+                running.opened.push((call_id.to_owned(), id));
+            }
+            self.audit("gate", "", "opened", &format!("{} for {} minutes", described(permission), permission.gate.minutes()));
+            self.tell(Update::Gates);
+        }
+    }
+
+    /// Whether an open gate lets through all that `permission` is about.
+    fn covered(&self, permission: &Permission) -> bool {
+        if !self.service.remembering_allowed() {
+            self.close_all_gates("remembering approvals is off");
+            return false;
+        }
+        let check = self.check();
+        let (covered, grants) = self.state.borrow_mut().gates.cover(permission, check);
+        self.closed(grants, "its time ran out or what it was for changed");
+        covered
+    }
+
+    /// What the call is let through for, when a gate is open for it.
+    fn gate_covering(&self, call_id: &str) -> Option<Permission> {
+        let offer = {
+            let state = self.state.borrow();
+            offered(state.running.as_ref().filter(|running| !running.stopped)?, call_id)
+        };
+        match offer {
+            Offer::Remember(permission) => self.covered(&permission).then_some(permission),
+            Offer::Nothing | Offer::EditNewReport => None,
+        }
+    }
+
+    /// Answers a request through an open gate, and shows what was let through.
+    fn let_through(&self, call: ToolCall, preview: Preview, permission: Permission, reply: oneshot::Sender<Decision>) {
+        let title = permission.gate.title();
+        self.audit("gate", &call.name, "used", &format!("{}: {}", described(&permission), call.id));
+        if let Some(running) = self.state.borrow_mut().running.as_mut() {
+            running.through.push((call.id.clone(), permission));
+        }
+        self.show(|transcript| transcript.push(Item::Approval { call, preview, state: ApprovalState::AutoApproved(title) }));
+        let _ = reply.send(Decision::Approved);
+    }
+
+    /// What follows a call that was carried out, before its result is passed on.
+    async fn settle(&self, call_id: &str, done: bool, created: Option<u64>) {
+        let (opened, new_report) = {
+            let mut state = self.state.borrow_mut();
+            match state.running.as_mut() {
+                Some(running) => {
+                    let opened: Vec<u64> = running.opened.iter().filter(|(id, _)| id == call_id).map(|(_, grant)| *grant).collect();
+                    running.opened.retain(|(id, _)| id != call_id);
+                    let new_report = running.new_reports.iter().position(|(id, _, _)| id == call_id).map(|index| running.new_reports.remove(index));
+                    (opened, new_report.filter(|_| !running.stopped))
+                }
+                None => (Vec::new(), None),
+            }
+        };
+        if !done {
+            let grants = self.state.borrow_mut().gates.close(&opened);
+            self.closed(grants, "the call it was opened for did not work");
+        } else if let (Some((_, since, revocations)), Some(report)) = (new_report, created) {
+            let generation = self.state.borrow().generation;
+            let permissions = self.toolbox.new_report_permissions(report).await;
+            let still_wanted = {
+                let state = self.state.borrow();
+                state.generation == generation && state.running.as_ref().is_some_and(|running| !running.stopped)
+            };
+            if still_wanted && self.service.remembering_allowed() {
+                for permission in permissions {
+                    self.open_gate(call_id, &permission, since, revocations);
+                }
+                self.watch_gates();
+            }
+        }
+        // What the call changed may have closed a gate, which has to happen before the next call is looked at.
+        self.revalidate().await;
+    }
+
+    /// Closes the gates for things that have changed or are gone.
+    async fn revalidate(&self) {
+        let asked = self.state.borrow().gates.subjects();
+        if asked.is_empty() {
+            self.tell(Update::Gates);
+            return;
+        }
+        let states = self.toolbox.states(asked.clone()).await;
+        let grants = self.state.borrow_mut().gates.keep_current(&asked, &states);
+        self.closed(grants, "what it was for changed or is gone");
+        // What is left may have a new name.
+        self.tell(Update::Gates);
+    }
+
+    /// Keeps an eye on the open gates, and the time shown on them, for as long as there are any.
+    fn watch_gates(&self) {
+        {
+            let mut state = self.state.borrow_mut();
+            if state.gates.is_empty() || std::mem::replace(&mut state.watching, true) {
+                return;
+            }
+        }
+        let session = self.clone();
+        glib::spawn_future_local(async move {
+            loop {
+                glib::timeout_future(WATCH).await;
+                session.lapse();
+                session.revalidate().await;
+                let mut state = session.state.borrow_mut();
+                if state.gates.is_empty() {
+                    state.watching = false;
+                    return;
+                }
             }
         });
     }
@@ -744,5 +1109,7 @@ impl Job {
     }
 }
 
+#[cfg(test)]
+pub(crate) mod gate_tests;
 #[cfg(test)]
 mod tests;

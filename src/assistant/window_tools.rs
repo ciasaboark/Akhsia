@@ -8,8 +8,9 @@ use akhsia_ai::model::ToolCall;
 use akhsia_ai::tools::Registry;
 use relm4::tokio::sync::oneshot;
 
-use super::toolbox::{Answer, Toolbox};
-use super::tools::{self, AppAccess, Catalog, Change, Context, Executed, Link, Outcome, Seen};
+use super::gates::{Gate, Offer, Permission, Subject, Thing};
+use super::toolbox::{Answer, Checked, Toolbox};
+use super::tools::{self, permissions, AppAccess, Catalog, Change, Context, Executed, Link, Outcome, Seen};
 
 /// Work to be done where the state of the app is.
 pub(crate) type Errand = Box<dyn FnOnce(&mut dyn AppAccess) + Send>;
@@ -48,6 +49,7 @@ fn prepare(call: &ToolCall, context: &mut Context<'_>, catalog: &Catalog) -> Res
     (tool.prepare)(context, &call.input)
 }
 
+const WITHDRAWN: &str = "What this was allowed for changed before it ran, so nothing was done. Read it again.";
 const GONE: &str = "The window is closing, so this could not be done.";
 
 impl Toolbox for WindowTools {
@@ -60,15 +62,28 @@ impl Toolbox for WindowTools {
         Box::pin(async { answer.await.unwrap_or_default() })
     }
 
-    fn prepare(&self, call: ToolCall) -> Answer<Result<Prepared, String>> {
-        let answer = self.ask(move |app, seen, catalog| prepare(&call, &mut Context { app, seen, registry: &catalog.registry }, catalog));
+    fn prepare(&self, call: ToolCall) -> Answer<Result<Checked, String>> {
+        let answer = self.ask(move |app, seen, catalog| {
+            let prepared = prepare(&call, &mut Context { app: &mut *app, seen, registry: &catalog.registry }, catalog)?;
+            // Looked at along with the checks, so that both speak of the same state of the app.
+            let gated = catalog.registry.get(&call.name).is_some_and(|spec| spec.gated);
+            let offer = if gated { permissions::offer(app, &call.name, &call.input) } else { Offer::Nothing };
+            Ok(Checked { prepared, offer })
+        });
         Box::pin(async { answer.await.unwrap_or_else(|| Err(GONE.to_owned())) })
     }
 
-    fn execute(&self, call: ToolCall, prepared: Prepared) -> Answer<Executed> {
-        let answer = self.ask(move |app, seen, catalog| match catalog.get(&call.name) {
-            Some(tool) => (tool.run)(&mut Context { app, seen, registry: &catalog.registry }, &call.input, &prepared.ticket),
-            None => Outcome::Done(Execution::Failed(format!("There is no tool named {}.", call.name)).into()),
+    fn execute(&self, call: ToolCall, prepared: Prepared, through: Option<Permission>) -> Answer<Executed> {
+        let answer = self.ask(move |app, seen, catalog| {
+            if let Some(through) = through
+                && !matches!(permissions::offer(app, &call.name, &call.input), Offer::Remember(now) if now.same_as(&through))
+            {
+                return Outcome::Done(Execution::Stale(WITHDRAWN.to_owned()).into());
+            }
+            match catalog.get(&call.name) {
+                Some(tool) => (tool.run)(&mut Context { app, seen, registry: &catalog.registry }, &call.input, &prepared.ticket),
+                None => Outcome::Done(Execution::Failed(format!("There is no tool named {}.", call.name)).into()),
+            }
         });
         Box::pin(async {
             match answer.await {
@@ -77,6 +92,17 @@ impl Toolbox for WindowTools {
                 None => Execution::Failed(GONE.to_owned()).into(),
             }
         })
+    }
+
+    fn states(&self, things: Vec<(Gate, Thing)>) -> Answer<Vec<Option<Subject>>> {
+        let count = things.len();
+        let answer = self.ask(move |app, _, _| things.iter().map(|(gate, thing)| permissions::subject(app, *gate, thing)).collect());
+        Box::pin(async move { answer.await.unwrap_or_else(|| vec![None; count]) })
+    }
+
+    fn new_report_permissions(&self, report_id: u64) -> Answer<Vec<Permission>> {
+        let answer = self.ask(move |app, _, _| permissions::for_new_report(app, report_id));
+        Box::pin(async { answer.await.unwrap_or_default() })
     }
 
     fn still_current(&self, call: ToolCall, prepared: Prepared) -> Answer<bool> {

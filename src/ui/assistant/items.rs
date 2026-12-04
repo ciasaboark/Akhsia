@@ -11,12 +11,18 @@ use relm4::gtk::glib;
 use relm4::gtk::pango;
 
 use super::approval_card::{self, keep_unselected, label};
+use crate::assistant::session::Reply;
+
+/// Answers the request for approval of a call.
+type Decide = Rc<dyn Fn(&str, Reply)>;
 use super::markdown::{self, Block};
 use crate::assistant::transcript::{Item, NoticeKind};
 
 /// What the items can ask for.
 pub(super) struct Actions {
-    pub(super) decide: Rc<dyn Fn(&str, bool)>,
+    pub(super) decide: Decide,
+    /// What the request for approval of a call offers besides allowing it.
+    pub(super) offer: Rc<dyn Fn(&str) -> approval_card::Extra>,
     pub(super) continue_turn: Rc<dyn Fn()>,
     pub(super) open_link: Rc<dyn Fn(&str)>,
     pub(super) revert: super::changes::Revert,
@@ -180,10 +186,10 @@ fn pretty(value: &serde_json::Value) -> String {
 }
 
 /// The icon, words and style of a tool call. One that needed no approval and worked looks like any other.
-fn tool_state(status: Option<CallStatus>, approved: bool) -> (&'static str, &'static str, Option<&'static str>) {
+fn tool_state(status: Option<CallStatus>, approved: Option<&'static str>) -> (&'static str, &'static str, Option<&'static str>) {
     match status {
         None => ("content-loading-symbolic", "Waiting", None),
-        Some(CallStatus::Succeeded) if approved => ("object-select-symbolic", "Approved", Some("approved")),
+        Some(CallStatus::Succeeded) if approved.is_some() => ("object-select-symbolic", approved.unwrap_or_default(), Some("approved")),
         Some(status @ CallStatus::Succeeded) => ("object-select-symbolic", status.label(), None),
         Some(status @ (CallStatus::Rejected | CallStatus::Denied)) => ("process-stop-symbolic", status.label(), Some("rejected")),
         Some(status @ CallStatus::Failed) => ("dialog-warning-symbolic", status.label(), Some("failed")),
@@ -217,7 +223,7 @@ fn section(card: &gtk::Box, title: &str, shown: &str, copied: String) {
 
 /// A tool call as a card of its own: what was called and how it ended, what it was given, what came back, and what
 /// the model was told to do about it.
-fn tool_card(call: &ToolCall, outcome: Option<&(CallStatus, String)>, approved: bool, advice: &str, close: &gtk::Button) -> gtk::Box {
+fn tool_card(call: &ToolCall, outcome: Option<&(CallStatus, String)>, approved: Option<&'static str>, advice: &str, close: &gtk::Button) -> gtk::Box {
     let (icon, state, style) = tool_state(outcome.map(|(status, _)| *status), approved);
     let card = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).css_classes(["card", "ai-tool-card"]).build();
     if let Some(style) = style {
@@ -245,7 +251,7 @@ fn tool_card(call: &ToolCall, outcome: Option<&(CallStatus, String)>, approved: 
     card
 }
 
-fn tool_pill(call: &ToolCall, outcome: Option<&(CallStatus, String)>, approved: bool, advice: &str, expanded: &Rc<std::cell::Cell<bool>>) -> gtk::Box {
+fn tool_pill(call: &ToolCall, outcome: Option<&(CallStatus, String)>, approved: Option<&'static str>, advice: &str, expanded: &Rc<std::cell::Cell<bool>>) -> gtk::Box {
     let column = gtk::Box::new(gtk::Orientation::Vertical, 4);
     let (icon, state, style) = tool_state(outcome.map(|(status, _)| *status), approved);
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -300,12 +306,13 @@ fn fill(widget: &gtk::Box, item: &Item, expanded: &Rc<std::cell::Cell<bool>>, ac
         Item::Tool { call, outcome, approved, advice } => widget.append(&tool_pill(call, outcome.as_ref(), *approved, advice, expanded)),
         Item::Approval { call, preview, state } => {
             let (actions, id) = (actions.clone(), call.id.clone());
-            let decide: Rc<dyn Fn(bool)> = Rc::new(move |approved| {
+            let extra = (actions.offer)(&id);
+            let decide: Rc<dyn Fn(Reply)> = Rc::new(move |reply| {
                 let (actions, id) = (actions.clone(), id.clone());
                 // After the button has finished with the click, as answering replaces it.
-                glib::idle_add_local_once(move || (actions.decide)(&id, approved));
+                glib::idle_add_local_once(move || (actions.decide)(&id, reply));
             });
-            widget.append(&approval_card::build(preview, state, decide));
+            widget.append(&approval_card::build(preview, state, &extra, decide));
         }
         Item::Notice { kind, text } => {
             let text = label(text);
@@ -413,7 +420,7 @@ mod tests {
         let call = ToolCall { id: "1".into(), name: "edit_query".into(), input: serde_json::json!({ "sql": "select 1" }) };
         let expanded = Rc::new(std::cell::Cell::new(false));
         let outcome = (CallStatus::Denied, String::from("The user denied this request."));
-        let column = tool_pill(&call, Some(&outcome), false, "Do not call edit_query again.", &expanded);
+        let column = tool_pill(&call, Some(&outcome), None, "Do not call edit_query again.", &expanded);
         let pill = column.first_child().and_downcast::<gtk::Button>().unwrap();
         let card = column.last_child().unwrap();
         assert!(pill.is_visible() && !card.is_visible() && pill.has_css_class("rejected") && card.has_css_class("rejected"));

@@ -10,6 +10,9 @@ use relm4::gtk;
 use relm4::gtk::{gdk, gio, glib, pango};
 
 use super::items::{Actions, ItemView};
+use super::approval_card::Extra;
+use super::gate_strip::GateStrip;
+use crate::assistant::gates::{NEW_REPORT_GATES, Offer};
 use crate::application_database::assistant::StoredConnection;
 use crate::assistant::session::{ChatSession, Update};
 use crate::assistant::transcript::{ApprovalState, Item};
@@ -112,6 +115,7 @@ struct Choices {
 }
 
 struct Widgets {
+    gates: GateStrip,
     items: gtk::Box,
     scrolled: gtk::ScrolledWindow,
     empty: gtk::Box,
@@ -164,6 +168,7 @@ impl Panel {
             }
             Update::Activity => self.show_activity(),
             Update::Selection => self.show_choices(),
+            Update::Gates => self.widgets.gates.show(&self.session.open_gates()),
         }
     }
 
@@ -317,6 +322,26 @@ fn typing_dots() -> gtk::Box {
     bubble
 }
 
+/// What the request for approval of a call offers, in the words of the card.
+fn offered(session: &ChatSession, call_id: &str) -> Extra {
+    match session.offer(call_id) {
+        Offer::Nothing => Extra::Nothing,
+        Offer::Remember(permission) => {
+            let service = session.service().clone();
+            Extra::Remember {
+                minutes: permission.gate.minutes(),
+                covers: format!("{}: {}", permission.gate.allows(), permission.names()),
+                ticked: service.remember_choice(),
+                changed: Rc::new(move |ticked| service.set_remember_choice(ticked)),
+            }
+        }
+        Offer::EditNewReport => {
+            let gates = NEW_REPORT_GATES.map(|gate| format!("{} for {} minutes", gate.title().to_lowercase(), gate.minutes()));
+            Extra::NewReport { covers: format!("Create and Allow Edits also allows, on the new report only: {}.", gates.join(" and ")) }
+        }
+    }
+}
+
 /// Builds the panel. `close` hides it; `open_settings` shows the assistant's section of Preferences.
 pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc<dyn Fn()>) -> gtk::Widget {
     super::style::install();
@@ -366,6 +391,11 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
     let column = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["background", "ai-panel"]).build();
     column.append(&header);
     column.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    let gates = GateStrip::new({
+        let session = session.clone();
+        Rc::new(move |id| session.close_gate(id))
+    });
+    column.append(&gates.widget);
     column.append(&scrolled);
     column.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     column.append(&composer);
@@ -390,7 +420,7 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
 
     let panel = Rc::new(Panel {
         session: session.clone(),
-        widgets: Widgets { items, scrolled: scrolled.clone(), empty, set_up: set_up.clone(), progress, dots, status, connection, model: model.clone(), reasoning: reasoning.clone(), overflow, input: input.clone(), send: send.clone() },
+        widgets: Widgets { gates, items, scrolled: scrolled.clone(), empty, set_up: set_up.clone(), progress, dots, status, connection, model: model.clone(), reasoning: reasoning.clone(), overflow, input: input.clone(), send: send.clone() },
         views: RefCell::default(),
         actions: RefCell::new(None),
         choices: RefCell::default(),
@@ -403,7 +433,11 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
     *panel.actions.borrow_mut() = Some(Rc::new(Actions {
         decide: {
             let session = session.clone();
-            Rc::new(move |id, approved| session.decide(id, approved))
+            Rc::new(move |id, reply| session.decide(id, reply))
+        },
+        offer: {
+            let session = session.clone();
+            Rc::new(move |id| offered(&session, id))
         },
         continue_turn: {
             let session = session.clone();
@@ -644,6 +678,94 @@ mod tests {
         }
         let narrowest = choosers.row.measure(gtk::Orientation::Horizontal, -1).0 + 2 * COMPOSER_MARGIN;
         assert!(narrowest <= choosers.all + 2 * COMPOSER_MARGIN, "the row needs {narrowest}, not {}", choosers.all);
+        window.close();
+    }
+
+    fn all<T: IsA<gtk::Widget>>(widget: &gtk::Widget, found: &mut Vec<T>) {
+        if !widget.is_visible() || widget.is::<gtk::Popover>() {
+            return;
+        }
+        if let Some(wanted) = widget.downcast_ref::<T>() {
+            found.push(wanted.clone());
+        }
+        let mut child = widget.first_child();
+        while let Some(widget) = child {
+            all(&widget, found);
+            child = widget.next_sibling();
+        }
+    }
+
+    fn shown<T: IsA<gtk::Widget>>(root: &gtk::Widget) -> Vec<T> {
+        let mut found = Vec::new();
+        all(root, &mut found);
+        found
+    }
+
+    fn click(root: &gtk::Widget, text: &str) {
+        let button = shown::<gtk::Button>(root).into_iter().rev().find(|button| button.label().is_some_and(|label| label == text));
+        button.unwrap_or_else(|| panic!("no button {text}")).emit_clicked();
+        settle();
+    }
+
+    /// The boxes for remembering that can be seen, leaving out the "show thinking" kind of the rest of the panel.
+    fn boxes(root: &gtk::Widget) -> Vec<gtk::CheckButton> {
+        shown::<gtk::CheckButton>(root).into_iter().filter(|tick| tick.label().is_some_and(|label| label.starts_with("Allow for the next"))).collect()
+    }
+
+    fn tags(root: &gtk::Widget) -> Vec<String> {
+        shown::<gtk::Label>(root).into_iter().map(|label| label.text().to_string()).filter(|text| text.contains(" · ")).collect()
+    }
+
+    #[gtk::test]
+    fn the_box_the_tags_and_the_setting_work_together_in_the_chat() {
+        use crate::assistant::session::gate_tests::{Fixture, retitle};
+        adw::init().unwrap();
+        let fixture = Fixture::on(glib::MainContext::default(), vec![retitle(1, "A"), retitle(1, "B"), retitle(2, "C"), retitle(2, "D"), retitle(2, "E")]);
+        let panel = build(fixture.session.clone(), Rc::new(|| {}), Rc::new(|| {}));
+        let window = gtk::Window::new();
+        window.set_child(Some(&panel));
+        window.set_default_size(super::super::dock::OPEN_WIDTH, 760);
+        window.present();
+        let send = || {
+            assert!(fixture.session.send("Rename it"));
+            settle();
+        };
+
+        send();
+        let ticks = boxes(&panel);
+        assert_eq!(ticks.len(), 1, "one box on the request");
+        assert!(ticks[0].is_active() && ticks[0].label().unwrap() == "Allow for the next 5 minutes");
+        assert!(tags(&panel).is_empty());
+        click(&panel, "Allow Report Edit");
+        assert_eq!(fixture.title(1), "A");
+        assert!(boxes(&panel).is_empty());
+        assert_eq!(tags(&panel), ["Report edits · A"]);
+
+        send();
+        assert_eq!(fixture.title(1), "B");
+        assert!(boxes(&panel).is_empty() && !fixture.session.is_running(), "let through");
+        assert_eq!(tags(&panel), ["Report edits · B"]);
+
+        // Another report is asked about. Unticked, nothing is remembered, and the next request starts unticked.
+        send();
+        boxes(&panel)[0].set_active(false);
+        click(&panel, "Allow Report Edit");
+        assert_eq!(tags(&panel).len(), 1);
+        send();
+        assert!(!boxes(&panel)[0].is_active());
+        boxes(&panel)[0].set_active(true);
+        click(&panel, "Deny");
+        assert_eq!(fixture.title(2), "C");
+        send();
+        assert!(boxes(&panel)[0].is_active(), "ticked again, so the next starts ticked");
+
+        // Switching the setting off takes the tag and the box away while the request waits.
+        fixture.preferences(|preferences| preferences.remember_approvals = false);
+        settle();
+        assert!(boxes(&panel).is_empty() && tags(&panel).is_empty());
+        click(&panel, "Allow Report Edit");
+        assert_eq!(fixture.title(2), "E");
+        assert!(tags(&panel).is_empty());
         window.close();
     }
 }

@@ -177,7 +177,7 @@ fn tool_groups(service: &AssistantService, registry: &Registry) -> Vec<adw::Pref
             let title = format!("Tools: {}", spec.area.title());
             let group = adw::PreferencesGroup::builder().title(gtk::glib::markup_escape_text(&title)).build();
             if groups.is_empty() {
-                group.set_description(Some("What the assistant may do. Anything that needs approval asks you each time."));
+                group.set_description(Some("What the assistant may do. Anything that needs approval asks you first."));
             }
             groups.push((spec.area, group));
         }
@@ -259,6 +259,26 @@ pub(crate) fn build(service: &AssistantService) -> adw::PreferencesPage {
     preferred.add(&parts.preferred_model);
     only_while_on(&enabled, &preferred);
     page.add(&preferred);
+
+    let approvals = adw::PreferencesGroup::builder().title("Approvals").build();
+    let remember = adw::SwitchRow::builder()
+        .title("Offer to remember approvals")
+        .subtitle("A request can let similar changes through for a few minutes. Reading connections, deleting connections, templates or jobs and other risky actions always ask.")
+        .active(preferences.remember_approvals)
+        .build();
+    remember.connect_active_notify({
+        let service = service.clone();
+        move |row| {
+            let on = row.is_active();
+            // At once, so that switching it off closes the open gates without delay.
+            if let Err(error) = service.update_preferences(|preferences| preferences.remember_approvals = on) {
+                log::warn!("The assistant's preferences could not be saved: {error}");
+            }
+        }
+    });
+    approvals.add(&remember);
+    only_while_on(&enabled, &approvals);
+    page.add(&approvals);
 
     let limits = adw::PreferencesGroup::builder()
         .title("Limits")

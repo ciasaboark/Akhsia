@@ -9,7 +9,8 @@ use serde_json::json;
 use super::*;
 use crate::application_database::assistant::AuditFilter;
 use crate::assistant::service::ProviderFactory;
-use crate::assistant::toolbox::Answer;
+use crate::assistant::toolbox::{Answer, Checked};
+use crate::assistant::gates::{Offer, Permission, Subject, Thing};
 use crate::assistant::tools::{Change as Edited, Executed, Target};
 use crate::assistant::transcript::ChangeState;
 
@@ -49,7 +50,7 @@ impl Toolbox for Tools {
     fn app_context(&self) -> Answer<String> {
         Box::pin(async { "No reports are open.".to_owned() })
     }
-    fn prepare(&self, _: ToolCall) -> Answer<Result<Prepared, String>> {
+    fn prepare(&self, _: ToolCall) -> Answer<Result<Checked, String>> {
         let prepared = Prepared {
             preview: Some(Preview {
                 title: "Allow it?".into(),
@@ -61,10 +62,16 @@ impl Toolbox for Tools {
             }),
             ticket: json!(null),
         };
-        Box::pin(async { Ok(prepared) })
+        Box::pin(async { Ok(Checked { prepared, offer: Offer::Nothing }) })
     }
     fn open_link(&self, _: &str) {}
-    fn execute(&self, call: ToolCall, _: Prepared) -> Answer<Executed> {
+    fn states(&self, things: Vec<(Gate, Thing)>) -> Answer<Vec<Option<Subject>>> {
+        Box::pin(async move { vec![None; things.len()] })
+    }
+    fn new_report_permissions(&self, _: u64) -> Answer<Vec<Permission>> {
+        Box::pin(async { Vec::new() })
+    }
+    fn execute(&self, call: ToolCall, _: Prepared, _: Option<Permission>) -> Answer<Executed> {
         self.executed.borrow_mut().push(call.name);
         let change = Edited {
             target: Target::report_details(1),
@@ -166,7 +173,7 @@ fn a_gated_call_waits_for_the_answer() {
         fixture.wait_until(|session| session.activity() == Some(Activity::AwaitingApproval) && session.item_count() == 3);
         assert!(fixture.tools.executed.borrow().is_empty());
         let Some(Item::Approval { call, .. }) = fixture.session.item(2) else { panic!("no card") };
-        fixture.session.decide(&call.id, approved);
+        fixture.session.decide(&call.id, if approved { Reply::Allow } else { Reply::Deny });
         fixture.wait_until(|session| !session.is_running());
         assert_eq!(fixture.tools.executed.borrow().len(), usize::from(approved));
         let expected = if approved { ApprovalState::Approved } else { ApprovalState::Denied };
@@ -182,7 +189,7 @@ fn what_a_turn_changed_is_recorded_and_can_be_reverted() {
     fixture.send("Do it");
     fixture.wait_until(|session| session.activity() == Some(Activity::AwaitingApproval) && session.item_count() == 3);
     let Some(Item::Approval { call, .. }) = fixture.session.item(2) else { panic!("no card") };
-    fixture.session.decide(&call.id, true);
+    fixture.session.decide(&call.id, Reply::Allow);
     fixture.wait_until(|session| !session.is_running());
     let Some(Item::Changes(rows)) = fixture.session.item(4) else { panic!("no changes listed") };
     assert_eq!((rows[0].label.as_str(), &rows[0].state), ("The thing", &ChangeState::Applied));

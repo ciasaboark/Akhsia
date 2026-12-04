@@ -9,9 +9,17 @@ use akhsia_ai::agent::Prepared;
 use akhsia_ai::model::ToolCall;
 use akhsia_ai::tools::Registry;
 
+use super::gates::{Gate, Offer, Permission, Subject, Thing};
 use super::tools::{Change, Executed};
 
 pub(crate) type Answer<T> = Pin<Box<dyn Future<Output = T>>>;
+
+/// A call that passed its checks, and what the user may be offered when asked about it.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Checked {
+    pub(crate) prepared: Prepared,
+    pub(crate) offer: Offer,
+}
 
 pub(crate) trait Toolbox {
     /// The tools that exist.
@@ -21,10 +29,17 @@ pub(crate) trait Toolbox {
     fn app_context(&self) -> Answer<String>;
 
     /// Checks a call and describes what it would do, or says why it is refused.
-    fn prepare(&self, call: ToolCall) -> Answer<Result<Prepared, String>>;
+    fn prepare(&self, call: ToolCall) -> Answer<Result<Checked, String>>;
 
-    /// Carries out a call that was prepared, and approved where that is needed.
-    fn execute(&self, call: ToolCall, prepared: Prepared) -> Answer<Executed>;
+    /// Carries out a call that was prepared, and approved where that is needed. A call that was let through a gate
+    /// names what it was let through for, and is not carried out unless that is still just what it needs.
+    fn execute(&self, call: ToolCall, prepared: Prepared, through: Option<Permission>) -> Answer<Executed>;
+
+    /// How each thing is now, as its gate sees it, or nothing when it can have no gate any more.
+    fn states(&self, things: Vec<(Gate, Thing)>) -> Answer<Vec<Option<Subject>>>;
+
+    /// The gates for a report that was just created.
+    fn new_report_permissions(&self, report_id: u64) -> Answer<Vec<Permission>>;
 
     /// Whether a request for approval still describes what would happen.
     fn still_current(&self, call: ToolCall, prepared: Prepared) -> Answer<bool>;

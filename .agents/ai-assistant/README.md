@@ -35,11 +35,11 @@ ticket and `git log`.
 | 12 | [Connection, template, scheduler and settings tools](tickets/12-other-tools.md) | done |
 | 13 | [Sign in with ChatGPT](tickets/13-chatgpt-signin.md) | done |
 | 14 | [Privacy, compaction, documentation and UAT](tickets/14-finish.md) | done |
+| 15 | [Remembered approvals](tickets/15-remembered-approvals.md) | done |
 
 ## Later branches (not part of this plan)
 
 * Move every secret (connection passwords in `preferences.json`, AI keys and tokens in the database) to the system
   keyring, with a migration that removes the plain-text columns.
 * Encrypt existing audit log data.
-* A better answer to approval fatigue than one approval for each gated call.
 * Attaching files to the chat, user-defined instructions, keyboard shortcuts.
