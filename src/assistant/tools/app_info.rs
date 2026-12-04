@@ -38,7 +38,7 @@ pub(super) fn tools() -> Vec<Tool> {
                     .map(|profile| {
                         json!({
                             "name": profile.name,
-                            "description": profile.description,
+                            "description": profile.description.as_deref().map(super::secrets::redact),
                             "driver": profile.driver_name,
                             "access": profile.access_mode_label(),
                             "supports_schemas": profile.supports_schemas,

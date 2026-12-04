@@ -112,6 +112,9 @@ pub enum Detail {
     Changes(Vec<ChangeLine>),
     /// Values worth showing as they are, as label and value.
     Facts(Vec<(String, String)>),
+    /// Everything that will be sent to the provider if the request is approved, as label and value. Too long for the
+    /// request itself, so it is shown on asking.
+    Sent(Vec<(String, String)>),
 }
 
 /// What the user is asked to approve. The application builds it from the real arguments and the current data, never

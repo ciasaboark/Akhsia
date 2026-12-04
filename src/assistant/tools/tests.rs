@@ -606,8 +606,36 @@ fn sensitive_connection_values_are_never_shown() {
     bench.app.state.connection_profiles.push(warehouse());
     let shown = bench.approved("get_connection", json!({"name": "Warehouse"}));
     let Execution::Done { content, .. } = shown.execution else { panic!() };
-    assert!(content.contains("db.example") && content.contains("[redacted]"), "{content}");
+    assert!(content.contains("db.example") && content.contains("REDACTED_USERNAME") && content.contains("REDACTED_PASSWORD"), "{content}");
     assert!(!content.contains("hunter22") && !content.contains("sam-the-user"), "{content}");
+}
+
+#[test]
+fn credentials_inside_a_value_are_hidden_and_the_user_can_see_what_is_sent() {
+    let mut bench = Bench::new();
+    let mut profile = warehouse();
+    profile.fields[0].value = "https://kim:s3cretpw@db.example".into();
+    profile.description = Some("UID=kim;PWD=s3cretpw".into());
+    bench.app.state.connection_profiles.push(profile);
+    let input = json!({"name": "Warehouse"});
+    let preview = bench.prepare("get_connection", &input).unwrap().preview.unwrap();
+    assert!(preview.warnings[0].starts_with("Sent to the AI provider: name, driver") && preview.warnings[0].contains("server") && preview.warnings[0].contains("\nNot sent: "), "{}", preview.warnings[0]);
+    let akhsia_ai::agent::Detail::Sent(sent) = &preview.details[0] else { panic!("no sent values") };
+    assert!(sent.contains(&("server (server)".into(), "https://REDACTED_USERNAME:REDACTED_PASSWORD@db.example".into())), "{sent:?}");
+    let shown = bench.approved("get_connection", input);
+    let Execution::Done { content, .. } = shown.execution else { panic!() };
+    for secret in ["kim", "s3cretpw"] {
+        assert!(!content.contains(secret) && !format!("{sent:?}").contains(secret), "{content}");
+    }
+    let listed = bench.run("list_connections", json!({})).unwrap().to_string();
+    assert!(!listed.contains("s3cretpw"), "{listed}");
+    for write in [
+        json!({"name": "Warehouse", "fields": {"server": "https://REDACTED_USERNAME:REDACTED_PASSWORD@other"}}),
+        json!({"name": "Warehouse", "fields": {"server": "https://a:b@other"}}),
+        json!({"name": "Warehouse", "description": "UID=REDACTED_USERNAME"}),
+    ] {
+        assert!(refusal(&mut bench, "edit_connection", write).contains("automatically rejected"));
+    }
 }
 
 #[test]
@@ -617,7 +645,7 @@ fn writing_a_sensitive_value_rejects_the_whole_call() {
     for input in [
         json!({"name": "Warehouse", "fields": {"server": "other", "user": "root"}}),
         json!({"name": "Warehouse", "fields": {"odbc_property:Pwd": "x"}}),
-        json!({"name": "Warehouse", "fields": {"server": "[redacted]"}}),
+        json!({"name": "Warehouse", "fields": {"server": "REDACTED_SECRET"}}),
     ] {
         let reason = refusal(&mut bench, "edit_connection", input);
         assert!(reason.contains("not allowed to write to a sensitive value"), "{reason}");

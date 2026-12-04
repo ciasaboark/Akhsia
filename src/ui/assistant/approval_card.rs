@@ -190,12 +190,28 @@ fn facts(facts: &[(String, String)]) -> gtk::Grid {
     grid
 }
 
+/// The openings of lines in a warning that are set apart, so that what is sent and what is not can be told apart.
+const LEAD_INS: [&str; 2] = ["Sent to the AI provider:", "Not sent:"];
+
+/// A warning as markup, with its lines spaced and their openings in bold.
+fn warning_markup(text: &str) -> String {
+    let lines: Vec<String> = text
+        .lines()
+        .map(|line| match LEAD_INS.iter().find_map(|lead| line.strip_prefix(lead).map(|rest| (lead, rest))) {
+            Some((lead, rest)) => format!("<b>{lead}</b>{}", markup_escape_text(rest)),
+            None => markup_escape_text(line).to_string(),
+        })
+        .collect();
+    lines.join("\n\n")
+}
+
 fn warning(text: &str) -> gtk::Box {
     let row = gtk::Box::builder().spacing(8).css_classes(["ai-warning"]).build();
     row.append(&gtk::Image::builder().icon_name("dialog-warning-symbolic").valign(gtk::Align::Start).build());
-    let text = label(text);
-    text.set_hexpand(true);
-    row.append(&text);
+    let words = label("");
+    words.set_markup(&warning_markup(text));
+    words.set_hexpand(true);
+    row.append(&words);
     row
 }
 
@@ -232,6 +248,12 @@ pub(super) fn full_view(preview: &Preview, pending: bool, decide: Rc<dyn Fn(bool
             Detail::Diff { label, old, new } => content.append(&diff(label, old, new, true)),
             Detail::Changes(lines) => content.append(&changes(lines, lines.len())),
             Detail::Facts(list) => content.append(&facts(list)),
+            Detail::Sent(list) => {
+                let heading = label("Values sent to the AI provider");
+                heading.add_css_class("heading");
+                content.append(&heading);
+                content.append(&facts(list));
+            }
         }
     }
     let scrolled = gtk::ScrolledWindow::builder().child(&content).vexpand(true).hscrollbar_policy(gtk::PolicyType::Never).build();
@@ -325,10 +347,14 @@ pub(super) fn build(preview: &Preview, state: &ApprovalState, decide: Rc<dyn Fn(
                 }
             }
             Detail::Facts(list) => card.append(&facts(list)),
+            Detail::Sent(_) => {}
         }
     }
     for text in &preview.warnings {
         card.append(&warning(text));
+    }
+    if preview.details.iter().any(|detail| matches!(detail, Detail::Sent(_))) {
+        card.append(&link("Show sent values", preview, pending, &decide));
     }
     match verdict {
         Some(verdict) => {
@@ -361,6 +387,11 @@ pub(super) fn build(preview: &Preview, state: &ApprovalState, decide: Rc<dyn Fn(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_sent_and_what_is_not_stand_apart() {
+        assert_eq!(warning_markup("Sent to the AI provider: <a>.\nNot sent: b."), "<b>Sent to the AI provider:</b> &lt;a&gt;.\n\n<b>Not sent:</b> b.");
+    }
 
     #[test]
     fn long_lines_count_as_the_lines_they_wrap_to() {
@@ -411,6 +442,12 @@ mod tests {
         assert_eq!(*answers.borrow(), [true]);
         let answered = full_view(&preview(), false, decide.clone());
         assert!(button(&answered, "Deny").is_none() && button(&answered, "Close").is_some());
+        let mut reading = preview();
+        reading.details = vec![Detail::Sent(vec![("Server".into(), "db.example".into())])];
+        let card = build(&reading, &ApprovalState::Pending, decide.clone());
+        assert!(find::<gtk::Button>(card.upcast_ref(), &|button| button.label().is_some_and(|label| label == "Show sent values")).is_some());
+        let shown = |widget: &gtk::Widget| find::<gtk::Label>(widget, &|label| label.text() == "db.example").is_some();
+        assert!(!shown(card.upcast_ref()) && shown(full_view(&reading, true, decide.clone()).upcast_ref()));
         let card = build(&preview(), &ApprovalState::Pending, decide);
         assert!(find::<gtk::Button>(card.upcast_ref(), &|button| button.label().is_some_and(|label| label == "View full diff")).is_some());
     }

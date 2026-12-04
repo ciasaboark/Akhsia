@@ -7,7 +7,10 @@ Preferences → AI Assistant.
 
 * What you type, the names of your open reports and anything you let the assistant read are sent to the provider you
   choose, under that provider's terms. With Ollama on your own computer, they stay there.
-* Passwords and other sensitive connection values are never sent.
+* Connection fields that hold passwords, tokens, user names or key files are never sent. The app also tries to strip
+  such secrets written inside other values, such as a server address or a description, and puts a stand-in like
+  `REDACTED_PASSWORD` in their place. It cannot promise to recognize every secret. Before you let the assistant read
+  a connection, **Show sent values** lists everything that would be sent.
 * The assistant has no web access, opens no external links, runs no commands and reads no files of its own choosing.
 * A record of conversations (without the model's thinking) is kept on this computer for three months. You can read,
   search and clear it from the settings.

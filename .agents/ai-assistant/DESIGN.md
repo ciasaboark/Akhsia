@@ -122,6 +122,9 @@ The assistant is optional and **disabled by default**. The user's privacy comes 
 * Templates that are not open may be edited. Open template editor windows are visible to the agent.
 * Connection values: reading needs approval; sensitive values are redacted and marked so. Sensitive = stripped from a
   `.akc` export, or masked in the UI. Writing a sensitive value rejects the whole call and names the values.
+  Credentials recognized inside other values (URL user info, `name=value` pairs) are replaced by `REDACTED_*`
+  stand-ins too, on reads and in error messages; writing either is rejected. This is best effort and the approval
+  card says so, with a view of every value that would be sent.
   **Every connection write unsets all sensitive values**, with a prominent warning listing them (and affected
   scheduled jobs). The agent can never enable database writes. Reverting restores settings and secrets together.
 * Settings: the agent can ask to read and write ordinary settings (both gated) and sees their keys. It has no access

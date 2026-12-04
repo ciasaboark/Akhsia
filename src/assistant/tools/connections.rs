@@ -1,6 +1,7 @@
 //! Database connections.
 //!
-//! Sensitive values are never shown to the model and can never be written by it. Any change to a connection empties
+//! Sensitive values are never shown to the model and can never be written by it. Credentials found inside other
+//! values are hidden as far as they are recognized. Any change to a connection empties
 //! all of them, so that a secret can never end up being sent somewhere new; the user enters them again. The assistant
 //! can never allow writes on a connection.
 
@@ -14,13 +15,12 @@ use relm4::tokio::sync::oneshot;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::secrets;
 use super::{Action, AppAccess, Context, Edit, Outcome, Pending, Plan, Target, Tool, change_list, execution, name, object, preview, text};
 use crate::connection_storage::is_sensitive_field;
 use crate::state::{ConnectionFieldValue, ConnectionProfile, ConnectionType};
 use crate::ui::{ConnectionFieldChoice, connection_field_choices};
 
-/// What the model sees in place of a sensitive value.
-pub(super) const REDACTED: &str = "[redacted]";
 /// The most tables one call lists.
 const MAX_TABLES: usize = 500;
 const TEST_TIMEOUT: Duration = Duration::from_secs(20);
@@ -84,7 +84,8 @@ pub(super) fn scrub(profiles: &[ConnectionProfile], message: &str) -> String {
         .collect();
     // Longer ones first, so that one inside another does not leave a part behind.
     secrets.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
-    secrets.into_iter().fold(message.to_owned(), |message, secret| message.replace(secret, REDACTED))
+    let message = secrets.into_iter().fold(message.to_owned(), |message, secret| message.replace(secret, "REDACTED_SECRET"));
+    secrets::redact(&message)
 }
 
 fn find<'a>(context: &'a Context<'_>, wanted: &str) -> Result<(usize, &'a ConnectionProfile), String> {
@@ -115,28 +116,69 @@ fn get_connection(context: &mut Context<'_>, input: Named) -> Result<Action, Str
         .iter()
         .map(|field| {
             let sensitive = is_sensitive_field(field);
-            let value = if sensitive && !field.value.is_empty() { REDACTED } else { field.value.as_str() };
+            let value = if sensitive && !field.value.is_empty() { secrets::stand_in(&field.key).to_owned() } else { secrets::redact(&field.value) };
             json!({ "key": field.key, "label": label(field), "value": value, "sensitive": sensitive })
         })
         .collect();
     let facts = json!({
-        "name": profile.name,
-        "description": profile.description,
+        "name": secrets::redact(&profile.name),
+        "description": profile.description.as_deref().map(secrets::redact),
         "driver": profile.driver_name,
         "access": profile.access_mode_label(),
         "supports_schemas": profile.supports_schemas,
         "fields": fields,
         "schemas": profile.schemas.iter().map(|schema| json!({ "name": schema.name, "alias": schema.alias, "enabled": schema.enabled })).collect::<Vec<_>>(),
-        "note": format!("{REDACTED} stands for a value that exists and that you are not shown."),
+        "note": format!("A value with {} in it stands for something that exists and that you are not shown. Never write it back.", secrets::PREFIX),
     });
     let mut preview = preview("Allow reading a connection?", "Allow Reading", vec![
         text("The assistant wants to read the settings of the connection "),
         name(&profile.name),
         text("."),
     ]);
-    preview.warnings.push("Server, database and other settings are sent to the AI provider. Passwords, tokens, user names and key files are not.".into());
+    preview.warnings.push(disclosure(profile));
+    preview.details.push(Detail::Sent(sent_values(&facts)));
     let ticket = facts.clone();
     Ok(Action { preview, ticket, run: Box::new(move |_| Outcome::from_result(Ok(facts))) })
+}
+
+/// What the user is told before a connection is read: which settings go, and what is only attempted.
+fn disclosure(profile: &ConnectionProfile) -> String {
+    let mut sent = vec![String::from("name"), String::from("driver"), String::from("access mode")];
+    if profile.description.is_some() {
+        sent.push(String::from("description"));
+    }
+    if !profile.schemas.is_empty() {
+        sent.push(String::from("schema names"));
+    }
+    sent.extend(profile.fields.iter().filter(|field| !is_sensitive_field(field) && !field.value.is_empty()).map(|field| label(field).to_owned()));
+    format!(
+        "Sent to the AI provider: {}.\nNot sent: the app will attempt to strip user names, passwords, tokens and other secrets, but cannot promise that all of them will be redacted.",
+        sent.join(", ")
+    )
+}
+
+/// Everything in the answer, as names and values the user can read through.
+fn sent_values(facts: &Value) -> Vec<(String, String)> {
+    let text = |value: &Value| match value {
+        Value::String(text) if text.is_empty() => String::from("(empty)"),
+        Value::String(text) => text.clone(),
+        Value::Null => String::from("(none)"),
+        Value::Bool(yes) => String::from(if *yes { "yes" } else { "no" }),
+        other => other.to_string(),
+    };
+    let mut sent: Vec<(String, String)> = [("Name", "name"), ("Description", "description"), ("Driver", "driver"), ("Access", "access"), ("Supports schemas", "supports_schemas")]
+        .map(|(shown, key)| (shown.to_owned(), text(&facts[key])))
+        .into();
+    for field in facts["fields"].as_array().into_iter().flatten() {
+        sent.push((format!("{} ({})", text(&field["label"]), text(&field["key"])), text(&field["value"])));
+    }
+    for schema in facts["schemas"].as_array().into_iter().flatten() {
+        let state = if schema["enabled"] == json!(true) { "enabled" } else { "disabled" };
+        let alias = schema["alias"].as_str().filter(|alias| !alias.is_empty()).map(|alias| format!(", alias {alias}")).unwrap_or_default();
+        sent.push((String::from("Schema"), format!("{} ({state}{alias})", text(&schema["name"]))));
+    }
+    sent.push((String::from("Note to the assistant"), text(&facts["note"])));
+    sent
 }
 
 /// Runs something slow on a thread of its own.
@@ -301,7 +343,8 @@ fn fields_for(driver: &str, sqlite: bool, before: &[ConnectionFieldValue], given
                 mask_in_ui: false,
                 exclude_from_export: false,
             });
-            is_sensitive_field(&probe) || value.as_str() == REDACTED
+            // A stand-in written back, or credentials inside another value, are sensitive too.
+            is_sensitive_field(&probe) || value.contains(secrets::PREFIX) || secrets::redact(value) != **value
         })
         .map(|(key, _)| key.as_str())
         .collect();
@@ -345,6 +388,14 @@ fn fields_for(driver: &str, sqlite: bool, before: &[ConnectionFieldValue], given
     Ok(fields)
 }
 
+/// Refuses a text that holds a stand-in, which would replace the real value with it.
+fn no_stand_ins(text: &str) -> Result<(), String> {
+    if text.contains(secrets::PREFIX) {
+        return Err(String::from("This tool call was automatically rejected: the description holds a stand-in for a value you were not shown. Leave the description as it is or write it without that. Nothing was changed."));
+    }
+    Ok(())
+}
+
 /// What the user is told about a connection that scheduled jobs use.
 fn warn_of_jobs(context: &Context<'_>, preview: &mut akhsia_ai::agent::Preview, connection: &str, what: &str) {
     match context.app.jobs_using_connection(connection) {
@@ -373,6 +424,9 @@ fn create(context: &mut Context<'_>, input: Create) -> Result<Plan, String> {
         checked_driver(context, &input.driver)?;
     }
     let fields = fields_for(&input.driver, sqlite, &[], &input.fields)?;
+    if let Some(description) = &input.description {
+        no_stand_ins(description)?;
+    }
     let profiles = &context.app.state().connection_profiles;
     let id = next_id(profiles);
     let profile = ConnectionProfile {
@@ -412,6 +466,7 @@ fn edit(context: &mut Context<'_>, input: Change) -> Result<Plan, String> {
         new.name = checked_name(context, wanted, Some(old.id))?;
     }
     if let Some(description) = input.description {
+        no_stand_ins(&description)?;
         new.description = Some(description).filter(|text| !text.trim().is_empty());
     }
     let sqlite = old.connection_type == ConnectionType::Sqlite;
