@@ -1,0 +1,123 @@
+use super::*;
+
+fn day(year: i32, month: u32, day: u32) -> NaiveDate {
+    NaiveDate::from_ymd_opt(year, month, day).unwrap()
+}
+
+/// Runs against a database of its own, which is removed afterwards.
+fn with_database(test: impl AsyncFnOnce(&ApplicationDatabase)) {
+    let directory = std::env::temp_dir().join(format!("akhsia-assistant-{}", uuid::Uuid::new_v4()));
+    let runtime = relm4::tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let database = ApplicationDatabase::open(&directory).await.unwrap();
+        test(&database).await;
+        database.connection().clone().close().await.unwrap();
+    });
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn the_assistant_is_off_until_turned_on() {
+    with_database(async |database| {
+        let mut preferences = database.ai_preferences().await.unwrap();
+        assert!(!preferences.enabled);
+        assert_eq!(preferences.calls, CallLimits { per_turn: 50, per_tool: 10 });
+        preferences.enabled = true;
+        preferences.tools.0.insert("read_results".into(), true);
+        database.save_ai_preferences(&preferences).await.unwrap();
+        assert_eq!(database.ai_preferences().await.unwrap(), preferences);
+    });
+}
+
+#[test]
+fn connections_keep_their_settings_and_secrets_go_with_them() {
+    with_database(async |database| {
+        let mut claude = Connection::new("a", ConnectionKind::Claude, "");
+        claude.limits.daily = Some(1000);
+        claude.defaults.reasoning = Some(ReasoningLevel::High);
+        let secrets = StoredSecrets { api_key: Secret::new("key-value"), ..StoredSecrets::default() };
+        database.save_ai_connection(&claude, Some(&secrets), 1).await.unwrap();
+        assert!(database.save_ai_connection(&Connection::new("b", ConnectionKind::Claude, ""), None, 2).await.is_err());
+        for (id, name) in [("c", "Home"), ("d", "Work")] {
+            database.save_ai_connection(&Connection::new(id, ConnectionKind::Ollama, name), None, 3).await.unwrap();
+        }
+        assert!(database.save_ai_connection(&Connection::new("e", ConnectionKind::Ollama, "home"), None, 4).await.is_err());
+
+        // Saving again without secrets keeps them.
+        claude.defaults.show_thinking = true;
+        database.save_ai_connection(&claude, None, 5).await.unwrap();
+        database.set_ai_models("a", &[ModelInfo::named("m")]).await.unwrap();
+        let stored = database.ai_connections().await.unwrap();
+        assert_eq!(stored.len(), 3);
+        assert_eq!(stored[0].connection, claude);
+        assert_eq!(stored[0].models[0].id, "m");
+        assert_eq!(database.ai_secrets("a").await.unwrap(), secrets);
+
+        database.delete_ai_connection("a").await.unwrap();
+        assert_eq!(database.ai_secrets("a").await.unwrap(), StoredSecrets::default());
+    });
+}
+
+#[test]
+fn usage_adds_up_by_day_and_month() {
+    with_database(async |database| {
+        let usage = Usage { input: 10, output: 5, cache_read: 3, cache_write: 2 };
+        for (when, kind) in [
+            (day(2026, 11, 30), UsageKind::Chat),
+            (day(2026, 12, 1), UsageKind::Chat),
+            (day(2026, 12, 3), UsageKind::Chat),
+            (day(2026, 12, 3), UsageKind::Chat),
+            (day(2026, 12, 3), UsageKind::ReportEdit),
+        ] {
+            database.add_ai_usage("a", when, kind, usage).await.unwrap();
+        }
+        let totals = database.ai_usage_totals("a", day(2026, 12, 3)).await.unwrap();
+        assert_eq!(totals, TokenTotals { today: 60, this_month: 80 });
+        assert_eq!(database.ai_usage_totals("other", day(2026, 12, 3)).await.unwrap(), TokenTotals::default());
+        let days = database.ai_usage_days("a", day(2026, 12, 2)).await.unwrap();
+        assert_eq!(days.len(), 2);
+        assert_eq!(days[0], DayUsage { day: day(2026, 12, 3), kind: UsageKind::Chat, tokens: 40 });
+    });
+}
+
+#[test]
+fn the_audit_log_is_filtered_pruned_and_cleared() {
+    with_database(async |database| {
+        let today = day(2026, 12, 3);
+        let now = today.and_time(chrono::NaiveTime::MIN).and_utc().timestamp_millis();
+        let entry = |at: i64, event: &str, content: &str| AuditEntry {
+            at,
+            event: event.into(),
+            content: content.into(),
+            conversation: "c".into(),
+            ..AuditEntry::default()
+        };
+        let long_ago = now - 100 * 86_400_000;
+        database.add_ai_audit(&entry(long_ago, "user", "old")).await.unwrap();
+        database.add_ai_audit(&entry(now - 80 * 86_400_000, "user", "Recent Sales")).await.unwrap();
+        database.add_ai_audit(&entry(now, "assistant", "100% done")).await.unwrap();
+        database.add_ai_usage("a", day(2026, 5, 1), UsageKind::Chat, Usage::default()).await.unwrap();
+        database.prune_ai(now, today).await.unwrap();
+        let all = database.ai_audit(&AuditFilter { limit: 10, ..AuditFilter::default() }).await.unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].content, "100% done");
+        assert!(database.ai_usage_days("a", day(2026, 1, 1)).await.unwrap().is_empty());
+        let found = database
+            .ai_audit(&AuditFilter { search: "sales".into(), event: Some("user".into()), limit: 10, ..AuditFilter::default() })
+            .await
+            .unwrap();
+        assert_eq!(found.len(), 1);
+        database.clear_ai_audit().await.unwrap();
+        assert!(database.ai_audit(&AuditFilter { limit: 10, ..AuditFilter::default() }).await.unwrap().is_empty());
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn the_database_is_readable_by_its_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+    with_database(async |database| {
+        let mode = std::fs::metadata(database.directory.join("application.sqlite")).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    });
+}

@@ -1,5 +1,6 @@
 //! Owns the internal database and its process-wide exclusion lock.
 
+pub(crate) mod assistant;
 pub(crate) mod jobs;
 pub(crate) mod runs;
 pub(crate) mod history_search;
@@ -72,6 +73,7 @@ impl ApplicationDatabase {
             connection.close().await.map_err(|e| e.to_string())?;
             return Err(format!("Unable to migrate application database: {error}"));
         }
+        assistant::protect_files(directory);
         Ok(Self {
             connection,
             directory: directory.to_path_buf(),
@@ -275,7 +277,7 @@ impl MigratorTrait for Migrator {
     /// existing installation can actually need. A branch edits its own migration while it is in
     /// development; developers reset their local database when that happens.
     fn migrations() -> Vec<Box<dyn MigrationTrait>> {
-        vec![Box::new(InitialSchema), Box::new(TemplatesSchema)]
+        vec![Box::new(InitialSchema), Box::new(TemplatesSchema), Box::new(assistant::AssistantSchema)]
     }
 }
 
@@ -432,7 +434,7 @@ mod tests {
                     .await
                     .unwrap()
                     .len(),
-                2
+                3
             );
             database.close().await.unwrap();
             let reopened = ApplicationDatabase::open(&directory).await.unwrap();
@@ -500,9 +502,9 @@ mod tests {
         relm4::tokio::runtime::Runtime::new().unwrap().block_on(async {
             let directory = std::env::temp_dir().join(format!("akhsia-upgrade-{}", uuid::Uuid::new_v4()));
             let database = ApplicationDatabase::open(&directory).await.unwrap();
-            // An installation from before this branch has the earlier migration only, so the
-            // latest one is pending.
-            Migrator::down(database.connection(), Some(1)).await.unwrap();
+            // An installation from before templates and the assistant has the first migration only, so the
+            // later ones are pending.
+            Migrator::down(database.connection(), Some(2)).await.unwrap();
             database.close().await.unwrap();
             // A backup location failure must prevent the upgrade entirely,
             // rather than changing schema and reporting the backup error later.
@@ -511,6 +513,7 @@ mod tests {
             std::fs::remove_file(directory.join("backups")).unwrap();
             let database = ApplicationDatabase::open(&directory).await.unwrap();
             assert!(SchemaManager::new(database.connection()).has_table("templates").await.unwrap());
+            assert!(SchemaManager::new(database.connection()).has_table("ai_connections").await.unwrap());
             database.close().await.unwrap();
             let backups: Vec<_> = std::fs::read_dir(directory.join("backups")).unwrap().map(|entry| entry.unwrap().path()).collect();
             assert_eq!(backups.len(), 1);

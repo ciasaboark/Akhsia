@@ -69,6 +69,10 @@ The assistant is optional and **disabled by default**. The user's privacy comes 
 * A short privacy note appears when a conversation starts; the full one is in Preferences.
 * Pills: "Thinking..." (sent, nothing but thinking yet), "Working..." (response arriving), plus waiting for approval
   and running a tool. Error pill: short truncated message, "Show more" for the full (redacted) text.
+* **Text streams in as it arrives**: response text is appended to the current response block immediately, and with
+  Show thinking on, thinking text is appended to the current thinking block the same way. Nothing waits for a
+  response to finish.
+* An animated "speech" bubble with bouncing dots shows while the agent is working.
 * Each tool call shows as a pill with the tool name; clicking shows the full call.
 * Formatted text, code blocks and a copy button. No attachments yet. No remote images and **no external links**.
 * Auto-scroll pauses while an approval is pending.
