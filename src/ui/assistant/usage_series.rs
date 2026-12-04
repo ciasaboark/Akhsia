@@ -96,7 +96,7 @@ impl Series {
     /// How many equal steps the axis has below its top, so that each gridline is a round number too.
     pub(super) fn steps(&self) -> u64 {
         let mut leading = self.ceiling();
-        while leading >= 10 && leading % 10 == 0 {
+        while leading >= 10 && leading.is_multiple_of(10) {
             leading /= 10;
         }
         if matches!(leading, 1 | 5) { 5 } else { 4 }
@@ -114,7 +114,7 @@ impl Series {
 pub(super) fn short(value: u64) -> String {
     let scaled = |unit: u64, suffix: &str| {
         let tenths = value / (unit / 10);
-        if tenths % 10 == 0 { format!("{}{suffix}", tenths / 10) } else { format!("{}.{}{suffix}", tenths / 10, tenths % 10) }
+        if tenths.is_multiple_of(10) { format!("{}{suffix}", tenths / 10) } else { format!("{}.{}{suffix}", tenths / 10, tenths % 10) }
     };
     match value {
         0..1_000 => value.to_string(),

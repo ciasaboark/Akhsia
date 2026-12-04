@@ -159,6 +159,9 @@ impl AssistantService {
     pub(crate) fn update_preferences(&self, change: impl FnOnce(&mut AssistantPreferences)) -> Result<(), String> {
         let mut preferences = self.preferences();
         change(&mut preferences);
+        if preferences.enabled {
+            crate::crash_reporting::withhold_error_texts();
+        }
         self.block(async { self.database.lock().await.save_ai_preferences(&preferences).await })?;
         self.changed();
         Ok(())
@@ -301,6 +304,9 @@ impl AssistantService {
 
     /// Prunes old records now and then, and checks the connections while the assistant is on.
     pub(crate) fn start_upkeep(&self) {
+        if self.preferences().enabled {
+            crate::crash_reporting::withhold_error_texts();
+        }
         self.prune();
         self.check_all();
         let service = self.clone();

@@ -9,6 +9,7 @@
 //! Builds made for development send nothing, whatever the preference says, unless `AKHSIA_SENTRY=1` is set to try it.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -40,6 +41,30 @@ struct Running {
 }
 
 static CLIENT: Mutex<Option<Running>> = Mutex::new(None);
+
+/// Set once the assistant has been on while the program runs. A message could then repeat something said to it or by
+/// it, so reports carry no error or panic text. It stays set: what was said may still be in memory.
+static ASSISTANT_USED: AtomicBool = AtomicBool::new(false);
+
+/// Keeps the text of errors and panics out of every report from now on.
+pub(crate) fn withhold_error_texts() {
+    ASSISTANT_USED.store(true, Ordering::Relaxed);
+}
+
+/// Removes the text of errors and panics. Reports made by [`report`] keep theirs, which is written in the code.
+fn without_error_texts(mut event: Event<'static>) -> Event<'static> {
+    // Only [`report`] groups its reports itself.
+    let ours = event.fingerprint.len() == 1 && event.fingerprint[0] != "{{ default }}";
+    if !ours {
+        event.message = None;
+    }
+    event.logentry = None;
+    event.culprit = None;
+    for exception in &mut event.exception.values {
+        exception.value = None;
+    }
+    event
+}
 
 /// What has to be done to make reporting match the settings.
 #[derive(Debug, PartialEq, Eq)]
@@ -172,7 +197,10 @@ fn options(scrubber: Scrubber) -> sentry::ClientOptions {
         // A name of our own, so that the name of the computer is not looked up and sent.
         .server_name("akhsia")
         .shutdown_timeout(FLUSH_TIMEOUT)
-        .before_send(move |event| Some(scrubber.event(event)))
+        .before_send(move |event| {
+            let event = if ASSISTANT_USED.load(Ordering::Relaxed) { without_error_texts(event) } else { event };
+            Some(scrubber.event(event))
+        })
 }
 
 /// Takes what identifies the user out of texts and events.
@@ -305,6 +333,20 @@ impl Scrubber {
 mod tests {
     use super::*;
     use sentry::protocol::{Exception, Thread, Values};
+
+    #[test]
+    fn nothing_that_was_said_leaves_with_a_report_once_the_assistant_was_on() {
+        let panic = Event {
+            message: Some("said: secret plan".into()),
+            exception: Values { values: vec![Exception { ty: "panic".into(), value: Some("secret plan".into()), ..Default::default() }] },
+            ..Default::default()
+        };
+        let sent = without_error_texts(panic);
+        assert!(!format!("{sent:?}").contains("secret plan"));
+        assert_eq!(sent.exception.values[0].ty, "panic");
+        let ours = Event { message: Some("place: kind".into()), fingerprint: std::borrow::Cow::Owned(vec!["place".into()]), ..Default::default() };
+        assert_eq!(without_error_texts(ours).message.as_deref(), Some("place: kind"));
+    }
 
     #[test]
     fn the_home_folder_and_the_users_name_are_taken_out_of_a_text() {

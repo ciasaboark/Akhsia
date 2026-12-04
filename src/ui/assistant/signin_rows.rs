@@ -15,9 +15,12 @@ use crate::assistant::service::AssistantService;
 
 use super::connection_window::Editing;
 
+pub(super) type Say = Box<dyn Fn(&str, bool)>;
+
 /// What the window does with news from here.
 pub(super) struct Window {
-    pub(super) say: Box<dyn Fn(&str, bool)>,
+    /// Shows a message, and whether it is good news.
+    pub(super) say: Say,
     /// A sign-in was kept: the connection now exists.
     pub(super) connected: Box<dyn Fn()>,
 }
