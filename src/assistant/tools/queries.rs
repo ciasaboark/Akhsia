@@ -193,7 +193,7 @@ fn edit_query(context: &mut Context<'_>, input: EditQuery) -> Result<Plan, Strin
         }
     }
     if lines.is_empty() && old.sql == new.sql {
-        return Err(String::from("Nothing would change."));
+        return Err(String::from("Nothing would change: the call gives no value that differs from the current one. Give a new name, SQL or other setting of the query, with a new value. get_query shows the current values."));
     }
     let mut preview = preview("Allow query edit?", "Allow Query Edit", vec![
         text("The assistant wants to edit the query "),

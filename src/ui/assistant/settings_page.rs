@@ -163,6 +163,11 @@ fn limit_row(title: &str, subtitle: &str, value: u32) -> adw::SpinRow {
     row
 }
 
+/// Lets the controls of `group` be used only while the assistant is switched on.
+fn only_while_on(enabled: &adw::SwitchRow, group: &adw::PreferencesGroup) {
+    enabled.bind_property("active", group, "sensitive").sync_create().build();
+}
+
 /// One group of switches for each part of the app the tools work on.
 fn tool_groups(service: &AssistantService, registry: &Registry) -> Vec<adw::PreferencesGroup> {
     let switches = service.preferences().tools;
@@ -242,6 +247,8 @@ pub(crate) fn build(service: &AssistantService) -> adw::PreferencesPage {
         model_ids: RefCell::new(Vec::new()),
         refreshing: Cell::new(false),
     });
+    only_while_on(&enabled, &parts.configured);
+    only_while_on(&enabled, &parts.available);
     page.add(&parts.configured);
     page.add(&parts.available);
     let preferred = adw::PreferencesGroup::builder()
@@ -250,6 +257,7 @@ pub(crate) fn build(service: &AssistantService) -> adw::PreferencesPage {
         .build();
     preferred.add(&parts.preferred_connection);
     preferred.add(&parts.preferred_model);
+    only_while_on(&enabled, &preferred);
     page.add(&preferred);
 
     let limits = adw::PreferencesGroup::builder()
@@ -274,9 +282,11 @@ pub(crate) fn build(service: &AssistantService) -> adw::PreferencesPage {
     });
     limits.add(&per_turn);
     limits.add(&per_tool);
+    only_while_on(&enabled, &limits);
     page.add(&limits);
 
     for group in tool_groups(service, &crate::assistant::tools::catalog().registry) {
+        only_while_on(&enabled, &group);
         page.add(&group);
     }
 
@@ -298,6 +308,7 @@ pub(crate) fn build(service: &AssistantService) -> adw::PreferencesPage {
     log.add_suffix(&view);
     log.add_suffix(&clear);
     records.add(&log);
+    only_while_on(&enabled, &records);
     page.add(&records);
 
     parts.preferred_connection.connect_selected_notify({

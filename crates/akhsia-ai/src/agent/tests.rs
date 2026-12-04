@@ -288,3 +288,19 @@ async fn pictures_are_left_out_for_a_model_that_takes_none() {
         assert_eq!(sent, (expected, expected == 0));
     }
 }
+
+#[tokio::test]
+async fn a_refused_call_is_explained_to_the_model_and_a_repeat_is_called_out() {
+    let again = || Step::calls(&[("edit", json!({"closed": true}))]);
+    let provider = ScriptedProvider::new([again(), again(), Step::text("sorry")]);
+    let host = Fake::approving(&[]);
+    let (_, history) = run(&provider, &host, cancellation().1).await;
+    let results: Vec<&ToolResult> = history
+        .iter()
+        .flat_map(|message| &message.blocks)
+        .filter_map(|block| if let Block::ToolResult(result) = block { Some(result) } else { None })
+        .collect();
+    assert!(results[0].content.contains("You sent: {\"closed\":true}") && results[0].content.contains("It accepts these arguments"));
+    assert!(!results[0].content.contains("WARNING"));
+    assert!(results[1].content.contains("failed 2 times"));
+}

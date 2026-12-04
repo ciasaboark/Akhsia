@@ -120,7 +120,7 @@ fn edit_report(context: &mut Context<'_>, input: EditReport) -> Result<Plan, Str
         after.push(next.map(str::to_owned));
     }
     if lines.is_empty() {
-        return Err(String::from("Nothing would change."));
+        return Err(String::from("Nothing would change: the call gives no value that differs from the current one. Give title, description or author, with a new value. get_report shows the current values."));
     }
     let Some(title) = after[0].clone() else { return Err(String::from("A report needs a title.")) };
     let mut preview = preview("Allow report edit?", "Allow Report Edit", vec![

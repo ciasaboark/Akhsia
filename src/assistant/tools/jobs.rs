@@ -291,7 +291,7 @@ fn edit(context: &mut Context<'_>, input: Change) -> Result<Plan, String> {
         }
     }
     if lines.is_empty() {
-        return Err(String::from("Nothing would change."));
+        return Err(String::from("Nothing would change: the call gives no value that differs from the current one. Give name, enabled, schedule, missed, prompts or file_name, with a new value. get_job shows the current values."));
     }
     let after = serde_json::to_value(&configuration).map_err(|error| error.to_string())?;
     let report = context.app.job_report(&job.snapshot_id)?;

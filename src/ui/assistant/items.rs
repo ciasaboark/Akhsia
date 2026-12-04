@@ -141,13 +141,21 @@ fn pretty(call: &ToolCall) -> String {
     serde_json::to_string_pretty(&call.input).unwrap_or_else(|_| call.input.to_string())
 }
 
-fn tool_pill(call: &ToolCall, outcome: Option<&(CallStatus, String)>, expanded: &Rc<std::cell::Cell<bool>>) -> gtk::Box {
+/// The icon, words and style of a tool call. One that needed no approval and worked looks like any other.
+fn tool_state(status: Option<CallStatus>, approved: bool) -> (&'static str, &'static str, Option<&'static str>) {
+    match status {
+        None => ("content-loading-symbolic", "Waiting", None),
+        Some(CallStatus::Succeeded) if approved => ("object-select-symbolic", "Approved", Some("approved")),
+        Some(status @ CallStatus::Succeeded) => ("object-select-symbolic", status.label(), None),
+        Some(status @ (CallStatus::Rejected | CallStatus::Denied)) => ("process-stop-symbolic", status.label(), Some("rejected")),
+        Some(status @ CallStatus::Failed) => ("dialog-warning-symbolic", status.label(), Some("failed")),
+        Some(status @ (CallStatus::Expired | CallStatus::Cancelled)) => ("dialog-warning-symbolic", status.label(), None),
+    }
+}
+
+fn tool_pill(call: &ToolCall, outcome: Option<&(CallStatus, String)>, approved: bool, expanded: &Rc<std::cell::Cell<bool>>) -> gtk::Box {
     let column = gtk::Box::new(gtk::Orientation::Vertical, 4);
-    let (icon, state) = match outcome {
-        None => ("content-loading-symbolic", "Waiting"),
-        Some((CallStatus::Succeeded, _)) => ("object-select-symbolic", CallStatus::Succeeded.label()),
-        Some((status, _)) => ("dialog-warning-symbolic", status.label()),
-    };
+    let (icon, state, style) = tool_state(outcome.map(|(status, _)| *status), approved);
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     content.append(&gtk::Image::from_icon_name(icon));
     content.append(&gtk::Label::builder().label(&call.name).ellipsize(pango::EllipsizeMode::End).build());
@@ -159,6 +167,9 @@ fn tool_pill(call: &ToolCall, outcome: Option<&(CallStatus, String)>, expanded: 
         .tooltip_text("Show the call")
         .css_classes(["ai-tool-pill"])
         .build();
+    if let Some(style) = style {
+        pill.add_css_class(style);
+    }
     let details = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).css_classes(["ai-code"]).build();
     let caption = |text: &str| gtk::Label::builder().label(text).xalign(0.0).css_classes(["caption-heading"]).build();
     details.append(&caption("Arguments"));
@@ -207,7 +218,7 @@ fn fill(widget: &gtk::Box, item: &Item, expanded: &Rc<std::cell::Cell<bool>>, ac
             text.set_margin_start(32);
             widget.append(&text);
         }
-        Item::Tool { call, outcome } => widget.append(&tool_pill(call, outcome.as_ref(), expanded)),
+        Item::Tool { call, outcome, approved } => widget.append(&tool_pill(call, outcome.as_ref(), *approved, expanded)),
         Item::Approval { call, preview, state } => {
             let (actions, id) = (actions.clone(), call.id.clone());
             let decide: Rc<dyn Fn(bool)> = Rc::new(move |approved| {

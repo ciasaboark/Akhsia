@@ -44,7 +44,8 @@ pub(crate) enum Item {
     User(String),
     Thinking(String),
     Response(String),
-    Tool { call: ToolCall, outcome: Option<(CallStatus, String)> },
+    /// `approved` says that the user was asked and agreed.
+    Tool { call: ToolCall, outcome: Option<(CallStatus, String)>, approved: bool },
     Approval { call: ToolCall, preview: Preview, state: ApprovalState },
     Notice { kind: NoticeKind, text: String },
     /// A failure, shortly and in full.
@@ -120,15 +121,19 @@ impl Transcript {
     }
 
     pub(crate) fn tool_requested(&mut self, call: ToolCall) -> Change {
-        self.push(Item::Tool { call, outcome: None })
+        self.push(Item::Tool { call, outcome: None, approved: false })
     }
 
     /// Records how a call ended on its pill, and on its approval card when it had one.
     pub(crate) fn tool_finished(&mut self, call: &ToolCall, status: CallStatus, detail: &str) -> Vec<Change> {
         let mut changes = Vec::new();
+        let agreed = self.items.iter().any(|item| {
+            matches!(item, Item::Approval { call: shown, state: ApprovalState::Approved | ApprovalState::ApprovedButFailed, .. } if shown.id == call.id)
+        });
         if let Some(index) = self.find(|item| matches!(item, Item::Tool { call: shown, .. } if shown.id == call.id))
-            && let Some(Item::Tool { outcome, .. }) = self.items.get_mut(index)
+            && let Some(Item::Tool { outcome, approved, .. }) = self.items.get_mut(index)
         {
+            *approved = agreed;
             *outcome = Some((status, detail.to_owned()));
             changes.push(Change::Updated(index));
         }
@@ -245,5 +250,6 @@ mod tests {
         assert_eq!(transcript.decided("1", false), None, "an answer is given once");
         assert_eq!(transcript.tool_finished(&call(), CallStatus::Failed, "no").len(), 2);
         assert!(matches!(&transcript.items()[1], Item::Approval { state: ApprovalState::ApprovedButFailed, .. }));
+        assert!(matches!(&transcript.items()[0], Item::Tool { approved: true, .. }));
     }
 }

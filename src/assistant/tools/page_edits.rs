@@ -17,6 +17,7 @@ use super::{Context, Edit, Plan, Target, Tool, change_list, name, object, previe
 use crate::state::report_layout_validation::{validate_page_layout_with_references, validate_report_for_save};
 use crate::state::default_page_report::build_default_page_layout_for_query_with_uuid;
 use crate::state::{
+    ChartRankV1, ChartSliceOrderV1, ChartSummaryV1, ChartYAxisV1,
     ChartTypeV1, LengthV1, OpenReportState, PageDefinitionV1, PageFrameV1, PageLayoutV1, PageObjectKindV1,
     PageObjectV1, PageSetupV1, RectV1,
 };
@@ -148,9 +149,9 @@ pub(super) fn read_widget(widget: &Value) -> Result<PageObjectV1, String> {
         return Err(format!(
             "The {kind} widget has settings that are not valid{}. See get_widget_reference.",
             why.map(|why| format!(" ({why})")).unwrap_or_default()
-        ));
+        ) + &if kind == "chart" { format!(" {}", chart_settings_in_short()) } else { String::new() });
     }
-    unknown_setting(widget, &parse)?;
+    unknown_setting(widget, &parse).map_err(|reason| if kind == "chart" { format!("{reason} {}", chart_settings_in_short()) } else { reason })?;
     let object: PageObjectV1 = serde_json::from_value(widget.clone()).map_err(|error| format!("The widget is not valid: {error}."))?;
     let rect = object.top_left_rect();
     let sizes = [rect.x, rect.y, rect.width, rect.height];
@@ -342,7 +343,7 @@ fn edit_page_set(context: &mut Context<'_>, input: EditPageSet) -> Result<Plan, 
         }
     }
     if lines.is_empty() && detail.is_none() {
-        return Err(String::from("Nothing would change."));
+        return Err(String::from("Nothing would change: the call gives no value that differs from the current one. Besides report_id and page_set_id, give name, query_id or page_setup with a new value; get_page_set shows the current ones. To add, change or remove widgets use add_widgets, edit_widgets or delete_widgets instead."));
     }
     check_layout(report, &input.page_set_id, &value)?;
     let title = report.title().to_owned();
@@ -553,7 +554,7 @@ fn edit_widgets(context: &mut Context<'_>, input: Widgets) -> Result<Plan, Strin
         *widget = new;
     }
     if lines.is_empty() {
-        return Err(String::from("Nothing would change."));
+        return Err(String::from("Nothing would change: every widget given already is as described. Give, for each widget, its id and the values that should differ; get_page_set shows the current ones."));
     }
     widget_plan(report, input.report_id, position, &value, ("Allow widget edits?", "Allow Widget Edits", "change widgets of"), lines, details, json!({ "changed": true }))
 }
@@ -588,6 +589,40 @@ fn delete_widgets(context: &mut Context<'_>, input: DeleteWidgets) -> Result<Pla
     Ok(plan)
 }
 
+/// The ways a series can combine the rows that share a category or slice.
+fn summaries() -> String {
+    ChartSummaryV1::ALL.iter().filter_map(|summary| serde_json::to_value(summary).ok()?.as_str().map(str::to_owned)).collect::<Vec<_>>().join(", ")
+}
+
+/// Added to the refusal of a chart with an unknown setting, so that the right one can be found.
+fn chart_settings_in_short() -> String {
+    format!(
+        "A series takes id, name, query_id, roles, summary, filters, formats, entries, entry_limit, rank_by, slice_order, y_axis, hidden and style. A column in roles takes only kind, name and source_id. To count, add up or average rows, set summary on the series (one of {}). A name that is unknown does not mean the thing cannot be done: see get_widget_reference with type \"chart\".",
+        summaries()
+    )
+}
+
+/// What a series can be given besides its columns.
+fn series_settings() -> Value {
+    fn choices<T: serde::Serialize>(all: &[T]) -> Value {
+        json!(all)
+    }
+    json!({
+        "id": "Required, unique within the chart.",
+        "name": "Replaces the name the series gets from its data.",
+        "query_id": "The report query the series reads.",
+        "roles": "Role id to a list of {\"kind\": \"field\", \"source_id\": null, \"name\": column name}. Nothing else goes on a column.",
+        "summary": { "about": "How the rows that share a category or slice are combined. as_is draws every row, and is what you get by leaving it out. count is the number of rows, and works on any column. A pie usually needs sum or count.", "values": choices(&ChartSummaryV1::ALL) },
+        "slice_order": { "about": "The order of the slices of a pie.", "values": choices(&ChartSliceOrderV1::ALL) },
+        "entry_limit": "How many slices, lines or bars are drawn, the best ones by rank_by. 0 draws all.",
+        "rank_by": { "values": choices(&ChartRankV1::ALL) },
+        "y_axis": { "values": choices(&ChartYAxisV1::ALL) },
+        "filters": "A list of {\"column\": a column as in roles, \"mode\": only|except, \"values\": [text]}.",
+        "hidden": "true leaves the series out of the chart.",
+        "formats, entries, style": "How values and single entries look. Copy their form from a chart read with get_page_set.",
+    })
+}
+
 /// What can be said about each kind of widget.
 fn reference(kind: &str) -> Value {
     let frame = PageFrameV1::from_top_left_rect(RectV1::new(
@@ -606,7 +641,7 @@ fn reference(kind: &str) -> Value {
         "current_date" => format!("format is an optional date pattern. {style} Optional background_color, {border} overflow clip|visible."),
         "line" => "start and end are {x, y}, each a length, measured on the page; give them to match the frame. stroke is {color, width, dash solid|dashed|dotted}.".to_owned(),
         "query_table" => "query_id binds the table to a query. table.columns may be left empty for a query that has results: they are then filled in. Read an existing table with get_page_set to see a column; do not invent column sources. table also takes header_height, row_height, background_color and borders.".to_owned(),
-        "chart" => "chart_type is one of those under chart_types. series is a list of {id (unique), name, query_id, roles}, where roles maps a role id to a list of {\"kind\": \"field\", \"source_id\": null, \"name\": column name}. Column names come from get_result_columns.".to_owned(),
+        "chart" => "chart_type is one of those under chart_types. series is a list; each takes the settings under series_settings. Counting, adding up or averaging is done by the series' summary, not by the query or the column. Column names come from get_result_columns.".to_owned(),
         "image_frame" => "Only an image the report already holds can be used: source is {\"source_type\": \"embedded\", \"attachment_hash\"} copied from another image widget. Files cannot be linked. fit_mode none|fill|contain|cover, opacity_percent, optional background_color.".to_owned(),
         "watermark" => format!("preset is confidential|draft|internal_use_only|for_review|do_not_distribute|sample|specimen|proof|uncontrolled_copy|preliminary|rejected|approved|final|private|sensitive|custom; text is used with custom. {style} The color may carry opacity as #rrggbbaa. repeat is a boolean."),
         _ => String::new(),
@@ -623,6 +658,7 @@ fn reference(kind: &str) -> Value {
             })
             .collect();
         reference["chart_types"] = json!(types);
+        reference["series_settings"] = series_settings();
     }
     reference
 }

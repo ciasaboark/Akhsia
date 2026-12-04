@@ -88,7 +88,7 @@ fn plan(context: &mut Context<'_>, input: WritePrompt, creating: bool) -> Result
         }
     };
     if changes.is_empty() {
-        return Err(String::from("Nothing would change."));
+        return Err(String::from("Nothing would change: the call gives no value that differs from the current one. Give the settings of the prompt that should differ, with a new value. list_prompts shows the current values."));
     }
     let (heading, approve, verb) = if creating {
         ("Allow new prompt?", "Allow New Prompt", "add the prompt ")

@@ -224,7 +224,7 @@ fn edit(context: &mut Context<'_>, input: Change) -> Result<Plan, String> {
     }
     let after = value_of(&file)?;
     if after == before {
-        return Err(String::from("Nothing would change."));
+        return Err(String::from("Nothing would change: the call gives no value that differs from the current one. Give title, description, page_setup, add_widgets, edit_widgets or delete_widgets, with a new value. get_template shows the current values."));
     }
     validate_template(&file)?;
     let mut preview = preview("Allow template edit?", "Allow Template Edit", vec![text("The assistant wants to edit the saved template "), name(&was), text(".")]);

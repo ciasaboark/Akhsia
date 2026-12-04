@@ -417,6 +417,28 @@ fn widgets_with_unknown_settings_or_file_paths_are_refused() {
 }
 
 #[test]
+fn a_chart_series_is_described_well_enough_to_count_rows() {
+    let mut bench = Bench::new();
+    let reference = bench.run("get_widget_reference", json!({"type": "chart"})).unwrap();
+    let series = &reference["widget"]["series_settings"];
+    assert!(series["summary"]["values"].as_array().unwrap().contains(&json!("count")));
+    let query = bench.app.state.loaded_reports[0].report.queries[0].query_uuid.to_string();
+    let length = |value: u32| json!({"value": value, "unit": "pt"});
+    let column = |name: &str| json!([{"kind": "field", "source_id": null, "name": name}]);
+    let mut widget = json!({
+        "id": "chart-1",
+        "page_id": "page-1",
+        "type": "chart",
+        "frame": {"x": length(36), "y": length(36), "width": length(300), "height": length(200)},
+        "config": {"version": 1, "chart_type": "pie", "series": [{"id": "s1", "query_id": query, "summary": "count", "roles": {"labels": column("region"), "values": column("total")}}]},
+    });
+    super::page_edits::read_widget(&widget).unwrap();
+    widget["config"]["series"][0]["roles"]["values"][0]["aggregation"] = json!("count");
+    let reason = super::page_edits::read_widget(&widget).unwrap_err();
+    assert!(reason.contains("aggregation") && reason.contains("set summary on the series"), "{reason}");
+}
+
+#[test]
 fn every_kind_of_widget_is_described() {
     let mut bench = Bench::new();
     let reference = bench.run("get_widget_reference", json!({})).unwrap();
