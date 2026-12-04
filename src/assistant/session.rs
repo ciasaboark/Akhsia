@@ -159,6 +159,10 @@ impl ChatSession {
         }
     }
 
+    pub(crate) fn toolbox(&self) -> Rc<dyn Toolbox> {
+        self.toolbox.clone()
+    }
+
     pub(crate) fn service(&self) -> &AssistantService {
         &self.service
     }

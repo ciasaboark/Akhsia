@@ -72,12 +72,19 @@ pub(crate) struct Tracker {
     windowed: Cell<(i32, i32)>,
     /// What was last handed out to be saved.
     saved: Cell<MainWindowSettings>,
+    /// Width the window has only while something beside its contents is open, which is not saved.
+    extra_width: std::rc::Rc<Cell<i32>>,
 }
 
 impl Tracker {
     /// Starts from what was saved, so that nothing is saved until something changes.
     pub(crate) fn new(saved: MainWindowSettings) -> Self {
-        Self { windowed: Cell::new((saved.width, saved.height)), saved: Cell::new(saved) }
+        Self { windowed: Cell::new((saved.width, saved.height)), saved: Cell::new(saved), extra_width: Default::default() }
+    }
+
+    /// Where whatever widens the window for a while says by how much.
+    pub(crate) fn extra_width(&self) -> std::rc::Rc<Cell<i32>> {
+        self.extra_width.clone()
     }
 
     /// Looks at the window. Returns what is to be saved if it differs from what was saved before.
@@ -87,7 +94,7 @@ impl Tracker {
         }
         let maximized = window.is_maximized();
         if !maximized && !window.is_fullscreen() {
-            let (width, height) = (window.width(), window.height());
+            let (width, height) = (window.width() - self.extra_width.get(), window.height());
             if width > 0 && height > 0 {
                 self.windowed.set((width, height));
             }

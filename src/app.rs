@@ -1901,7 +1901,8 @@ impl SimpleComponent for AppModel {
         root.set_font_map(Some(&pangocairo::FontMap::default()));
         // Like every other Akhsia window, draw our own title bar and window buttons
         // instead of the host's native ones, so themes can style them.
-        root.set_titlebar(Some(&gtk::HeaderBar::new()));
+        let header = gtk::HeaderBar::new();
+        root.set_titlebar(Some(&header));
         let accelerators = install_accelerators(&root, sender.input_sender().clone());
         register_accelerators(&root);
 
@@ -2011,7 +2012,25 @@ impl SimpleComponent for AppModel {
         // The shell sits in an overlay, so that cards can slide in over the whole window.
         let window_overlay = gtk::Overlay::new();
         window_overlay.set_child(Some(model.shell.widget()));
-        root.set_child(Some(&window_overlay));
+        match crate::assistant::service::current() {
+            Some(assistant) => {
+                let input = sender.input_sender().clone();
+                let open_settings: Rc<dyn Fn()> = Rc::new(move || {
+                    crate::ui::request_preferences_section("AI Assistant");
+                    input.emit(AppInput::Command(ShellCommand::Preferences));
+                });
+                root.set_child(Some(&crate::ui::assistant::dock::attach(
+                    &assistant,
+                    Rc::new(crate::assistant::toolbox::NoTools::default()),
+                    &root,
+                    &header,
+                    &window_overlay,
+                    model.window_tracker.extra_width(),
+                    open_settings,
+                )));
+            }
+            None => root.set_child(Some(&window_overlay)),
+        }
         model
             .services
             .attach_shell(&root, sender.input_sender().clone());

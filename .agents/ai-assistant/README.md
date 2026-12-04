@@ -26,7 +26,7 @@ ticket and `git log`.
 | 03 | [Provider adapters: Ollama, Claude, OpenAI](tickets/03-adapters.md) | done |
 | 04 | [Storage: connections, usage, audit log, changes](tickets/04-storage.md) | done |
 | 05 | [Settings: AI Assistant section and connection windows](tickets/05-settings.md) | done |
-| 06 | [Chat sidebar](tickets/06-sidebar.md) | todo |
+| 06 | [Chat sidebar](tickets/06-sidebar.md) | done |
 | 07 | [Audit log viewer, token limits and usage charts](tickets/07-audit-usage.md) | todo |
 | 08 | [App context, read-only tools and navigation links](tickets/08-read-tools.md) | todo |
 | 09 | [Approval cards, change records and revert](tickets/09-approvals.md) | todo |

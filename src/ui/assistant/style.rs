@@ -10,6 +10,40 @@ const CSS: &str = "
 .ai-light.warning { background-color: #ff9800; }
 .ai-light.problem { background-color: #e01b24; }
 .ai-pill { border-radius: 999px; padding: 2px 10px; font-size: 85%; background-color: alpha(currentColor, 0.08); }
+.ai-panel { border-left: 1px solid alpha(currentColor, 0.15); }
+.ai-user { padding: 8px 12px; border-radius: 12px; background-color: alpha(@accent_bg_color, 0.16); }
+.ai-thinking { opacity: 0.65; font-style: italic; }
+.ai-quote { border-left: 3px solid alpha(currentColor, 0.25); padding-left: 8px; opacity: 0.85; }
+.ai-code { padding: 6px 8px; border-radius: 8px; background-color: alpha(currentColor, 0.06); }
+.ai-copy { min-width: 22px; min-height: 22px; padding: 2px; opacity: 0.6; }
+.ai-copy:hover { opacity: 1; }
+.ai-tool-pill { border-radius: 999px; padding: 2px 10px; font-size: 90%; min-height: 24px; }
+.ai-notice { opacity: 0.65; font-size: 90%; }
+.ai-warning { padding: 8px 10px; border-radius: 8px; background-color: alpha(#ff9800, 0.18); }
+.ai-error { padding: 8px 10px; border-radius: 8px; background-color: alpha(#e01b24, 0.15); }
+.ai-input { border-radius: 10px; border: 1px solid alpha(currentColor, 0.2); background-color: @view_bg_color; }
+.ai-input textview, .ai-input textview text { background: transparent; }
+.ai-approval { padding: 12px; }
+.ai-approval.approved { background-color: alpha(#2ec27e, 0.2); }
+.ai-approval.denied { background-color: alpha(#e01b24, 0.17); }
+.ai-approval.failed { background-color: alpha(#ff9800, 0.2); }
+.ai-approval.expired { background-color: alpha(currentColor, 0.07); }
+.ai-diff-line { font-family: monospace; font-size: 90%; padding: 0 4px; }
+.ai-diff-line.added { background-color: alpha(#2ec27e, 0.25); }
+.ai-diff-line.removed { background-color: alpha(#e01b24, 0.22); }
+.ai-diff-line.skipped { opacity: 0.6; }
+.ai-mark { min-width: 16px; min-height: 16px; border-radius: 9px; padding: 1px; color: white; }
+.ai-mark.add { background-color: #26a269; }
+.ai-mark.delete { background-color: #c01c28; }
+.ai-mark.modify { background-color: #e66100; }
+.ai-typing { padding: 10px 12px 8px 12px; border-radius: 14px 14px 14px 4px; background-color: alpha(currentColor, 0.09); }
+@keyframes ai-bounce {
+  0%, 60%, 100% { transform: translateY(0); opacity: 0.35; }
+  30% { transform: translateY(-4px); opacity: 0.9; }
+}
+.ai-dot { min-width: 7px; min-height: 7px; border-radius: 4px; background-color: currentColor; animation: ai-bounce 1.2s ease-in-out infinite; }
+.ai-dot.second { animation-delay: 0.15s; }
+.ai-dot.third { animation-delay: 0.3s; }
 ";
 
 /// Adds the styles to the display, once.

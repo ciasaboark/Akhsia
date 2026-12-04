@@ -22,6 +22,11 @@ pub(crate) trait Toolbox {
 
     /// Carries out a call that was prepared, and approved where that is needed.
     fn execute(&self, call: ToolCall, prepared: Prepared) -> Executing;
+
+    /// Follows a link into the app that the assistant gave and the user clicked.
+    fn open_link(&self, target: &str) {
+        log::debug!("No screen is known for an assistant link of {} characters.", target.len());
+    }
 }
 
 /// An app with nothing the assistant can do in it: it can only talk.

@@ -1,0 +1,536 @@
+//! The chat sidebar: the conversation, what the assistant is doing, and where the user writes.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use adw::prelude::*;
+use akhsia_ai::agent::Activity;
+use akhsia_ai::model::ReasoningLevel;
+use relm4::gtk;
+use relm4::gtk::{gdk, gio, glib, pango};
+
+use super::items::{Actions, ItemView};
+use crate::application_database::assistant::StoredConnection;
+use crate::assistant::session::{ChatSession, Update};
+use crate::assistant::transcript::{ApprovalState, Item};
+
+/// The narrowest the panel gets: room for about 25 characters.
+pub(super) const MIN_WIDTH: i32 = 270;
+/// Below these widths the reasoning level, then the model, move into the overflow menu.
+const HIDE_REASONING_BELOW: f64 = 380.0;
+const HIDE_MODEL_BELOW: f64 = 310.0;
+const DEFAULT_REASONING: &str = "Default effort";
+
+/// What the activity is called while it goes on.
+fn activity_text(activity: &Activity) -> String {
+    match activity {
+        Activity::Thinking => "Thinking...".to_owned(),
+        Activity::Working => "Working...".to_owned(),
+        Activity::AwaitingApproval => "Waiting for your approval".to_owned(),
+        Activity::RunningTool(name) => format!("Running {name}..."),
+        Activity::Summarizing => "Summarizing earlier messages...".to_owned(),
+    }
+}
+
+/// A drop down whose entries shorten rather than widen the panel.
+fn chooser(tooltip: &str) -> gtk::DropDown {
+    let factory = gtk::SignalListItemFactory::new();
+    factory.connect_setup(|_, item| {
+        if let Some(item) = item.downcast_ref::<gtk::ListItem>() {
+            item.set_child(Some(&gtk::Label::builder().xalign(0.0).ellipsize(pango::EllipsizeMode::End).width_chars(5).build()));
+        }
+    });
+    factory.connect_bind(|_, item| {
+        let Some(item) = item.downcast_ref::<gtk::ListItem>() else { return };
+        if let (Some(label), Some(text)) = (item.child().and_downcast::<gtk::Label>(), item.item().and_downcast::<gtk::StringObject>()) {
+            label.set_text(&text.string());
+        }
+    });
+    let list = gtk::SignalListItemFactory::new();
+    list.connect_setup(|_, item| {
+        if let Some(item) = item.downcast_ref::<gtk::ListItem>() {
+            item.set_child(Some(&gtk::Label::builder().xalign(0.0).build()));
+        }
+    });
+    list.connect_bind(|_, item| {
+        let Some(item) = item.downcast_ref::<gtk::ListItem>() else { return };
+        if let (Some(label), Some(text)) = (item.child().and_downcast::<gtk::Label>(), item.item().and_downcast::<gtk::StringObject>()) {
+            label.set_text(&text.string());
+        }
+    });
+    gtk::DropDown::builder().factory(&factory).list_factory(&list).tooltip_text(tooltip).hexpand(true).build()
+}
+
+/// What the choosers list, in their order.
+#[derive(Default)]
+struct Choices {
+    connections: Vec<String>,
+    models: Vec<String>,
+    levels: Vec<ReasoningLevel>,
+}
+
+struct Widgets {
+    items: gtk::Box,
+    scrolled: gtk::ScrolledWindow,
+    empty: gtk::Box,
+    set_up: gtk::Button,
+    progress: gtk::Box,
+    dots: gtk::Box,
+    status: gtk::Label,
+    connection: gtk::DropDown,
+    model: gtk::DropDown,
+    reasoning: gtk::DropDown,
+    overflow: gtk::MenuButton,
+    input: gtk::TextView,
+    send: gtk::Button,
+}
+
+struct Panel {
+    session: ChatSession,
+    widgets: Widgets,
+    views: RefCell<Vec<ItemView>>,
+    actions: RefCell<Option<Rc<Actions>>>,
+    choices: RefCell<Choices>,
+    refreshing: Cell<bool>,
+    /// Whether the view stays at the end as text arrives. Reading further up stops it.
+    follow: Cell<bool>,
+    model_action: gio::SimpleAction,
+    reasoning_action: gio::SimpleAction,
+    thinking_action: gio::SimpleAction,
+}
+
+impl Panel {
+    fn approval_pending(&self) -> bool {
+        self.session.activity() == Some(Activity::AwaitingApproval)
+    }
+
+    fn scroll_to_end(&self) {
+        let adjustment = self.widgets.scrolled.vadjustment();
+        adjustment.set_value(adjustment.upper() - adjustment.page_size());
+    }
+
+    fn update(self: &Rc<Self>, update: &Update) {
+        match update {
+            Update::Transcript(change) => self.show_item(*change),
+            Update::Cleared => {
+                self.views.borrow_mut().clear();
+                while let Some(child) = self.widgets.items.first_child() {
+                    self.widgets.items.remove(&child);
+                }
+                self.follow.set(true);
+                self.show_empty();
+            }
+            Update::Activity => self.show_activity(),
+            Update::Selection => self.show_choices(),
+        }
+    }
+
+    fn show_item(self: &Rc<Self>, change: crate::assistant::transcript::Change) {
+        use crate::assistant::transcript::Change;
+        let Some(actions) = self.actions.borrow().clone() else { return };
+        match change {
+            Change::Added(index) => {
+                let Some(item) = self.session.item(index) else { return };
+                // The user's own message brings the view back to the end.
+                if matches!(item, Item::User(_)) {
+                    self.follow.set(true);
+                }
+                let view = ItemView::new(&item, &actions);
+                self.widgets.items.append(&view.widget);
+                self.views.borrow_mut().push(view);
+                // A request for approval is brought into view once, and then the view stays put.
+                if matches!(item, Item::Approval { state: ApprovalState::Pending, .. }) && self.follow.get() {
+                    let panel = Rc::downgrade(self);
+                    glib::timeout_add_local_once(std::time::Duration::from_millis(60), move || {
+                        if let Some(panel) = panel.upgrade() {
+                            panel.scroll_to_end();
+                        }
+                    });
+                }
+                self.show_empty();
+            }
+            Change::Updated(index) => {
+                let Some(item) = self.session.item(index) else { return };
+                if let Some(view) = self.views.borrow_mut().get_mut(index) {
+                    view.update(&item, &actions);
+                }
+            }
+        }
+    }
+
+    fn show_empty(&self) {
+        let empty = self.session.item_count() == 0;
+        self.widgets.empty.set_visible(empty);
+        self.widgets.items.set_visible(!empty);
+        self.widgets.set_up.set_visible(self.choices.borrow().connections.is_empty());
+    }
+
+    fn show_activity(&self) {
+        let activity = self.session.activity();
+        self.widgets.progress.set_visible(activity.is_some());
+        if let Some(activity) = &activity {
+            self.widgets.status.set_text(&activity_text(activity));
+            self.widgets.dots.set_visible(*activity != Activity::AwaitingApproval);
+        }
+        let running = activity.is_some();
+        self.widgets.send.set_icon_name(if running { "media-playback-stop-symbolic" } else { "go-up-symbolic" });
+        self.widgets.send.set_tooltip_text(Some(if running { "Stop" } else { "Send" }));
+        self.update_send();
+    }
+
+    fn update_send(&self) {
+        let buffer = self.widgets.input.buffer();
+        let written = !buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).trim().is_empty();
+        let ready = !self.choices.borrow().connections.is_empty();
+        self.widgets.send.set_sensitive(self.session.is_running() || (written && ready));
+    }
+
+    fn show_choices(&self) {
+        self.refreshing.set(true);
+        let connections = self.session.service().connections();
+        let selection = self.session.selection();
+        let chosen: Option<&StoredConnection> =
+            connections.iter().find(|stored| Some(&stored.connection.id) == selection.connection.as_ref());
+        let model = chosen.and_then(|stored| selection.model_id(stored));
+        let mut models: Vec<String> = chosen.map(|stored| stored.models.iter().map(|model| model.id.clone()).collect()).unwrap_or_default();
+        if let Some(model) = &model
+            && !models.contains(model)
+        {
+            models.insert(0, model.clone());
+        }
+        let levels = chosen.and_then(|stored| selection.model_info(stored)).map(|info| info.reasoning_levels.clone()).unwrap_or_default();
+
+        let fill = |drop: &gtk::DropDown, names: &[&str], selected: Option<usize>| {
+            drop.set_model(Some(&gtk::StringList::new(names)));
+            drop.set_selected(selected.and_then(|index| u32::try_from(index).ok()).unwrap_or(0));
+            drop.set_sensitive(!names.is_empty());
+        };
+        let titles: Vec<String> = connections.iter().map(|stored| stored.connection.title()).collect();
+        let ids: Vec<String> = connections.iter().map(|stored| stored.connection.id.clone()).collect();
+        let connection_at = selection.connection.as_ref().and_then(|id| ids.iter().position(|other| other == id));
+        fill(&self.widgets.connection, &titles.iter().map(String::as_str).collect::<Vec<_>>(), connection_at);
+        let model_at = model.as_ref().and_then(|model| models.iter().position(|other| other == model));
+        fill(&self.widgets.model, &models.iter().map(String::as_str).collect::<Vec<_>>(), model_at);
+        let mut names = vec![DEFAULT_REASONING];
+        names.extend(levels.iter().map(|level| level.label()));
+        let level_at = selection.reasoning.and_then(|level| levels.iter().position(|other| *other == level)).map(|index| index + 1);
+        fill(&self.widgets.reasoning, &names, level_at);
+        self.widgets.reasoning.set_sensitive(!levels.is_empty());
+
+        self.model_action.set_state(&model.unwrap_or_default().to_variant());
+        self.reasoning_action.set_state(&selection.reasoning.map_or("", ReasoningLevel::id).to_variant());
+        self.thinking_action.set_state(&selection.show_thinking.to_variant());
+        *self.choices.borrow_mut() = Choices { connections: ids, models, levels };
+        self.refreshing.set(false);
+        self.show_overflow();
+        self.show_empty();
+        self.update_send();
+    }
+
+    /// The overflow menu holds what no longer fits beside it, and the rest.
+    fn show_overflow(&self) {
+        let menu = gio::Menu::new();
+        let choices = self.choices.borrow();
+        if !self.widgets.model.is_visible() && !choices.models.is_empty() {
+            let models = gio::Menu::new();
+            for model in &choices.models {
+                let item = gio::MenuItem::new(Some(model), None);
+                item.set_action_and_target_value(Some("chat.model"), Some(&model.to_variant()));
+                models.append_item(&item);
+            }
+            menu.append_submenu(Some("Model"), &models);
+        }
+        if !self.widgets.reasoning.is_visible() && !choices.levels.is_empty() {
+            let levels = gio::Menu::new();
+            for (id, name) in std::iter::once(("", DEFAULT_REASONING)).chain(choices.levels.iter().map(|level| (level.id(), level.label()))) {
+                let item = gio::MenuItem::new(Some(name), None);
+                item.set_action_and_target_value(Some("chat.reasoning"), Some(&id.to_variant()));
+                levels.append_item(&item);
+            }
+            menu.append_submenu(Some("Reasoning Level"), &levels);
+        }
+        menu.append(Some("Show Thinking"), Some("chat.thinking"));
+        self.widgets.overflow.set_menu_model(Some(&menu));
+    }
+
+    fn send_or_stop(&self) {
+        if self.session.is_running() {
+            self.session.stop();
+            return;
+        }
+        let buffer = self.widgets.input.buffer();
+        let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).to_string();
+        if self.session.send(&text) {
+            buffer.set_text("");
+        }
+    }
+}
+
+fn typing_dots() -> gtk::Box {
+    let bubble = gtk::Box::builder().spacing(4).css_classes(["ai-typing"]).valign(gtk::Align::Center).build();
+    for class in ["first", "second", "third"] {
+        bubble.append(&gtk::Box::builder().css_classes(["ai-dot", class]).valign(gtk::Align::Center).build());
+    }
+    bubble
+}
+
+/// Builds the panel. `close` hides it; `open_settings` shows the assistant's section of Preferences.
+pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc<dyn Fn()>) -> gtk::Widget {
+    super::style::install();
+    let header = gtk::Box::builder().spacing(4).margin_top(6).margin_bottom(6).margin_start(12).margin_end(6).build();
+    header.append(&gtk::Label::builder().label("Assistant").xalign(0.0).hexpand(true).css_classes(["heading"]).build());
+    let fresh = gtk::Button::builder().icon_name("chat-message-new-symbolic").tooltip_text("New Conversation").css_classes(["flat"]).build();
+    let shut = gtk::Button::builder().icon_name("window-close-symbolic").tooltip_text("Close").css_classes(["flat"]).build();
+    header.append(&fresh);
+    header.append(&shut);
+
+    let empty = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).valign(gtk::Align::Center).vexpand(true).build();
+    empty.append(&gtk::Label::builder().label("How can I help?").wrap(true).justify(gtk::Justification::Center).css_classes(["title-3"]).build());
+    empty.append(&gtk::Label::builder().label(super::PRIVACY_SHORT).wrap(true).justify(gtk::Justification::Center).css_classes(["dim-label", "caption"]).build());
+    let set_up = gtk::Button::builder().label("Add a Provider").halign(gtk::Align::Center).css_classes(["suggested-action", "pill"]).build();
+    empty.append(&set_up);
+
+    let items = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    let dots = typing_dots();
+    let status = gtk::Label::builder().ellipsize(pango::EllipsizeMode::End).css_classes(["ai-pill"]).build();
+    let progress = gtk::Box::builder().spacing(8).visible(false).build();
+    progress.append(&dots);
+    progress.append(&status);
+    let conversation = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).margin_top(12).margin_bottom(12).margin_start(12).margin_end(12).build();
+    conversation.append(&empty);
+    conversation.append(&items);
+    conversation.append(&progress);
+    let scrolled = gtk::ScrolledWindow::builder().child(&conversation).vexpand(true).hscrollbar_policy(gtk::PolicyType::Never).build();
+
+    let connection = chooser("Provider");
+    let model = chooser("Model");
+    let reasoning = chooser("Reasoning level");
+    let overflow = gtk::MenuButton::builder().icon_name("view-more-symbolic").tooltip_text("More").css_classes(["flat"]).build();
+    let choosers = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    choosers.append(&connection);
+    choosers.append(&model);
+    choosers.append(&reasoning);
+    choosers.append(&overflow);
+
+    let input = gtk::TextView::builder().wrap_mode(gtk::WrapMode::WordChar).top_margin(8).bottom_margin(8).left_margin(8).right_margin(8).accepts_tab(false).build();
+    input.update_property(&[gtk::accessible::Property::Label("Message to the assistant")]);
+    // Grows with what is written, up to a point.
+    let writing = gtk::ScrolledWindow::builder().child(&input).propagate_natural_height(true).max_content_height(180).hexpand(true).hscrollbar_policy(gtk::PolicyType::Never).css_classes(["ai-input"]).build();
+    let send = gtk::Button::builder().valign(gtk::Align::End).css_classes(["suggested-action", "circular"]).build();
+    let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    line.append(&writing);
+    line.append(&send);
+    let composer = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).margin_top(8).margin_bottom(8).margin_start(8).margin_end(8).build();
+    composer.append(&choosers);
+    composer.append(&line);
+
+    let column = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["background", "ai-panel"]).build();
+    column.append(&header);
+    column.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    column.append(&scrolled);
+    column.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    column.append(&composer);
+
+    let actions_group = gio::SimpleActionGroup::new();
+    let model_action = gio::SimpleAction::new_stateful("model", Some(glib::VariantTy::STRING), &"".to_variant());
+    let reasoning_action = gio::SimpleAction::new_stateful("reasoning", Some(glib::VariantTy::STRING), &"".to_variant());
+    let thinking_action = gio::SimpleAction::new_stateful("thinking", None, &false.to_variant());
+    for action in [&model_action, &reasoning_action, &thinking_action] {
+        actions_group.add_action(action);
+    }
+    column.insert_action_group("chat", Some(&actions_group));
+
+    let panel = Rc::new(Panel {
+        session: session.clone(),
+        widgets: Widgets { items, scrolled: scrolled.clone(), empty, set_up: set_up.clone(), progress, dots, status, connection, model: model.clone(), reasoning: reasoning.clone(), overflow, input: input.clone(), send: send.clone() },
+        views: RefCell::default(),
+        actions: RefCell::new(None),
+        choices: RefCell::default(),
+        refreshing: Cell::new(false),
+        follow: Cell::new(true),
+        model_action: model_action.clone(),
+        reasoning_action: reasoning_action.clone(),
+        thinking_action: thinking_action.clone(),
+    });
+    *panel.actions.borrow_mut() = Some(Rc::new(Actions {
+        decide: {
+            let session = session.clone();
+            Rc::new(move |id, approved| session.decide(id, approved))
+        },
+        continue_turn: {
+            let session = session.clone();
+            Rc::new(move || {
+                session.send("Continue.");
+            })
+        },
+        open_link: {
+            let session = session.clone();
+            Rc::new(move |target| session.toolbox().open_link(target))
+        },
+    }));
+
+    let adjustment = scrolled.vadjustment();
+    adjustment.connect_value_changed({
+        let panel = Rc::downgrade(&panel);
+        move |adjustment| {
+            if let Some(panel) = panel.upgrade() {
+                panel.follow.set(adjustment.value() + adjustment.page_size() >= adjustment.upper() - 24.0);
+            }
+        }
+    });
+    adjustment.connect_changed({
+        let panel = Rc::downgrade(&panel);
+        move |_| {
+            if let Some(panel) = panel.upgrade()
+                && panel.follow.get()
+                && !panel.approval_pending()
+            {
+                // The position is kept through the change of size before it is moved.
+                let panel = Rc::downgrade(&panel);
+                glib::idle_add_local_once(move || {
+                    if let Some(panel) = panel.upgrade() {
+                        panel.follow.set(true);
+                        panel.scroll_to_end();
+                    }
+                });
+            }
+        }
+    });
+
+    fresh.connect_clicked({
+        let (session, input) = (session.clone(), input.clone());
+        move |_| {
+            session.new_conversation();
+            input.grab_focus();
+        }
+    });
+    shut.connect_clicked(move |_| close());
+    set_up.connect_clicked(move |_| open_settings());
+    send.connect_clicked({
+        let panel = Rc::downgrade(&panel);
+        move |_| {
+            if let Some(panel) = panel.upgrade() {
+                panel.send_or_stop();
+            }
+        }
+    });
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    keys.connect_key_pressed({
+        let panel = Rc::downgrade(&panel);
+        move |_, key, _, modifiers| {
+            // Enter sends; with Shift it starts a new line.
+            if matches!(key, gdk::Key::Return | gdk::Key::KP_Enter) && !modifiers.contains(gdk::ModifierType::SHIFT_MASK) {
+                if let Some(panel) = panel.upgrade()
+                    && !panel.session.is_running()
+                {
+                    panel.send_or_stop();
+                }
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        }
+    });
+    input.add_controller(keys);
+    input.buffer().connect_changed({
+        let panel = Rc::downgrade(&panel);
+        move |_| {
+            if let Some(panel) = panel.upgrade() {
+                panel.update_send();
+            }
+        }
+    });
+
+    // Choices made in the drop downs.
+    let chose = |drop: &gtk::DropDown, apply: fn(&Rc<Panel>, usize)| {
+        let panel = Rc::downgrade(&panel);
+        drop.connect_selected_notify(move |drop| {
+            let Some(panel) = panel.upgrade().filter(|panel| !panel.refreshing.get()) else { return };
+            let index = drop.selected() as usize;
+            // After the drop down has finished, as applying replaces its list.
+            glib::idle_add_local_once(move || apply(&panel, index));
+        });
+    };
+    chose(&panel.widgets.connection, |panel, index| {
+        let id = panel.choices.borrow().connections.get(index).cloned();
+        if let Some(id) = id {
+            panel.session.choose_connection(&id);
+        }
+    });
+    chose(&panel.widgets.model, |panel, index| {
+        let model = panel.choices.borrow().models.get(index).cloned();
+        if model.is_some() {
+            panel.session.adjust(|selection| selection.model = model);
+        }
+    });
+    chose(&panel.widgets.reasoning, |panel, index| {
+        let level = index.checked_sub(1).and_then(|index| panel.choices.borrow().levels.get(index).copied());
+        panel.session.adjust(|selection| selection.reasoning = level);
+    });
+    model_action.connect_activate({
+        let session = session.clone();
+        move |_, target| {
+            if let Some(model) = target.and_then(glib::Variant::str) {
+                let model = model.to_owned();
+                session.adjust(|selection| selection.model = Some(model));
+            }
+        }
+    });
+    reasoning_action.connect_activate({
+        let session = session.clone();
+        move |_, target| {
+            if let Some(id) = target.and_then(glib::Variant::str) {
+                let level = ReasoningLevel::from_id(id);
+                session.adjust(|selection| selection.reasoning = level);
+            }
+        }
+    });
+    thinking_action.connect_activate({
+        let session = session.clone();
+        move |_, _| session.adjust(|selection| selection.show_thinking = !selection.show_thinking)
+    });
+    for drop in [&model, &reasoning] {
+        let panel = Rc::downgrade(&panel);
+        drop.connect_visible_notify(move |_| {
+            if let Some(panel) = panel.upgrade() {
+                panel.show_overflow();
+            }
+        });
+    }
+
+    session.set_listener({
+        // The session lives as long as the panel does, and keeps it.
+        let panel = panel.clone();
+        move |update| panel.update(update)
+    });
+    let listener: Rc<dyn Fn()> = {
+        let session = session.clone();
+        Rc::new(move || {
+            let session = session.clone();
+            glib::idle_add_local_once(move || session.connections_changed());
+        })
+    };
+    session.service().listen(&listener);
+    column.connect_destroy(move |_| {
+        let _ = &listener;
+    });
+    panel.show_choices();
+    panel.show_activity();
+
+    let bin = adw::BreakpointBin::builder().child(&column).width_request(MIN_WIDTH).height_request(240).build();
+    let narrow = |width: f64, hidden: &[&gtk::DropDown]| {
+        let breakpoint = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+            adw::BreakpointConditionLengthType::MaxWidth,
+            width,
+            adw::LengthUnit::Px,
+        ));
+        for drop in hidden {
+            breakpoint.add_setter(*drop, "visible", Some(&false.to_value()));
+        }
+        bin.add_breakpoint(breakpoint);
+    };
+    // The later one wins where both apply.
+    narrow(HIDE_REASONING_BELOW, &[&reasoning]);
+    narrow(HIDE_MODEL_BELOW, &[&reasoning, &model]);
+    bin.upcast()
+}

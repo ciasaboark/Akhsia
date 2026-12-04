@@ -38,6 +38,26 @@ impl Section {
 }
 
 thread_local! {
+    /// A section asked for by name, to show when the window is next presented.
+    static REQUESTED_SECTION: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// Shows a section by its title in the window that is open.
+    static SELECTOR: RefCell<Option<Rc<dyn Fn(&str)>>> = const { RefCell::new(None) };
+}
+
+/// Has the window show the section titled `title` the next time it is presented.
+pub(crate) fn request_section(title: &str) {
+    REQUESTED_SECTION.with(|requested| *requested.borrow_mut() = Some(title.to_owned()));
+}
+
+fn show_requested_section() {
+    let requested = REQUESTED_SECTION.with(|requested| requested.borrow_mut().take());
+    let selector = SELECTOR.with(|selector| selector.borrow().clone());
+    if let (Some(title), Some(select)) = (requested, selector) {
+        select(&title);
+    }
+}
+
+thread_local! {
     /// The section that was showing when the window was last closed, so that it opens there again.
     static LAST_SECTION: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
 }
@@ -103,6 +123,7 @@ pub(crate) fn show_preferences_window<F>(
     let application=relm4::main_application();
     if let Some(window)=application.windows().into_iter().find(|window|window.widget_name()=="akhsia-preferences") {
         window.present();
+        show_requested_section();
         return;
     }
     let on_change: OnChange = Rc::new(on_change);
@@ -151,6 +172,7 @@ pub(crate) fn show_preferences_window<F>(
     }
     dialog.add_controller(keys);
     dialog.present();
+    show_requested_section();
 }
 
 /// Builds the list of sections beside the page of the one that is chosen.
@@ -239,6 +261,16 @@ fn build_split_view(sections: &[Section]) -> adw::NavigationSplitView {
                 LAST_SECTION.with(|last| last.set(row.index()));
             }
         }
+    });
+    SELECTOR.with(|selector| {
+        let (list, split) = (list.downgrade(), split.downgrade());
+        let titles: Vec<String> = sections.iter().map(Section::title).collect();
+        *selector.borrow_mut() = Some(Rc::new(move |title: &str| {
+            let (Some(list), Some(split)) = (list.upgrade(), split.upgrade()) else { return };
+            let Some(index) = titles.iter().position(|other| other == title).and_then(|index| i32::try_from(index).ok()) else { return };
+            list.select_row(list.row_at_index(index).as_ref());
+            split.set_show_content(true);
+        }));
     });
     // A section that was picked shows its page when only one of the two fits.
     list.connect_row_activated({

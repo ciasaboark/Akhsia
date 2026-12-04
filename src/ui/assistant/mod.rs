@@ -1,7 +1,13 @@
 //! The windows of the optional AI assistant.
 
+mod approval_card;
 mod connection_draft;
 mod connection_window;
+mod diff;
+pub(crate) mod dock;
+mod items;
+mod markdown;
+mod panel;
 pub(crate) mod settings_page;
 mod style;
 
