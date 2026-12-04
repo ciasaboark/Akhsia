@@ -1,0 +1,21 @@
+[package]
+name = "akhsia-ai"
+version = "0.1.0"
+edition = "2024"
+license = "BSD-3-Clause"
+description = "AI assistant core: providers, tools and the turn loop"
+
+# Nothing here may depend on GTK, the application database or the application's own types. The application plugs in
+# through the traits of this crate.
+[dependencies]
+async-trait = "0.1"
+chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "stream"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["sync", "time", "macros"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["sync", "time", "macros", "rt-multi-thread", "net", "io-util"] }

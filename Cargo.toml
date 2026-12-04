@@ -6,7 +6,7 @@ build = "build.rs"
 license = "BSD-3-Clause"
 
 [workspace]
-members = ["crates/akhsia-core", "crates/akhsia-thumbnail-windows"]
+members = ["crates/akhsia-ai", "crates/akhsia-core", "crates/akhsia-thumbnail-windows"]
 
 [features]
 portable_config = []
