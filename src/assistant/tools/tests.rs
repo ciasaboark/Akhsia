@@ -6,6 +6,7 @@ use super::fake::FakeApp;
 use super::changes;
 use super::*;
 use super::Change;
+use super::setting_keys;
 use crate::formatting::DataKind;
 use crate::state::{DataLoadStage, QueryResult, ResultCell, ResultColumn, ResultRow};
 use crate::assistant::toolbox::Toolbox;
@@ -195,7 +196,9 @@ fn nothing_about_the_assistant_or_analytics_can_be_named() {
 fn only_tools_that_read_run_without_approval() {
     let catalog = catalog();
     for spec in catalog.registry.specs() {
-        assert_eq!(spec.gated, spec.access != akhsia_ai::tools::Access::View || spec.reads_data, "{}", spec.name);
+        // Some of what only reads asks all the same: it shows more of the user's setup than names.
+        let asks = ["get_settings"].contains(&&*spec.name);
+        assert_eq!(spec.gated, spec.access != akhsia_ai::tools::Access::View || spec.reads_data || asks, "{}", spec.name);
         assert_eq!(spec.enabled_by_default, !spec.reads_data, "{}", spec.name);
         assert!(!spec.summary.is_empty() && !spec.instructions.is_empty());
         assert_eq!(spec.input_schema["type"], "object", "{}", spec.name);
@@ -519,4 +522,31 @@ fn a_run_is_over_when_nothing_is_loading() {
     let outcome = run_outcome(&bench.app.state, 1).unwrap().unwrap();
     assert_eq!((outcome["succeeded"].as_bool(), outcome["queries"][0]["rows"].as_u64()), (Some(true), Some(2)));
     assert!(!outcome.to_string().contains("north"));
+}
+
+#[test]
+fn every_listed_setting_can_be_read_and_written_back() {
+    let settings = crate::app_settings::AppSettings::default();
+    for setting in setting_keys::all() {
+        let value = crate::app_settings::preference_json(&settings, setting.key).unwrap_or_else(|| panic!("{}", setting.key));
+        crate::app_settings::with_preference_json(&settings, setting.key, &value).unwrap_or_else(|error| panic!("{}: {error}", setting.key));
+    }
+}
+
+#[test]
+fn only_listed_settings_exist_and_changes_to_them_can_be_taken_back() {
+    let mut bench = Bench::new();
+    for hidden in ["analytics.enabled", "ai.assistant.enabled", "connection_profiles", "files.last_export_dir"] {
+        assert!(refusal(&mut bench, "get_settings", json!({"keys": [hidden]})).contains("no setting named"));
+        assert!(refusal(&mut bench, "edit_settings", json!({"values": {hidden: true}})).contains("no setting named"));
+    }
+    let read = json!({"keys": ["notifications.job_failed"]});
+    assert!(bench.prepare("get_settings", &read).unwrap().preview.is_some());
+    assert!(refusal(&mut bench, "edit_settings", json!({"values": {"notifications.job_failed": "often"}})).contains("not a value"));
+    assert!(refusal(&mut bench, "edit_settings", json!({"values": {"formats.numbers": {"colour": 1}}})).contains("colour"));
+    let changes = changed(bench.approved("edit_settings", json!({"values": {"notifications.job_failed": false, "reports.default_author.name": "Sam"}})));
+    assert!(!bench.app.state.settings.notifications.job_failed);
+    reverted(&mut bench, &changes);
+    assert!(bench.app.state.settings.notifications.job_failed);
+    assert_eq!(bench.app.state.settings.reports.default_author.name, "");
 }

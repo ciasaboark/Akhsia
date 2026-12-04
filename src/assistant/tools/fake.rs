@@ -64,6 +64,11 @@ impl AppAccess for FakeApp {
         Ok(())
     }
 
+    fn set_setting(&mut self, key: &str, value: &Value) -> Result<(), String> {
+        self.state.settings = crate::app_settings::with_preference_json(&self.state.settings, key, value)?.0;
+        Ok(())
+    }
+
     fn templates(&self) -> Vec<TemplateFacts> {
         self.templates.clone()
     }

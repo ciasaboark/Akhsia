@@ -766,8 +766,25 @@ impl PreferenceStore {
     }
 }
 
+/// One setting as it is written in the preferences file, found by its key.
+pub(crate) fn preference_json(settings: &AppSettings, key: &str) -> Option<serde_json::Value> {
+    let tree = serde_json::to_value(settings).ok()?;
+    tree.pointer(&format!("/{}", key.replace('.', "/"))).cloned()
+}
+
+/// The settings with one of them replaced by `value`, written as in the preferences file, together with the change
+/// that brings the saved settings there.
+pub(crate) fn with_preference_json(settings: &AppSettings, key: &str, value: &serde_json::Value) -> Result<(AppSettings, PreferenceValue), String> {
+    let mut tree = serde_json::to_value(settings).map_err(|error| error.to_string())?;
+    *tree.pointer_mut(&format!("/{}", key.replace('.', "/"))).ok_or("there is no such setting")? = value.clone();
+    let mut new: AppSettings = serde_json::from_value(tree).map_err(|error| error.to_string())?;
+    let change = get_preference_value(&new, key).ok_or("this setting cannot be changed")?;
+    // Some settings keep a value within bounds.
+    apply_preference_value(&mut new, key, change.clone())?;
+    Ok((new, change))
+}
+
 /// Returns one preference value from the typed settings tree.
-#[allow(dead_code)]
 fn get_preference_value(settings: &AppSettings, key: &str) -> Option<PreferenceValue> {
     match key {
         "scheduler.enabled" => Some(PreferenceValue::Bool(settings.scheduler.enabled)),

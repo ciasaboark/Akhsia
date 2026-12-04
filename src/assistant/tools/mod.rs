@@ -25,6 +25,7 @@ mod prompts;
 mod queries;
 mod reports;
 mod run;
+mod settings;
 pub(crate) mod setting_keys;
 
 pub(crate) use changes::{Change, Target};
@@ -81,6 +82,9 @@ pub(crate) trait AppAccess {
 
     /// Opens the export window of a report.
     fn export_report(&mut self, report_id: u64) -> Result<(), String>;
+
+    /// Changes one setting, given as it is written in the preferences file.
+    fn set_setting(&mut self, key: &str, value: &Value) -> Result<(), String>;
 
     fn templates(&self) -> Vec<TemplateFacts>;
 
@@ -435,6 +439,7 @@ pub(crate) fn all() -> Vec<Tool> {
     tools.extend(page_edits::tools());
     tools.extend(data::tools());
     tools.extend(run::tools());
+    tools.extend(settings::tools());
     tools.extend(app_info::tools());
     tools.extend(links::tools());
     tools

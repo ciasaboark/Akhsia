@@ -2368,33 +2368,12 @@ impl SimpleComponent for AppModel {
                 }
             }
             AppInput::PreferenceChanged { key, value } => {
-                if key == "scheduler.start_at_login" {
-                    if let PreferenceValue::Bool(enabled) = &value {
-                        if let Err(error) = crate::login_start::set_enabled(*enabled) {
-                            show_error_dialog(&self.shell_root_window(), "Login Startup", &error);
-                            return;
-                        }
-                    }
-                }
-                if let Err(error) = self.preference_store.set(&key, value) {
+                if let Err(error) = self.change_preference(&key, value) {
                     if key == "scheduler.start_at_login" {
-                        let _ = crate::login_start::set_enabled(
-                            self.state.settings.scheduler.start_at_login,
-                        );
+                        show_error_dialog(&self.shell_root_window(), "Login Startup", &error);
+                    } else {
+                        eprintln!("{error}");
                     }
-                    eprintln!("{error}");
-                } else {
-                    self.state.settings = self.preference_store.settings().clone();
-                    if key.starts_with("analytics.") {
-                        crate::crash_reporting::apply(&self.state.settings.analytics);
-                        crate::analytics::apply(&self.state.settings.analytics);
-                        if key == "analytics.enabled" {
-                            crate::analytics::settings_snapshot(&self.state.settings);
-                            crate::analytics::environment_snapshot();
-                        }
-                    }
-                    crate::formatting::set_app_formats(self.state.settings.formats.clone());
-                    self.sync_shell_state();
                 }
             }
             AppInput::InstallDesktopIntegration => match install_desktop_integration() {
@@ -2431,6 +2410,33 @@ impl SimpleComponent for AppModel {
 }
 
 impl AppModel {
+    /// Saves one changed preference and puts it into effect.
+    fn change_preference(&mut self, key: &str, value: PreferenceValue) -> Result<(), String> {
+        if key == "scheduler.start_at_login"
+            && let PreferenceValue::Bool(enabled) = &value
+        {
+            crate::login_start::set_enabled(*enabled)?;
+        }
+        if let Err(error) = self.preference_store.set(key, value) {
+            if key == "scheduler.start_at_login" {
+                let _ = crate::login_start::set_enabled(self.state.settings.scheduler.start_at_login);
+            }
+            return Err(error);
+        }
+        self.state.settings = self.preference_store.settings().clone();
+        if key.starts_with("analytics.") {
+            crate::crash_reporting::apply(&self.state.settings.analytics);
+            crate::analytics::apply(&self.state.settings.analytics);
+            if key == "analytics.enabled" {
+                crate::analytics::settings_snapshot(&self.state.settings);
+                crate::analytics::environment_snapshot();
+            }
+        }
+        crate::formatting::set_app_formats(self.state.settings.formats.clone());
+        self.sync_shell_state();
+        Ok(())
+    }
+
     /// Applies connection definition edits and immediately updates open reports.
     fn apply_connection_profile_updates(&mut self, connection_profiles: Vec<ConnectionProfile>) {
         let previous_profiles = self.state.connection_profiles.clone();

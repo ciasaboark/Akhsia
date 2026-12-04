@@ -34,9 +34,15 @@ pub(crate) enum Target {
     Prompt { run: String, report_id: u64, name: String, position: usize },
     /// One page set with its widgets.
     PageSet { run: String, report_id: u64, page_set_id: String, position: usize },
+    /// One setting of the app.
+    Setting { key: String },
 }
 
 impl Target {
+    pub(crate) fn setting(key: &str) -> Self {
+        Self::Setting { key: key.to_owned() }
+    }
+
     pub(crate) fn new_report() -> Self {
         Self::Report { run: this_run().to_owned(), report_id: 0 }
     }
@@ -234,6 +240,10 @@ pub(crate) fn read(app: &dyn AppAccess, target: &Target) -> Result<Option<Value>
             .as_ref()
             .and_then(|layout| PageSetValue::of(layout, page_set_id))
             .map(serde_json::to_value),
+        // A recorded change may name a setting this build does not offer.
+        Target::Setting { key } => super::setting_keys::find(key)
+            .and_then(|setting| crate::app_settings::preference_json(&app.state().settings, setting.key))
+            .map(Ok),
     };
     value.transpose().map_err(|_| String::from("The value cannot be recorded."))
 }
@@ -401,6 +411,10 @@ fn write(app: &mut dyn AppAccess, target: Target, value: Option<&Value>) -> Resu
             open_report(app, run, *report_id)?;
             let mut value: Option<PageSetValue> = value.map(parsed).transpose()?;
             app.edit_report(*report_id, &mut |report| write_page_set(report, page_set_id, *position, value.take()))?;
+        }
+        Target::Setting { key } => {
+            super::setting_keys::find(key).ok_or("There is no such setting.")?;
+            app.set_setting(key, value.ok_or("A setting cannot be removed.")?)?;
         }
     }
     Ok(target)

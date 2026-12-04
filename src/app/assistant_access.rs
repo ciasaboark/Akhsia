@@ -159,6 +159,11 @@ impl AppAccess for MainWindow<'_> {
         Ok(())
     }
 
+    fn set_setting(&mut self, key: &str, value: &Value) -> Result<(), String> {
+        let (_, change) = crate::app_settings::with_preference_json(&self.model.state.settings, key, value)?;
+        self.model.change_preference(key, change)
+    }
+
     fn templates(&self) -> Vec<TemplateFacts> {
         let Ok(catalog) = crate::template_catalog::current() else { return Vec::new() };
         let open = crate::ui::template_editor_window::open_template_ids();
