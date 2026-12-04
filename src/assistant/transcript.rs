@@ -1,0 +1,182 @@
+//! What the chat shows, built up from the events of a conversation. Text is added to the current block as it arrives.
+
+use akhsia_ai::agent::{CallStatus, Preview};
+use akhsia_ai::model::ToolCall;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NoticeKind {
+    Information,
+    Warning,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum ApprovalState {
+    Pending,
+    Approved,
+    Denied,
+    /// Approved, and then it did not work.
+    ApprovedButFailed,
+    Expired,
+    Cancelled,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Item {
+    User(String),
+    Thinking(String),
+    Response(String),
+    Tool { call: ToolCall, outcome: Option<(CallStatus, String)> },
+    Approval { call: ToolCall, preview: Preview, state: ApprovalState },
+    Notice { kind: NoticeKind, text: String },
+    /// A failure, shortly and in full.
+    Error { short: String, full: String },
+    /// A limit on tool calls was reached.
+    Continue(String),
+}
+
+/// Which item a change touched.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Change {
+    Added(usize),
+    Updated(usize),
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Transcript {
+    items: Vec<Item>,
+    /// The items that further text is added to.
+    thinking: Option<usize>,
+    response: Option<usize>,
+}
+
+impl Transcript {
+    pub(crate) fn items(&self) -> &[Item] {
+        &self.items
+    }
+
+    pub(crate) fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Ends the current thinking and response blocks, so that what comes next starts new ones.
+    pub(crate) fn close_blocks(&mut self) {
+        self.thinking = None;
+        self.response = None;
+    }
+
+    pub(crate) fn push(&mut self, item: Item) -> Change {
+        self.close_blocks();
+        self.items.push(item);
+        Change::Added(self.items.len() - 1)
+    }
+
+    pub(crate) fn add_thinking(&mut self, delta: &str) -> Change {
+        if let Some(index) = self.thinking
+            && let Some(Item::Thinking(text)) = self.items.get_mut(index)
+        {
+            text.push_str(delta);
+            return Change::Updated(index);
+        }
+        let change = self.push(Item::Thinking(delta.to_owned()));
+        self.thinking = Some(self.items.len() - 1);
+        change
+    }
+
+    pub(crate) fn add_response(&mut self, delta: &str) -> Change {
+        if let Some(index) = self.response
+            && let Some(Item::Response(text)) = self.items.get_mut(index)
+        {
+            text.push_str(delta);
+            return Change::Updated(index);
+        }
+        let change = self.push(Item::Response(delta.to_owned()));
+        self.response = Some(self.items.len() - 1);
+        change
+    }
+
+    fn find(&self, matches: impl Fn(&Item) -> bool) -> Option<usize> {
+        self.items.iter().rposition(matches)
+    }
+
+    pub(crate) fn tool_requested(&mut self, call: ToolCall) -> Change {
+        self.push(Item::Tool { call, outcome: None })
+    }
+
+    /// Records how a call ended on its pill, and on its approval card when it had one.
+    pub(crate) fn tool_finished(&mut self, call: &ToolCall, status: CallStatus, detail: &str) -> Vec<Change> {
+        let mut changes = Vec::new();
+        if let Some(index) = self.find(|item| matches!(item, Item::Tool { call: shown, .. } if shown.id == call.id))
+            && let Some(Item::Tool { outcome, .. }) = self.items.get_mut(index)
+        {
+            *outcome = Some((status, detail.to_owned()));
+            changes.push(Change::Updated(index));
+        }
+        if let Some(index) = self.find(|item| matches!(item, Item::Approval { call: shown, .. } if shown.id == call.id))
+            && let Some(Item::Approval { state, .. }) = self.items.get_mut(index)
+        {
+            let next = match (status, &state) {
+                (CallStatus::Failed, ApprovalState::Approved) => Some(ApprovalState::ApprovedButFailed),
+                (CallStatus::Expired, _) => Some(ApprovalState::Expired),
+                (CallStatus::Cancelled, ApprovalState::Pending | ApprovalState::Approved) => Some(ApprovalState::Cancelled),
+                _ => None,
+            };
+            if let Some(next) = next {
+                *state = next;
+                changes.push(Change::Updated(index));
+            }
+        }
+        changes
+    }
+
+    /// Records the user's answer on a card.
+    pub(crate) fn decided(&mut self, call_id: &str, approved: bool) -> Option<Change> {
+        let index = self.find(|item| matches!(item, Item::Approval { call, .. } if call.id == call_id))?;
+        match self.items.get_mut(index) {
+            Some(Item::Approval { state, .. }) if *state == ApprovalState::Pending => {
+                *state = if approved { ApprovalState::Approved } else { ApprovalState::Denied };
+                Some(Change::Updated(index))
+            }
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn call() -> ToolCall {
+        ToolCall { id: "1".into(), name: "edit_query".into(), input: serde_json::json!({}) }
+    }
+
+    #[test]
+    fn text_joins_the_current_block_until_something_else_comes() {
+        let mut transcript = Transcript::default();
+        assert_eq!(transcript.add_thinking("Hm"), Change::Added(0));
+        assert_eq!(transcript.add_thinking("m"), Change::Updated(0));
+        assert_eq!(transcript.add_response("Hel"), Change::Added(1));
+        assert_eq!(transcript.add_response("lo"), Change::Updated(1));
+        transcript.tool_requested(call());
+        assert_eq!(transcript.add_response("Next"), Change::Added(3));
+        assert_eq!(transcript.items()[1], Item::Response("Hello".into()));
+    }
+
+    #[test]
+    fn a_card_follows_what_became_of_its_call() {
+        let mut transcript = Transcript::default();
+        transcript.tool_requested(call());
+        let preview = Preview {
+            title: "Allow query edit?".into(),
+            description: Vec::new(),
+            details: Vec::new(),
+            warnings: Vec::new(),
+            approve_label: "Allow Query Edit".into(),
+            destructive: false,
+        };
+        transcript.push(Item::Approval { call: call(), preview, state: ApprovalState::Pending });
+        assert_eq!(transcript.decided("1", true), Some(Change::Updated(1)));
+        assert_eq!(transcript.decided("1", false), None, "an answer is given once");
+        assert_eq!(transcript.tool_finished(&call(), CallStatus::Failed, "no").len(), 2);
+        assert!(matches!(&transcript.items()[1], Item::Approval { state: ApprovalState::ApprovedButFailed, .. }));
+    }
+}

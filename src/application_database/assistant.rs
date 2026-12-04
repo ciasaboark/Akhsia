@@ -95,6 +95,9 @@ pub(crate) struct AssistantPreferences {
     /// The connection and model used after a restart.
     pub(crate) preferred_connection: Option<String>,
     pub(crate) preferred_model: Option<String>,
+    /// What was used last, for the next start when nothing is preferred.
+    pub(crate) last_connection: Option<String>,
+    pub(crate) last_model: Option<String>,
     pub(crate) calls: CallLimits,
     pub(crate) tools: ToolSwitches,
 }

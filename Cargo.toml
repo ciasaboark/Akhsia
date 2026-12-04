@@ -20,6 +20,7 @@ path = "src/bin/akhsia_thumbnailer.rs"
 [dependencies]
 akhsia-ai = { path = "crates/akhsia-ai" }
 akhsia-core = { path = "crates/akhsia-core" }
+async-trait = "0.1"
 # Local sockets (a named pipe on Windows, a Unix socket elsewhere): a second launch hands its files to the first.
 interprocess = "2"
 cfb = "0.10"

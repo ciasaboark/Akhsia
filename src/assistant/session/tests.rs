@@ -1,0 +1,173 @@
+use std::time::{Duration, Instant};
+
+use akhsia_ai::agent::Span;
+use akhsia_ai::connection::{Connection, ConnectionKind};
+use akhsia_ai::scripted::{ScriptedProvider, Step};
+use akhsia_ai::tools::{Access, Area, Registry, ToolSpec};
+use serde_json::json;
+
+use super::*;
+use crate::application_database::assistant::AuditFilter;
+use crate::assistant::service::ProviderFactory;
+use crate::assistant::toolbox::Executing;
+
+/// A provider that plays the same script however often it is made.
+#[derive(Clone)]
+struct Shared(Arc<ScriptedProvider>);
+
+#[async_trait]
+impl akhsia_ai::provider::Provider for Shared {
+    fn origin(&self) -> String {
+        self.0.origin()
+    }
+    async fn list_models(&self) -> Result<Vec<akhsia_ai::provider::ModelInfo>, ProviderError> {
+        self.0.list_models().await
+    }
+    async fn stream(
+        &self,
+        request: akhsia_ai::provider::Request,
+        events: &mut akhsia_ai::provider::EventSink<'_>,
+    ) -> Result<akhsia_ai::provider::Response, ProviderError> {
+        self.0.stream(request, events).await
+    }
+}
+
+struct Tools {
+    registry: Arc<Registry>,
+    executed: RefCell<Vec<String>>,
+}
+
+impl Toolbox for Tools {
+    fn registry(&self) -> Arc<Registry> {
+        self.registry.clone()
+    }
+    fn app_context(&self) -> String {
+        "No reports are open.".to_owned()
+    }
+    fn prepare(&self, _: &ToolCall) -> Result<Prepared, String> {
+        Ok(Prepared {
+            preview: Some(Preview {
+                title: "Allow it?".into(),
+                description: vec![Span::Text("Does it.".into())],
+                details: Vec::new(),
+                warnings: Vec::new(),
+                approve_label: "Allow".into(),
+                destructive: false,
+            }),
+            ticket: json!(null),
+        })
+    }
+    fn execute(&self, call: ToolCall, _: Prepared) -> Executing {
+        self.executed.borrow_mut().push(call.name);
+        Box::pin(async { Execution::done("did it") })
+    }
+}
+
+struct Fixture {
+    directory: std::path::PathBuf,
+    context: glib::MainContext,
+    session: ChatSession,
+    provider: Arc<ScriptedProvider>,
+    tools: Rc<Tools>,
+}
+
+impl Fixture {
+    fn new(steps: Vec<Step>) -> Self {
+        let directory = std::env::temp_dir().join(format!("akhsia-assistant-session-{}", uuid::Uuid::new_v4()));
+        let provider = Arc::new(ScriptedProvider::new(steps));
+        let factory: ProviderFactory = {
+            let provider = provider.clone();
+            Arc::new(move |_, _| Box::new(Shared(provider.clone())))
+        };
+        let service = AssistantService::for_test(&directory, factory);
+        service.save_connection(&Connection::new("a", ConnectionKind::Ollama, "Test"), None).unwrap();
+        service.update_preferences(|preferences| preferences.enabled = true).unwrap();
+        let spec = ToolSpec::action("do_it", Area::Reports, Access::Edit, "Does it.", "Does it.", json!({"type": "object"}));
+        let tools = Rc::new(Tools { registry: Arc::new(Registry::new(vec![spec])), executed: RefCell::default() });
+        let session = ChatSession::new(service, tools.clone());
+        Self { directory, context: glib::MainContext::new(), session, provider, tools }
+    }
+
+    fn send(&self, text: &str) {
+        self.context.with_thread_default(|| assert!(self.session.send(text))).unwrap();
+    }
+
+    /// Runs the context until `done`, answering as the GTK thread would.
+    fn wait_until(&self, done: impl Fn(&ChatSession) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        self.context
+            .with_thread_default(|| {
+                while !done(&self.session) {
+                    assert!(Instant::now() < deadline, "the turn did not get there");
+                    if !self.context.iteration(false) {
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                }
+            })
+            .unwrap();
+    }
+
+    fn items(&self) -> Vec<Item> {
+        (0..self.session.item_count()).filter_map(|index| self.session.item(index)).collect()
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.directory);
+    }
+}
+
+#[test]
+fn a_message_is_answered_and_recorded() {
+    let fixture = Fixture::new(vec![Step::text("Hello there")]);
+    fixture.send("Hi");
+    fixture.wait_until(|session| !session.is_running());
+    assert_eq!(fixture.items(), vec![Item::User("Hi".into()), Item::Response("Hello there".into())]);
+    let sent = fixture.provider.requests()[0].messages[0].text();
+    assert_eq!(sent, "<app_context>\nNo reports are open.\n</app_context>\nHi");
+    let service = fixture.session.service();
+    let records = service
+        .block(async { service.database().lock().await.ai_audit(&AuditFilter { limit: 10, ..AuditFilter::default() }).await })
+        .unwrap();
+    let mut events: Vec<&str> = records.iter().map(|record| record.event.as_str()).collect();
+    events.reverse();
+    assert_eq!(events, ["user", "context", "assistant"]);
+    assert!(service.preferences().last_connection.is_some());
+}
+
+#[test]
+fn a_gated_call_waits_for_the_answer() {
+    for approved in [true, false] {
+        let fixture = Fixture::new(vec![Step::calls(&[("do_it", json!({}))]), Step::text("Finished")]);
+        fixture.send("Do it");
+        fixture.wait_until(|session| session.activity() == Some(Activity::AwaitingApproval) && session.item_count() == 3);
+        assert!(fixture.tools.executed.borrow().is_empty());
+        let Some(Item::Approval { call, .. }) = fixture.session.item(2) else { panic!("no card") };
+        fixture.session.decide(&call.id, approved);
+        fixture.wait_until(|session| !session.is_running());
+        assert_eq!(fixture.tools.executed.borrow().len(), usize::from(approved));
+        let expected = if approved { ApprovalState::Approved } else { ApprovalState::Denied };
+        assert!(matches!(fixture.session.item(2), Some(Item::Approval { state, .. }) if state == expected));
+        assert_eq!(fixture.items().last(), Some(&Item::Response("Finished".into())));
+    }
+}
+
+#[test]
+fn stopping_ends_a_turn_and_a_new_conversation_empties_it() {
+    let fixture = Fixture::new(vec![Step::Hang]);
+    fixture.send("Hi");
+    fixture.session.stop();
+    fixture.wait_until(|session| !session.is_running());
+    assert!(matches!(fixture.items().last(), Some(Item::Notice { .. })));
+    fixture.session.new_conversation();
+    assert_eq!(fixture.session.item_count(), 0);
+}
+
+#[test]
+fn nothing_is_sent_while_the_assistant_is_off() {
+    let fixture = Fixture::new(Vec::new());
+    fixture.session.service().update_preferences(|preferences| preferences.enabled = false).unwrap();
+    assert!(!fixture.session.send("Hi"));
+    assert!(fixture.provider.requests().is_empty());
+}
