@@ -33,6 +33,10 @@ use crate::ui::workspace::page_layout::common::watermark::{
 use crate::ui::workspace::page_layout::renderer::pdf::{
     PdfExportError, current_date_text, current_generated_date_text, page_size_points,
 };
+use crate::ui::workspace::page_layout::renderer::redaction::{self, Align, Content, Treatment};
+
+mod table_preview;
+pub(crate) use table_preview::{TableMetrics, draw_result_table, measure_result_table};
 use crate::ui::workspace::page_layout::renderer::render_plan::{
     PageRenderPageV1, PageRenderPlanV1, PageRenderWidgetKindV1, PageRenderWidgetV1,
 };
@@ -523,9 +527,48 @@ fn make_cell_layout(context: &pango::Context, style: &TextStyleV1, wrap: bool) -
 }
 
 /// Draws text with a prepared layout, clipped and vertically centered in a cell.
-fn draw_cell_text(cr: &cairo::Context, layout: &pango::Layout, text: &str, color: Rgba, rect: PointRect, wrap: bool) {
+///
+/// A preview that is being drawn under a redaction policy shows a placeholder bar of the same width in place of the
+/// text, or nothing, as the policy says for `content`.
+fn draw_cell_text(
+    cr: &cairo::Context,
+    layout: &pango::Layout,
+    text: &str,
+    color: Rgba,
+    rect: PointRect,
+    wrap: bool,
+    content: Content,
+) {
     if text.is_empty() || rect.width <= 0.0 {
         return;
+    }
+    match redaction::treatment(content) {
+        Treatment::Show => {}
+        Treatment::Hide => return,
+        Treatment::Skeleton => {
+            // The text is measured on one line, as wide as it is, and only then is the bar drawn.
+            layout.set_text(text);
+            layout.set_width(-1);
+            layout.set_height(-1);
+            let (_, logical) = layout.extents();
+            let align = match layout.alignment() {
+                pango::Alignment::Right => Align::Right,
+                pango::Alignment::Center => Align::Center,
+                _ => Align::Left,
+            };
+            if let Some(bar) = redaction::skeleton_bar(
+                rect.x,
+                rect.y,
+                rect.width,
+                rect.height,
+                f64::from(logical.width()) / f64::from(pango::SCALE),
+                f64::from(logical.height()) / f64::from(pango::SCALE),
+                align,
+            ) {
+                redaction::draw_bar(cr, bar);
+            }
+            return;
+        }
     }
     layout.set_text(text);
     // A wrapping layout may use as many lines as fit the cell; otherwise it stays on one line.
@@ -610,6 +653,7 @@ fn draw_query_table(
                 ..cell
             },
             true,
+            Content::HeaderCell,
         );
         cursor_x += width + fit.per_column;
     }
@@ -661,6 +705,7 @@ fn draw_query_table(
                     ..cell
                 },
                 true,
+                Content::BodyCell,
             );
             cell_x += width + fit.per_column;
         }
@@ -1015,15 +1060,21 @@ pub(crate) fn draw_page(cr: &cairo::Context, plan: &PageRenderPlanV1, page: &Pag
             (PageRenderWidgetKindV1::Watermark, PageObjectKindV1::Watermark(watermark)) => {
                 draw_watermark(cr, &context, watermark, &widget.bounds);
             }
-            (PageRenderWidgetKindV1::Chart, PageObjectKindV1::Chart(chart)) => {
-                super::chart_draw::draw_chart(
+            (PageRenderWidgetKindV1::Chart, PageObjectKindV1::Chart(chart)) => match redaction::treatment(Content::Chart) {
+                Treatment::Show => super::chart_draw::draw_chart(
                     cr,
                     &widget.bounds,
                     chart,
                     super::chart_draw::ChartDrawQuality::Exact,
                     &|key| plan.query_results_by_query_id.get(key),
-                );
-            }
+                ),
+                // A chart's shape is its data, so the placeholder does not follow it.
+                Treatment::Skeleton => {
+                    let rect = rect_points(&widget.bounds);
+                    redaction::draw_chart_skeleton(cr, rect.x, rect.y, rect.width, rect.height);
+                }
+                Treatment::Hide => {}
+            },
             (PageRenderWidgetKindV1::QueryTable, PageObjectKindV1::QueryTable(table)) => {
                 draw_query_table(
                     cr,

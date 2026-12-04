@@ -85,7 +85,13 @@ fn write_uninstall_file_list(stage_dir: &Path, include_path: &Path) -> Result<()
     files.sort();
     // Deepest directories first so each empty directory can be removed safely.
     directories.sort_by_key(|path| std::cmp::Reverse(path.components().count()));
-    let mut contents = String::from("!macro AkhsiaDeleteInstalledFiles\n");
+    // The version of the program, for the installer to show in Settings and on the setup file.
+    let mut contents = format!(
+        "!define AKHSIA_VERSION \"{}\"\n!define AKHSIA_VERSION_NUMERIC \"{}\"\n",
+        env!("CARGO_PKG_VERSION"),
+        numeric_version(env!("CARGO_PKG_VERSION"))
+    );
+    contents.push_str("!macro AkhsiaDeleteInstalledFiles\n");
     for path in files {
         contents.push_str(&format!("  Delete \"$INSTDIR\\{}\"\n", nsis_relative(&path)));
     }
@@ -99,6 +105,15 @@ fn write_uninstall_file_list(stage_dir: &Path, include_path: &Path) -> Result<()
     }
     fs::write(include_path, contents)
         .map_err(|error| format!("unable to write {}: {error}", include_path.display()))
+}
+
+/// A version as four numbers, the form that a Windows file version must have: `0.1.0` is `0.1.0.0`, and
+/// `1.2.3-beta.1` is `1.2.3.0`. A part that is not a number counts as 0, and parts past the fourth are left out.
+fn numeric_version(version: &str) -> String {
+    let core = version.split(['-', '+']).next().unwrap_or(version);
+    let mut parts: Vec<u32> = core.split('.').map(|part| part.parse().unwrap_or(0)).collect();
+    parts.resize(4, 0);
+    parts.iter().take(4).map(u32::to_string).collect::<Vec<_>>().join(".")
 }
 
 /// Collects files and directories relative to the package root for the NSIS include.
@@ -281,6 +296,16 @@ mod tests {
             assert_eq!(fs::read(catalog).unwrap(), locale.as_bytes());
         }
         fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A Windows file version has exactly four numbers, whatever the package version looks like.
+    #[test]
+    fn versions_become_four_numbers() {
+        assert_eq!(numeric_version("0.1.0"), "0.1.0.0");
+        assert_eq!(numeric_version("1.2.3-beta.1"), "1.2.3.0");
+        assert_eq!(numeric_version("2.0"), "2.0.0.0");
+        assert_eq!(numeric_version("1.2.3.4.5"), "1.2.3.4");
+        assert_eq!(numeric_version("1.x.3"), "1.0.3.0");
     }
 
     /// A successful packaging message is misleading when no generated catalog

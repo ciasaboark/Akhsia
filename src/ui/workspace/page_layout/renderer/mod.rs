@@ -13,10 +13,12 @@ pub(crate) mod pdf;
 pub(crate) mod pdf_parallel;
 pub(crate) mod print_render;
 pub(crate) mod preview;
+pub(crate) mod redaction;
 pub(crate) mod render_context;
 pub(crate) mod render_plan;
 pub(crate) mod render_result;
 pub(crate) mod render_target;
+pub(crate) mod report_preview;
 #[cfg(test)]
 pub(crate) mod tests;
 pub(crate) mod viewer;

@@ -441,6 +441,31 @@ profile. It installs per user, registers an Open With handler for `.akh`, and
 provides an uninstaller in Windows Settings. It does not override an existing
 default file association. Output: `dist/Akhsia-setup.exe`.
 
+The installer works like the one-click installer that electron-builder makes:
+
+- It has no wizard pages, only a progress window, and installs to
+  `%LOCALAPPDATA%\Programs\Akhsia` without asking for administrator rights.
+- It replaces an earlier version where that was installed, and adds Start menu and
+  desktop shortcuts, the app icon, and the version and publisher shown in Settings.
+- When it is done it starts Akhsia. A silent install (`/S`) does not.
+- If Akhsia is running, the installer and the uninstaller say so and ask whether to
+  close it, as electron-builder's installer does. OK runs `Akhsia.exe --quit`, which
+  hands a request to quit to the copy that is running, whether its window is shown or
+  it is hidden in the notification area. The program quits the way it does for Exit in
+  its tray menu: it skips the warning about scheduled reports, but still asks about
+  unsaved changes, and the user can say no there. The installer never ends the program
+  by force. If the program does not quit within thirty seconds, the user is asked to
+  close it and click Retry. A copy older than `--quit` only comes to the front, so
+  upgrading from it needs that one manual step. A silent install stops instead of
+  asking. `Akhsia.exe --quit` with nothing running does nothing and does not start the
+  program.
+- Explorer may have the thumbnail handler loaded; the installer renames that file out
+  of the way and removes it at the next restart.
+- The uninstaller asks one question: whether to remove the preferences, saved
+  connections, scheduled jobs and other application data too (`%APPDATA%\Akhsia` and
+  `%LOCALAPPDATA%\Akhsia`). The default is no, and a silent uninstall keeps them. The
+  user's reports and exports are never removed.
+
 Before distributing either platform, validate opening a report from Explorer or
 Finder with the app closed and already running, Unicode paths, translations,
 fonts/pagination, printing, and database drivers on a machine without developer

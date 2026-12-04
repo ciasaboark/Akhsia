@@ -76,9 +76,8 @@ impl TrayController {
                     "akhsia-scheduler" => input.emit(crate::app::AppInput::Command(
                         crate::ui::ShellCommand::ManageSchedules,
                     )),
-                    "akhsia-exit" => {
-                        input.emit(crate::app::AppInput::Command(crate::ui::ShellCommand::Exit))
-                    }
+                    // Choosing Exit here is choosing to stop the schedules, so nothing asks about them.
+                    "akhsia-exit" => input.emit(crate::app::AppInput::ExitFromTray),
                     _ => (),
                 }
             }

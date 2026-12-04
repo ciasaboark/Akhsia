@@ -22,6 +22,9 @@ const THUMBNAIL_SHELL_EXTENSION: &str = "{E357FCCD-A995-4576-B01F-234630154E96}"
 const THUMBNAIL_DLL: &str = "akhsia_thumbnail.dll";
 /// The name that the `.akh` type is registered under.
 const FILE_TYPE: &str = "Akhsia.Report";
+/// The value that asks Windows to draw a drop shadow around the thumbnail. The shadow is drawn by Windows, in the style
+/// of the user's theme, and not by the thumbnail handler: Microsoft asks that handlers do not draw adornments.
+const TREATMENT_DROP_SHADOW: u32 = 1;
 
 /// Where registrations are made. In the application this is the user's own classes; a test points it at a scratch key
 /// so that it never touches the real file associations.
@@ -83,6 +86,11 @@ impl Registry {
         self.default_value(&format!(r"CLSID\{THUMBNAIL_CLSID}\InprocServer32")).map(PathBuf::from)
     }
 
+    /// Whether Windows is asked to draw a drop shadow around the thumbnails of `.akh` files.
+    fn drop_shadow_requested(&self) -> bool {
+        self.open(".akh").and_then(|key| key.get_value::<u32, _>("Treatment").ok()) == Some(TREATMENT_DROP_SHADOW)
+    }
+
     /// Registers the handler `dll` for `.akh` files, or removes the registration.
     pub(crate) fn set_thumbnails(&self, dll: Option<&Path>) -> io::Result<()> {
         match dll {
@@ -93,8 +101,20 @@ impl Registry {
                 let (key, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(self.key(&server))?;
                 key.set_value("ThreadingModel", &"Apartment")?;
                 self.set_default(&format!(r".akh\ShellEx\{THUMBNAIL_SHELL_EXTENSION}"), THUMBNAIL_CLSID)?;
+                // Microsoft describes the value as part of the program id of the associated program; the extension's
+                // own key is what applies whichever program opens the files, so both are written.
+                for path in [".akh", FILE_TYPE] {
+                    let (key, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(self.key(path))?;
+                    key.set_value("Treatment", &TREATMENT_DROP_SHADOW)?;
+                }
             }
             None => {
+                for path in [".akh", FILE_TYPE] {
+                    if let Ok(key) = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(self.key(path), winreg::enums::KEY_SET_VALUE) {
+                        // A value that is not there is already removed.
+                        let _ = key.delete_value("Treatment");
+                    }
+                }
                 self.remove(&format!(r".akh\ShellEx\{THUMBNAIL_SHELL_EXTENSION}"))?;
                 // The extension's other handlers, if it has any, are not ours to remove.
                 if let Some(shell_ex) = RegKey::predef(HKEY_CURRENT_USER).open_subkey(self.key(r".akh\ShellEx")).ok() {
@@ -211,7 +231,8 @@ pub(crate) fn file_type_enabled() -> bool {
 pub(crate) fn repair_registrations() {
     let registry = Registry::user();
     if let (Some(registered), Some(bundled)) = (registry.thumbnail_dll(), bundled_thumbnail_dll()) {
-        if registered != bundled {
+        // A registration made before the shadow was asked for gets it too.
+        if registered != bundled || !registry.drop_shadow_requested() {
             let _ = registry.set_thumbnails(Some(&bundled));
         }
     }
@@ -252,6 +273,10 @@ mod tests {
         assert_eq!(registry.thumbnail_dll().as_deref(), Some(dll));
         let server = registry.open(&format!(r"CLSID\{THUMBNAIL_CLSID}\InprocServer32")).unwrap();
         assert_eq!(server.get_value::<String, _>("ThreadingModel").unwrap(), "Apartment");
+        // Windows is asked to draw the shadow around the thumbnail.
+        for path in [".akh", FILE_TYPE] {
+            assert_eq!(registry.open(path).unwrap().get_value::<u32, _>("Treatment").unwrap(), TREATMENT_DROP_SHADOW, "{path}");
+        }
 
         // Registering again from another place replaces the path rather than adding a second one.
         let moved = Path::new(r"D:\Moved\akhsia_thumbnail.dll");
@@ -262,6 +287,10 @@ mod tests {
         assert_eq!(registry.thumbnail_dll(), None);
         assert!(registry.open(&format!(r"CLSID\{THUMBNAIL_CLSID}")).is_none());
         assert!(registry.open(r".akh\ShellEx").is_none(), "the empty extension key is removed too");
+        for path in [".akh", FILE_TYPE] {
+            let still = registry.open(path).is_some_and(|key| key.get_value::<u32, _>("Treatment").is_ok());
+            assert!(!still, "the shadow is no longer asked for on {path}");
+        }
         registry.set_thumbnails(None).unwrap();
     }
 

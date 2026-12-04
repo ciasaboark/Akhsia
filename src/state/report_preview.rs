@@ -11,12 +11,6 @@ pub(crate) struct ReportPreview {
     pub(crate) width: i32,
     /// Pixel height of the captured preview texture.
     pub(crate) height: i32,
-    /// Pixel width of the smaller persisted preview image.
-    pub(crate) disk_width: i32,
-    /// Pixel height of the smaller persisted preview image.
-    pub(crate) disk_height: i32,
     /// Timestamp used by future UI affordances to determine preview freshness.
     pub(crate) captured_at: SystemTime,
-    /// Smaller PNG payload intended for embedding in saved report files.
-    pub(crate) disk_png: Vec<u8>,
 }

@@ -32,6 +32,10 @@ fn embed_windows_version_info() {
         return;
     }
     let mut resource = winresource::WindowsResource::new();
+    // The icon of the program, which Explorer, the taskbar and the Start menu shortcut show. Made from the PNG icons
+    // by scripts\make-windows-icon.ps1.
+    println!("cargo:rerun-if-changed=packaging/icons/akhsia.ico");
+    resource.set_icon("packaging/icons/akhsia.ico");
     resource
         .set("FileDescription", "Akhsia")
         .set("ProductName", "Akhsia")

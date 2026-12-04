@@ -40,6 +40,10 @@ pub(crate) struct Request {
     pub(crate) files: Vec<PathBuf>,
     /// Whether to bring the application window forward.
     pub(crate) activate: bool,
+    /// Whether to ask the application to quit. Sent by the installer, which has to replace the program's files, and
+    /// which cannot ask a program that sits hidden in the notification area to close by closing its window.
+    #[serde(default)]
+    pub(crate) quit: bool,
 }
 
 /// A request with the token that shows it comes from this user's own launch.
@@ -145,7 +149,7 @@ fn accept(request: Request) -> Request {
         })
         .take(MAX_FILES)
         .collect();
-    Request { files, activate: request.activate }
+    Request { files, activate: request.activate, quit: request.quit }
 }
 
 /// Hands a request to the first instance, retrying while it may still be starting. Gives up after `patience`.
@@ -295,7 +299,7 @@ mod tests {
         let directory = scratch_directory("forward");
         let (_instance, requests) = primary(&directory);
         let file = report_file(&directory, "My Report.akh");
-        let request = Request { files: vec![file.clone()], activate: true };
+        let request = Request { files: vec![file.clone()], activate: true, quit: false };
         assert!(matches!(claim(&directory, Some(&request), Duration::from_secs(5)), Claim::Forwarded));
         assert_eq!(requests.recv_timeout(Duration::from_secs(5)).unwrap(), request);
         std::fs::remove_dir_all(directory).unwrap();
@@ -305,9 +309,23 @@ mod tests {
     fn a_launch_with_no_files_asks_only_to_come_forward() {
         let directory = scratch_directory("activate");
         let (_instance, requests) = primary(&directory);
-        let request = Request { files: vec![], activate: true };
+        let request = Request { files: vec![], activate: true, quit: false };
         assert!(matches!(claim(&directory, Some(&request), Duration::from_secs(5)), Claim::Forwarded));
         assert_eq!(requests.recv_timeout(Duration::from_secs(5)).unwrap(), request);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn a_request_to_quit_reaches_the_first_instance_and_an_older_request_does_not_ask_for_it() {
+        let directory = scratch_directory("quit");
+        let (_instance, requests) = primary(&directory);
+        let request = Request { files: vec![], activate: false, quit: true };
+        assert!(matches!(claim(&directory, Some(&request), Duration::from_secs(5)), Claim::Forwarded));
+        let received = requests.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(received.quit && !received.activate);
+        // A request from a version that had no such field says nothing about quitting.
+        let older: Request = serde_json::from_str(r#"{"files":[],"activate":true}"#).unwrap();
+        assert!(!older.quit);
         std::fs::remove_dir_all(directory).unwrap();
     }
 
@@ -319,10 +337,11 @@ mod tests {
         let request = Request {
             files: vec![good.clone(), wrong_type, directory.join("missing.akh"), PathBuf::from("relative.akh"), directory.clone()],
             activate: false,
+            quit: false,
         };
         assert_eq!(accept(request).files, vec![good]);
         let many = (0..MAX_FILES + 10).map(|_| report_file(&directory, "b.akh")).collect();
-        assert_eq!(accept(Request { files: many, activate: false }).files.len(), MAX_FILES);
+        assert_eq!(accept(Request { files: many, activate: false, quit: false }).files.len(), MAX_FILES);
         std::fs::remove_dir_all(directory).unwrap();
     }
 
@@ -331,7 +350,7 @@ mod tests {
         let directory = scratch_directory("token");
         let (_instance, requests) = primary(&directory);
         let file = report_file(&directory, "c.akh");
-        let request = Request { files: vec![file], activate: true };
+        let request = Request { files: vec![file], activate: true, quit: false };
         assert!(!attempt(&directory, "not the token", &request), "no acknowledgement is given");
         assert!(requests.recv_timeout(Duration::from_millis(300)).is_err(), "and nothing is passed on");
         let token = read_token(&directory).unwrap();
@@ -346,7 +365,7 @@ mod tests {
         // The lock is held and a token exists, but nobody listens.
         let first = claim(&directory, None, Duration::ZERO);
         assert!(matches!(first, Claim::Primary(_)));
-        let request = Request { files: vec![], activate: true };
+        let request = Request { files: vec![], activate: true, quit: false };
         let started = Instant::now();
         assert!(matches!(claim(&directory, Some(&request), Duration::from_millis(300)), Claim::Unavailable));
         assert!(started.elapsed() < Duration::from_secs(10));

@@ -44,6 +44,7 @@ mod template_storage;
 #[cfg(test)]
 mod uat_data;
 mod ui;
+mod session_end;
 mod single_instance;
 mod window_chrome;
 #[cfg(windows)]
@@ -89,6 +90,11 @@ static APPLICATION_READY: std::sync::atomic::AtomicBool = std::sync::atomic::Ato
 
 /// Acts, in the running instance, on what a later launch handed over: opens its files and brings the window forward.
 fn handle_forwarded_launch(request: single_instance::Request) {
+    if request.quit {
+        // The installer needs the program's files. The checks for unsaved reports still run, and show their windows.
+        DOCUMENT_MESSAGES.send(app::AppInput::ExitFromTray);
+        return;
+    }
     if request.activate && APPLICATION_READY.load(std::sync::atomic::Ordering::SeqCst) {
         relm4::main_application().activate();
     }
@@ -104,16 +110,25 @@ fn claim_single_instance() -> Option<single_instance::Instance> {
     let directory = application_database::ApplicationDatabase::data_directory().ok()?;
     // A launch at login only finds out whether Akhsia is running; it must not bring a hidden window back.
     let autostart = std::env::args_os().any(|arg| arg == "--autostart");
-    let request = (!autostart).then(|| single_instance::Request {
-        files: std::env::args_os()
-            .skip(1)
-            .filter(|arg| !arg.to_string_lossy().starts_with('-'))
-            // Resolves relative names against this launch's folder, and addresses such as file:///.
-            .filter_map(|arg| relm4::gtk::gio::File::for_commandline_arg(arg).path())
-            .collect(),
-        activate: true,
-    });
+    // `--quit` asks the running copy to quit, as the installer does before it replaces the program. It never starts one.
+    let quit = std::env::args_os().any(|arg| arg == "--quit");
+    let request = if quit {
+        Some(single_instance::Request { files: Vec::new(), activate: false, quit: true })
+    } else {
+        (!autostart).then(|| single_instance::Request {
+            files: std::env::args_os()
+                .skip(1)
+                .filter(|arg| !arg.to_string_lossy().starts_with('-'))
+                // Resolves relative names against this launch's folder, and addresses such as file:///.
+                .filter_map(|arg| relm4::gtk::gio::File::for_commandline_arg(arg).path())
+                .collect(),
+            activate: true,
+            quit: false,
+        })
+    };
     match single_instance::claim(&directory, request.as_ref(), single_instance::FORWARD_PATIENCE) {
+        // Nothing was running, so there is nothing to quit, and a launch that was only to quit does not start.
+        _ if quit => std::process::exit(0),
         single_instance::Claim::Primary(instance) => {
             // The request runs on the main thread, where GTK may be used.
             let _ = instance.listen(|request| {
@@ -174,6 +189,11 @@ fn main() {
         relm4::gtk::gio::ApplicationFlags::HANDLES_OPEN
             | relm4::gtk::gio::ApplicationFlags::HANDLES_COMMAND_LINE,
     );
+    // Where the desktop has a session manager, GTK hears from it that the user is logging out or the computer is
+    // shutting down, and closing the window then does not ask about scheduled reports. Windows has no such manager;
+    // `session_end` asks the system itself.
+    gtk_application.set_register_session(true);
+    gtk_application.connect_query_end(|_| session_end::mark_ending());
     gtk_application.add_main_option(
         "autostart",
         0u8.into(),
