@@ -855,7 +855,26 @@ mod clock_boundary_tests {
         }
     }
 
+    /// Windows takes the zone from its own settings and does not read IANA names from `TZ`, so the
+    /// schedule is checked against the zone of the machine, in winter and in summer.
+    #[cfg(windows)]
+    #[test]
+    fn local_schedule_uses_current_system_zone() {
+        let zone = glib::TimeZone::local();
+        let local = ScheduleRule::CronLocal { expression: "0 9 * * *".into() };
+        for after in ["2026-01-15T00:00:00Z", "2026-07-15T00:00:00Z"] {
+            let after = glib::DateTime::from_iso8601(after, None).unwrap().to_unix();
+            let today = glib::DateTime::from_unix_utc(after).unwrap().to_timezone(&zone).unwrap();
+            let expected = [today.clone(), today.add_days(1).unwrap()]
+                .iter()
+                .map(|day| glib::DateTime::new(&zone, day.year(), day.month(), day.day_of_month(), 9, 0, 0.0).unwrap().to_unix())
+                .find(|at| *at > after);
+            assert_eq!(local.next_after(after).unwrap(), expected);
+        }
+    }
+
     /// Launch isolated processes so exercising OS-local lookup cannot change another test's timezone.
+    #[cfg(not(windows))]
     #[test]
     fn local_schedule_uses_current_system_zone() {
         const CASE: &str = "AKHSIA_TEST_ZONE_CASE";

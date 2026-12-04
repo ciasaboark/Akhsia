@@ -27,6 +27,10 @@ mod imp {
     )]
     pub struct AkhOdbcConnectionEditor {
         #[template_child]
+        pub missing_driver_label: TemplateChild<gtk::Label>,
+        /// The saved driver of the edited profile when it is not installed here. Kept until another is chosen.
+        pub(super) missing_driver: RefCell<Option<String>>,
+        #[template_child]
         pub editor_list: TemplateChild<gtk::ListBox>,
         #[template_child]
         pub driver_selector: TemplateChild<gtk::DropDown>,
@@ -91,10 +95,15 @@ impl AkhOdbcConnectionEditor {
     /// The widget preserves the static ODBC editor controls and boxed-list shell
     /// while also building the current driver's dynamic rows into the template.
     pub(crate) fn new(existing_profile: Option<&ConnectionProfile>) -> Self {
+        Self::with_drivers(existing_profile, &installed_odbc_drivers())
+    }
+
+    /// Creates the editor for a given list of installed drivers.
+    fn with_drivers(existing_profile: Option<&ConnectionProfile>, drivers: &[String]) -> Self {
         let obj: AkhOdbcConnectionEditor = glib::Object::new();
         let imp = obj.imp();
 
-        populate_driver_selector(&imp.driver_selector_model);
+        set_driver_names(&imp.driver_selector_model, drivers);
         imp.driver_selector
             .set_model(Some(&imp.driver_selector_model));
 
@@ -103,11 +112,20 @@ impl AkhOdbcConnectionEditor {
         if let Some(profile) = existing_profile {
             obj.set_name_text(&profile.name);
             obj.set_description_text(profile.description.as_deref().unwrap_or_default());
-            set_driver_selector_to_name(
+            let installed = set_driver_selector_to_name(
                 imp.driver_selector.upcast_ref(),
                 &imp.driver_selector_model,
                 &profile.driver_name,
             );
+            if !installed && !profile.driver_name.trim().is_empty() {
+                // Leaving another driver selected would change the connection's driver when it is saved. A GTK
+                // dropdown cannot be left with nothing selected, so the missing driver gets a marked first entry.
+                imp.driver_selector_model.splice(0, 0, &[&format!("{} (not installed)", profile.driver_name)]);
+                imp.driver_selector.set_selected(0);
+                imp.missing_driver_label.set_label(&missing_driver_message(&profile.driver_name));
+                imp.missing_driver_label.set_visible(true);
+                imp.missing_driver.replace(Some(profile.driver_name.clone()));
+            }
             obj.set_supports_schemas_visible_and_active(
                 true,
                 profile.supports_schemas,
@@ -120,10 +138,11 @@ impl AkhOdbcConnectionEditor {
         let initial_field_values = existing_profile
             .map(profile_field_values)
             .unwrap_or_default();
+        // A missing driver still has its own fields, so that the saved values stay in view.
         rebuild_dynamic_fields(
             imp.dynamic_fields_host.upcast_ref(),
             &imp.field_widgets,
-            &selected_driver_name(imp.driver_selector.upcast_ref()),
+            &obj.driver_name(),
             &initial_field_values,
             None,
         );
@@ -148,8 +167,11 @@ impl AkhOdbcConnectionEditor {
             let dynamic_fields_host = imp.dynamic_fields_host.clone();
             let field_widgets = imp.field_widgets.clone();
             let advanced_page = imp.advanced_page.borrow().as_ref().unwrap().downgrade();
+            let editor = obj.downgrade();
             imp.driver_selector.connect_selected_notify(move |_| {
-                let driver_name = selected_driver_name(driver_selector.upcast_ref());
+                let Some(editor) = editor.upgrade() else { return };
+                let driver_name = editor.driver_name();
+                editor.imp().missing_driver_label.set_visible(editor.installed_driver_name().is_empty() && !driver_name.is_empty());
                 let current_values = current_field_values(&field_widgets);
                 rebuild_dynamic_fields(
                     dynamic_fields_host.upcast_ref(),
@@ -179,6 +201,7 @@ impl AkhOdbcConnectionEditor {
             profile_id, self.driver_selector(), self.name_entry(), self.description_entry(),
             self.allow_writes_check(), self.supports_schemas_check(), &self.field_widgets(), existing,
         );
+        profile.driver_name = self.driver_name();
         if profile.connection_type == crate::state::ConnectionType::Odbc {
             if let Some(additional) = self.imp().additional_properties.borrow().as_ref() {
                 profile.fields.extend(additional.fields());
@@ -201,10 +224,28 @@ impl AkhOdbcConnectionEditor {
 
     /// Validates the final keyword set before Save, also catching conflicts with known controls.
     pub(crate) fn validate_additional_properties(&self) -> Result<(), String> {
-        if selected_driver_name(self.driver_selector()).is_empty() {
-            return Err(String::from("Select an installed ODBC driver."));
+        if self.installed_driver_name().is_empty() {
+            return Err(match self.imp().missing_driver.borrow().as_deref() {
+                Some(name) => missing_driver_message(name),
+                None => String::from("Select an installed ODBC driver."),
+            });
         }
         crate::odbc_properties::validate_fields(&self.profile_from_controls(0, None).fields)
+    }
+
+    /// The selected installed driver, or nothing while the entry for a missing driver is selected.
+    fn installed_driver_name(&self) -> String {
+        if self.imp().missing_driver.borrow().is_some() && self.driver_selector().selected() == 0 {
+            return String::new();
+        }
+        selected_driver_name(self.driver_selector())
+    }
+
+    /// The connection's driver: the selected one, or else the saved one that is not installed here.
+    fn driver_name(&self) -> String {
+        let installed = self.installed_driver_name();
+        if !installed.is_empty() { return installed; }
+        self.imp().missing_driver.borrow().clone().unwrap_or_default()
     }
 
     /// Sets the name field text.
@@ -322,21 +363,32 @@ pub(crate) fn installed_odbc_drivers() -> Vec<String> {
 /// Lists only drivers reported by the ODBC driver manager. Native SQLite belongs
 /// to the separate connection-type selector, never this driver list.
 pub(crate) fn populate_driver_selector(selector: &gtk::StringList) {
-    let drivers = installed_odbc_drivers();
+    set_driver_names(selector, &installed_odbc_drivers());
+}
+
+/// Replaces the listed drivers.
+fn set_driver_names(selector: &gtk::StringList, drivers: &[String]) {
     let names: Vec<_> = drivers.iter().map(String::as_str).collect();
     selector.splice(0, selector.n_items(), &names);
 }
 
-/// Selects the given driver name in the combo box when that driver is available.
+/// Explains why a saved connection has no driver selected.
+fn missing_driver_message(driver_name: &str) -> String {
+    format!("The saved ODBC driver “{driver_name}” is not installed on this computer. Select an installed driver.")
+}
+
+/// Selects the given driver name in the combo box when that driver is available, and says whether it was.
 pub(crate) fn set_driver_selector_to_name(
     selector: &gtk::DropDown,
     model: &gtk::StringList,
     driver_name: &str,
-) {
+) -> bool {
     // Saved names never add synthetic entries to the installed-driver list.
-    if let Some(position) = find_string_in_model(model, driver_name) {
+    let position = find_string_in_model(model, driver_name);
+    if let Some(position) = position {
         selector.set_selected(position);
     }
+    position.is_some()
 }
 
 /// Returns the currently selected driver name.
@@ -996,7 +1048,7 @@ mod tests {
                 required: false, mask_in_ui: secret, exclude_from_export: secret,
             });
         }
-        let editor = AkhOdbcConnectionEditor::new(Some(&profile));
+        let editor = sample_editor(&profile);
         editor.validate_additional_properties().unwrap();
         editor.driver_selector_model().append("SQLite");
         set_driver_selector_to_name(editor.driver_selector(), editor.driver_selector_model(), "SQLite");
@@ -1021,7 +1073,7 @@ mod tests {
             key: String::from("odbc_property:HOST"), label: String::from("HOST"),
             value: String::from("override"), required: false, mask_in_ui: false, exclude_from_export: false,
         });
-        let editor = AkhOdbcConnectionEditor::new(Some(&profile));
+        let editor = sample_editor(&profile);
         assert!(editor.validate_additional_properties().unwrap_err().contains("duplicates"));
     }
 
@@ -1035,7 +1087,7 @@ mod tests {
         assert!(editor.allow_writes_check().is_ancestor(&row));
         let mut profile = sample_odbc_profile();
         profile.allow_writes = true;
-        let editor = AkhOdbcConnectionEditor::new(Some(&profile));
+        let editor = sample_editor(&profile);
         assert!(editor.allow_writes_check().is_active());
         let rebuilt = super::editor_profile_from_controls(profile.id, editor.driver_selector(),
             editor.name_entry(), editor.description_entry(), editor.allow_writes_check(),
@@ -1050,6 +1102,34 @@ mod tests {
 
     use super::*;
     use crate::state::{ConnectionFieldValue, ConnectionType};
+
+    /// A connection whose driver is missing here, such as one set up on another computer, must keep its driver.
+    #[gtk::test]
+    fn a_saved_driver_that_is_not_installed_is_not_replaced() {
+        let profile = sample_odbc_profile();
+        let editor = AkhOdbcConnectionEditor::with_drivers(Some(&profile), &[String::from("SQL Server")]);
+        assert_eq!(selected_driver_name(editor.driver_selector()), "SnowflakeDSIIDriver (not installed)");
+        assert!(editor.imp().missing_driver_label.get_visible());
+        assert!(editor.validate_additional_properties().unwrap_err().contains(&profile.driver_name));
+        assert_eq!(editor.profile_from_controls(profile.id, Some(&profile)).driver_name, profile.driver_name);
+        // The saved driver's own fields stay in view, with their values.
+        assert!(find_choice_widget(&editor, "snowflake_authentication_mode").is_some());
+        assert_eq!(find_text_widget(&editor, "server").unwrap().text(), "xy12345.snowflakecomputing.com");
+        // Choosing an installed driver clears the notice.
+        editor.driver_selector().set_selected(1);
+        assert!(!editor.imp().missing_driver_label.get_visible());
+        editor.validate_additional_properties().unwrap();
+        assert_eq!(editor.profile_from_controls(profile.id, Some(&profile)).driver_name, "SQL Server");
+        // Going back to the saved driver restores it, and the notice.
+        editor.driver_selector().set_selected(0);
+        assert!(editor.imp().missing_driver_label.get_visible());
+        assert_eq!(editor.profile_from_controls(profile.id, Some(&profile)).driver_name, profile.driver_name);
+    }
+
+    /// The editor for a sample profile on a computer that has its driver, whatever is installed on this one.
+    fn sample_editor(profile: &ConnectionProfile) -> AkhOdbcConnectionEditor {
+        AkhOdbcConnectionEditor::with_drivers(Some(profile), &[String::from("SnowflakeDSIIDriver")])
+    }
 
     fn sample_odbc_profile() -> ConnectionProfile {
         ConnectionProfile {
@@ -1187,7 +1267,7 @@ mod tests {
     #[gtk::test]
     fn constructs_odbc_connection_editor_with_dynamic_rows_for_selected_driver() {
         let profile = sample_odbc_profile();
-        let widget = AkhOdbcConnectionEditor::new(Some(&profile));
+        let widget = sample_editor(&profile);
 
         assert!(
             widget.editor_list().has_css_class("boxed-list"),
@@ -1249,7 +1329,7 @@ mod tests {
     #[gtk::test]
     fn rebuilds_snowflake_auth_rows_and_validates_required_fields() {
         let profile = sample_odbc_profile();
-        let widget = AkhOdbcConnectionEditor::new(Some(&profile));
+        let widget = sample_editor(&profile);
 
         let auth_mode_selector = find_choice_widget(&widget, "snowflake_authentication_mode")
             .expect("Snowflake auth mode selector should exist.");

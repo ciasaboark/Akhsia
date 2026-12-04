@@ -10,6 +10,16 @@ template $AkhOdbcConnectionEditor: Box {
     hexpand: true;
     vexpand: true;
 
+    Label missing_driver_label {
+        visible: false;
+        wrap: true;
+        xalign: 0.0;
+
+        styles [
+            "error",
+        ]
+    }
+
     ListBox editor_list {
         selection-mode: none;
 
