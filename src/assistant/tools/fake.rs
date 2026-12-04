@@ -12,6 +12,8 @@ pub(crate) struct FakeApp {
     pub(crate) templates: Vec<TemplateFacts>,
     pub(crate) followed: Vec<Link>,
     pub(crate) saved: Vec<u64>,
+    pub(crate) ran: Vec<u64>,
+    pub(crate) exported: Vec<u64>,
 }
 
 impl FakeApp {
@@ -49,6 +51,16 @@ impl AppAccess for FakeApp {
 
     fn save_report(&mut self, id: u64) -> Result<(), String> {
         self.saved.push(id);
+        Ok(())
+    }
+
+    fn run_report(&mut self, id: u64) -> Pending<Result<Value, String>> {
+        self.ran.push(id);
+        Box::pin(async { Ok(json!({ "succeeded": true })) })
+    }
+
+    fn export_report(&mut self, id: u64) -> Result<(), String> {
+        self.exported.push(id);
         Ok(())
     }
 

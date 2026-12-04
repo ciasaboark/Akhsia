@@ -242,3 +242,49 @@ async fn a_truncated_or_refused_response_runs_no_tools() {
         assert_answered(&history);
     }
 }
+
+#[tokio::test]
+async fn pictures_are_left_out_for_a_model_that_takes_none() {
+    struct Pictures(Fake);
+    #[async_trait]
+    impl Host for Pictures {
+        async fn budget(&self) -> Budget {
+            self.0.budget().await
+        }
+        async fn record_usage(&self, usage: Usage, kind: UsageKind) {
+            self.0.record_usage(usage, kind).await
+        }
+        async fn prepare(&self, call: &ToolCall) -> Result<Prepared, String> {
+            self.0.prepare(call).await
+        }
+        async fn approve(&self, call: &ToolCall, preview: &Preview) -> Decision {
+            self.0.approve(call, preview).await
+        }
+        async fn execute(&self, _: &ToolCall, _: Prepared) -> Execution {
+            Execution::Done { content: "a page".into(), images: vec![vec![1, 2, 3]] }
+        }
+        fn event(&self, event: Event) {
+            self.0.event(event)
+        }
+    }
+
+    for (supports, expected) in [(Some(false), 0), (Some(true), 1), (None, 1)] {
+        let provider = ScriptedProvider::new([Step::calls(&[("read", json!({}))]), Step::text("done")]);
+        let (registry, switches, mut settings) = (registry(), ToolSwitches::default(), settings());
+        settings.model_info = Some(crate::provider::ModelInfo { supports_images: supports, ..crate::provider::ModelInfo::named("m") });
+        let mut history = vec![Message::user("hello")];
+        let host = Pictures(Fake::default());
+        Turn { provider: &provider, registry: &registry, switches: &switches, host: &host, settings: &settings, cancelled: cancellation().1 }
+            .run(&mut history)
+            .await;
+        let sent = history
+            .iter()
+            .flat_map(|message| &message.blocks)
+            .find_map(|block| match block {
+                Block::ToolResult(result) => Some((result.images.len(), result.content.contains("left out"))),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(sent, (expected, expected == 0));
+    }
+}

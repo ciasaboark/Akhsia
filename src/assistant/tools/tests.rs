@@ -6,6 +6,8 @@ use super::fake::FakeApp;
 use super::changes;
 use super::*;
 use super::Change;
+use crate::formatting::DataKind;
+use crate::state::{DataLoadStage, QueryResult, ResultCell, ResultColumn, ResultRow};
 use crate::assistant::toolbox::Toolbox;
 use crate::assistant::window_tools::{Errand, WindowTools};
 use relm4::gtk::glib;
@@ -418,4 +420,103 @@ fn every_kind_of_widget_is_described() {
     for widget in reference["widgets"].as_array().unwrap() {
         assert!(widget["default_config"].is_object() && !widget["notes"].as_str().unwrap().is_empty(), "{widget}");
     }
+}
+
+fn connection(name: &str) -> crate::state::ConnectionProfile {
+    serde_json::from_value(json!({ "id": 1, "name": name, "description": null, "connection_type": "sqlite", "driver_name": "SQLite", "fields": [] })).unwrap()
+}
+
+fn with_results(bench: &mut Bench) {
+    let column = |name: &str, kind| ResultColumn { name: name.into(), source: None, kind };
+    let columns = vec![column("region", DataKind::Text), column("total", DataKind::Number)];
+    let rows = [("north", "10"), ("south", "32")]
+        .map(|(region, total)| ResultRow { values: vec![ResultCell::value(region.into()), ResultCell::value(total.into())] })
+        .to_vec();
+    let report = &mut bench.app.state.loaded_reports[0];
+    report.query_states[0].current_result = Some(std::sync::Arc::new(QueryResult { columns, rows, row_count: 2 }));
+}
+
+#[test]
+fn only_reports_known_to_only_read_are_run() {
+    let mut bench = Bench::new();
+    let input = json!({"report_id": 1});
+    assert!(refusal(&mut bench, "run_report", input.clone()).contains("no connection that exists"));
+    bench.app.state.connection_profiles.push(connection("Warehouse"));
+    assert_eq!(bench.prepare("run_report", &input).unwrap().preview.unwrap().approve_label, "Run Report");
+    // The flag refuses the whole report, whatever its SQL says.
+    bench.app.state.loaded_reports[0].report.safe_mode = false;
+    assert!(refusal(&mut bench, "run_report", input.clone()).contains("flagged as unsafe"));
+    bench.app.state.loaded_reports[0].report.safe_mode = true;
+    // One unsafe query among safe ones refuses all of them, though nothing flags it.
+    let definition = &mut bench.app.state.loaded_reports[0].report;
+    let mut second = definition.queries[0].clone();
+    second.query_uuid = ReportQuery::new_uuid();
+    second.name = "Cleanup".into();
+    second.query_text = "delete from orders".into();
+    second.query_parts = QueryPart::from_query_text(second.query_text.clone());
+    definition.queries.push(second);
+    let reason = refusal(&mut bench, "run_report", input);
+    assert!(reason.contains("\"Cleanup\" is not known to only read") && reason.contains("No query was run"), "{reason}");
+    assert!(bench.app.ran.is_empty());
+}
+
+#[test]
+fn a_run_approved_for_one_query_does_not_cover_another() {
+    let mut bench = Bench::new();
+    bench.app.state.connection_profiles.push(connection("Warehouse"));
+    let input = json!({"report_id": 1});
+    let prepared = bench.prepare("run_report", &input).unwrap();
+    bench.app.state.loaded_reports[0].report.queries[0].query_parts = QueryPart::from_query_text("select 2".into());
+    assert!(matches!(bench.execute("run_report", &input, &prepared.ticket).execution, Execution::Stale(_)));
+    assert!(bench.app.ran.is_empty());
+}
+
+#[test]
+fn values_are_only_shared_after_approval_and_by_tools_switched_off() {
+    let mut bench = Bench::new();
+    let query_id = bench.first_query();
+    for name in ["summarize_results", "read_results", "inspect_rendered_page"] {
+        let spec = bench.catalog.get(name).unwrap().spec;
+        assert!(spec.gated && spec.reads_data && !spec.enabled_by_default, "{name}");
+    }
+    with_results(&mut bench);
+    let input = json!({"report_id": 1, "query_id": query_id, "columns": ["total"], "limit": 1, "offset": 1});
+    let preview = bench.prepare("read_results", &input).unwrap().preview.unwrap();
+    assert!(preview.warnings[0].contains("sent to the AI provider"));
+    let Execution::Done { content, .. } = bench.approved("read_results", input).execution else { panic!() };
+    assert!(content.contains("[[\"32\"]]") && !content.contains("north"), "{content}");
+    let Execution::Done { content, .. } = bench.approved("summarize_results", json!({"report_id": 1, "query_id": query_id})).execution else { panic!() };
+    let summary: Value = serde_json::from_str(&content).unwrap();
+    assert_eq!((summary["columns"][1]["sum"].as_f64(), summary["columns"][0]["different"].as_u64()), (Some(42.0), Some(2)));
+}
+
+#[test]
+fn a_page_is_described_and_pictured() {
+    let mut bench = Bench::new();
+    with_results(&mut bench);
+    let set = bench.run("list_page_sets", json!({"report_id": 1})).unwrap()["page_sets"][0]["page_set_id"].as_str().unwrap().to_owned();
+    let input = json!({"report_id": 1, "page_set_id": set});
+    let tool = bench.catalog.get("inspect_redacted_page").unwrap();
+    assert!(!tool.spec.gated);
+    let Execution::Done { content, images } = bench.execute("inspect_redacted_page", &input, &Value::Null).execution else { panic!() };
+    assert!(images[0].starts_with(b"\x89PNG"));
+    assert!(content.contains("\"widgets\"") && !content.contains("north"), "{content}");
+    assert!(matches!(bench.approved("inspect_rendered_page", input).execution, Execution::Done { .. }));
+}
+
+#[test]
+fn a_run_is_over_when_nothing_is_loading() {
+    let mut bench = Bench::new();
+    let report = &mut bench.app.state.loaded_reports[0];
+    report.active_execution_token = Some(1);
+    assert!(run_outcome(&bench.app.state, 1).is_none());
+    let report = &mut bench.app.state.loaded_reports[0];
+    report.active_execution_token = None;
+    report.data_load_stage = DataLoadStage::PromptShowing;
+    assert!(run_outcome(&bench.app.state, 1).is_none(), "the user is still giving values");
+    with_results(&mut bench);
+    bench.app.state.loaded_reports[0].data_load_stage = DataLoadStage::Fetching;
+    let outcome = run_outcome(&bench.app.state, 1).unwrap().unwrap();
+    assert_eq!((outcome["succeeded"].as_bool(), outcome["queries"][0]["rows"].as_u64()), (Some(true), Some(2)));
+    assert!(!outcome.to_string().contains("north"));
 }

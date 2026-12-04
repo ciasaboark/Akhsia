@@ -1,11 +1,16 @@
 //! What the main window lets the tools of the AI assistant reach.
 
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
 use relm4::ComponentSender;
+use relm4::gtk::glib;
 use relm4::gtk::prelude::GtkWindowExt;
+use relm4::tokio::sync::oneshot;
 use serde_json::{Value, json};
 
-use super::{AppInput, AppModel};
-use crate::assistant::tools::{AppAccess, JobFacts, Link, Pending, Screen, TemplateFacts, hide_folders};
+use super::{AppInput, AppModel, execution_context_review_reason};
+use crate::assistant::tools::{AppAccess, JobFacts, Link, Pending, Screen, TemplateFacts, hide_folders, run_outcome};
 use crate::assistant::window_tools::{Errand, WindowTools};
 use crate::prompt_validation::validate_report_prompts;
 use crate::state::{AppState, OpenReportState, ReportDefinition};
@@ -31,6 +36,29 @@ pub(super) fn toolbox(input: relm4::Sender<AppInput>) -> WindowTools {
     WindowTools::new(Box::new(move |errand| {
         input.emit(AppInput::Assistant(AssistantErrand(errand)));
     }))
+}
+
+/// How often a run the assistant waits for is looked at.
+const RUN_CHECK: Duration = Duration::from_millis(300);
+
+/// Waits for a run to end. Looking stops when nobody waits any more.
+fn watch_run(report_id: u64, input: relm4::Sender<AppInput>) -> Pending<Result<Value, String>> {
+    let (reply, answer) = oneshot::channel();
+    let reply = Arc::new(Mutex::new(Some(reply)));
+    glib::timeout_add_local(RUN_CHECK, move || {
+        if reply.lock().unwrap_or_else(PoisonError::into_inner).as_ref().is_none_or(oneshot::Sender::is_closed) {
+            return glib::ControlFlow::Break;
+        }
+        let reply = reply.clone();
+        input.emit(AppInput::Assistant(AssistantErrand(Box::new(move |app| {
+            let Some(outcome) = run_outcome(app.state(), report_id) else { return };
+            if let Some(reply) = reply.lock().unwrap_or_else(PoisonError::into_inner).take() {
+                let _ = reply.send(outcome);
+            }
+        }))));
+        glib::ControlFlow::Continue
+    });
+    Box::pin(async { answer.await.unwrap_or_else(|_| Err(String::from("The run could not be followed."))) })
 }
 
 struct MainWindow<'a> {
@@ -99,6 +127,36 @@ impl AppAccess for MainWindow<'_> {
             .and_then(|report| report.file_path.clone())
             .ok_or_else(|| String::from("The report has no file."))?;
         self.model.persist_report_to_path(report_id, path).map_err(|_| String::from("The report could not be saved."))
+    }
+
+    fn run_report(&mut self, report_id: u64) -> Pending<Result<Value, String>> {
+        let refused = |reason: &str| -> Pending<Result<Value, String>> {
+            let reason = reason.to_owned();
+            Box::pin(async { Err(reason) })
+        };
+        let Some(report) = self.model.state.loaded_reports.iter().find(|report| report.id == report_id) else {
+            return refused("The report is no longer open.");
+        };
+        // The same check the app makes before it would ask the user to review an unsafe run: that is never asked for
+        // on the assistant's behalf.
+        if execution_context_review_reason(report, &self.model.state.connection_profiles).is_some() {
+            return refused("This tool call was automatically rejected: the report is not known to only read. No query was run.");
+        }
+        self.model.start_report_execution(report_id, self.sender);
+        watch_run(report_id, self.sender.input_sender().clone())
+    }
+
+    fn export_report(&mut self, report_id: u64) -> Result<(), String> {
+        if !self.model.state.loaded_reports.iter().any(|report| report.id == report_id) {
+            return Err(String::from("The report is no longer open."));
+        }
+        if self.model.state.active_report_id != Some(report_id) {
+            self.model.state.active_report_id = Some(report_id);
+            self.model.sync_shell_state();
+            self.model.sync_accelerators();
+        }
+        self.model.handle_command(ShellCommand::Export, self.sender);
+        Ok(())
     }
 
     fn templates(&self) -> Vec<TemplateFacts> {

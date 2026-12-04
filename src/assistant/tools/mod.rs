@@ -17,17 +17,20 @@ use crate::state::{AppState, OpenReportState, ReportDefinition};
 mod app_info;
 pub(crate) mod changes;
 mod context;
+mod data;
 mod links;
 mod page_edits;
 mod pages;
 mod prompts;
 mod queries;
 mod reports;
+mod run;
 pub(crate) mod setting_keys;
 
 pub(crate) use changes::{Change, Target};
 pub(crate) use context::describe_app;
 pub(crate) use links::{APP_LINK, Link, Screen};
+pub(crate) use run::run_outcome;
 
 /// Work that goes on after a call returns, such as reading from the database. It must be able to be waited for from
 /// the GTK thread.
@@ -72,6 +75,12 @@ pub(crate) trait AppAccess {
 
     /// Saves a report to the file it already has.
     fn save_report(&mut self, report_id: u64) -> Result<(), String>;
+
+    /// Runs the queries of a report and says how it went, as [`run_outcome`] does.
+    fn run_report(&mut self, report_id: u64) -> Pending<Result<Value, String>>;
+
+    /// Opens the export window of a report.
+    fn export_report(&mut self, report_id: u64) -> Result<(), String>;
 
     fn templates(&self) -> Vec<TemplateFacts>;
 
@@ -424,6 +433,8 @@ pub(crate) fn all() -> Vec<Tool> {
     tools.extend(prompts::tools());
     tools.extend(pages::tools());
     tools.extend(page_edits::tools());
+    tools.extend(data::tools());
+    tools.extend(run::tools());
     tools.extend(app_info::tools());
     tools.extend(links::tools());
     tools

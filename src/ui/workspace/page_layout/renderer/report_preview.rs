@@ -29,7 +29,7 @@ use super::cairo_draw::{self, draw_result_table, measure_result_table};
 use super::image_processing::{ImageRenderMode, enter_mode};
 use super::pdf::page_size_points;
 use super::redaction::{self, RedactionPolicy};
-use super::render_plan::{PageRenderPlanV1, derive_page_render_plan};
+use super::render_plan::{PageRenderPageV1, PageRenderPlanV1, PageRenderWidgetKindV1, derive_page_render_plan};
 use crate::state::{OpenReportState, PageLayoutV1, QueryResult, ReportLayout};
 use crate::ui::workspace::page_layout::common::layout_adapter;
 use crate::ui::workspace::page_layout::common::runtime::PageLayoutQueryRuntime;
@@ -222,7 +222,12 @@ fn render(canvas: (u32, u32), content: (f64, f64), draw: impl FnOnce(&cairo::Con
 
 /// The picture of the first page of a render plan.
 pub(crate) fn page_preview(plan: &PageRenderPlanV1, policy: Rc<dyn RedactionPolicy>) -> Result<SavedPreview, String> {
-    let page = plan.pages.first().ok_or("the report has no page to draw")?;
+    sheet_preview(plan, 0, policy)
+}
+
+/// The picture of one sheet of a render plan, counted from 0.
+fn sheet_preview(plan: &PageRenderPlanV1, sheet: usize, policy: Rc<dyn RedactionPolicy>) -> Result<SavedPreview, String> {
+    let page = plan.pages.get(sheet).ok_or("the report has no page to draw")?;
     let (width, height) = page_size_points(&page.page_setup);
     // Pictures in a page are drawn as they are, with no rendering method applied, so that the drawing is finished
     // when it returns.
@@ -245,8 +250,9 @@ pub(crate) fn blank_preview() -> Result<SavedPreview, String> {
     render(canvas_size(BLANK_PAGE_POINTS.0, BLANK_PAGE_POINTS.1), BLANK_PAGE_POINTS, |_| {})
 }
 
-/// The picture of the first page of the first page set of a report, or `None` when it has no page.
-fn page_layout_preview(report: &OpenReportState, policy: Rc<dyn RedactionPolicy>) -> Result<Option<SavedPreview>, String> {
+/// The render plan of one page set of a report, or `None` when the report has no such page set. Database names are
+/// left empty unless `database_names` is set.
+fn page_set_plan(report: &OpenReportState, page_set_id: Option<&str>, database_names: bool) -> Result<Option<PageRenderPlanV1>, String> {
     let definition = &report.report;
     let Some(layout) = definition.page_layout.as_ref().filter(|layout| !layout.page_definitions.is_empty()) else {
         return Ok(None);
@@ -261,18 +267,85 @@ fn page_layout_preview(report: &OpenReportState, policy: Rc<dyn RedactionPolicy>
     // columns of its data.
     let runtime = PageLayoutQueryRuntime::from_query_results(&keys, &results);
     let page_sets = layout_adapter::page_sets_from_layout(layout, &names, &uuids, &runtime, &definition.assets, &definition.attachments, report.file_path.as_deref());
-    let Some(first) = page_sets.first() else {
+    let Some(set) = page_sets.iter().find(|set| page_set_id.is_none_or(|id| set.page_id == id)) else {
         return Ok(None);
     };
-    let first_page = PageLayoutV1 {
-        page_setup: first.setup.clone(),
-        page_definitions: vec![first.page.clone()],
-        objects: layout_adapter::objects_with_database_labels(&first.objects),
+    let one = PageLayoutV1 {
+        page_setup: set.setup.clone(),
+        page_definitions: vec![set.page.clone()],
+        objects: if database_names { layout_adapter::objects_with_database_labels(&set.objects) } else { set.objects.clone() },
         ..PageLayoutV1::default()
     };
-    let plan = derive_page_render_plan(&definition.title, &keys, &first_page, &definition.assets, &definition.attachments, report.file_path.as_deref(), &results)
-        .map_err(|error| error.to_string())?;
-    page_preview(&plan, policy).map(Some)
+    derive_page_render_plan(&definition.title, &keys, &one, &definition.assets, &definition.attachments, report.file_path.as_deref(), &results)
+        .map(Some)
+        .map_err(|error| error.to_string())
+}
+
+/// The picture of the first page of the first page set of a report, or `None` when it has no page.
+fn page_layout_preview(report: &OpenReportState, policy: Rc<dyn RedactionPolicy>) -> Result<Option<SavedPreview>, String> {
+    page_set_plan(report, None, true)?.map(|plan| page_preview(&plan, policy)).transpose()
+}
+
+/// One page of a page set, counted from 1: where its widgets are, and a picture of it drawn under `policy`. Database
+/// names are not drawn.
+pub(crate) fn page_picture(
+    report: &OpenReportState,
+    page_set_id: &str,
+    number: usize,
+    policy: Rc<dyn RedactionPolicy>,
+) -> Result<(serde_json::Value, SavedPreview), String> {
+    let plan = page_set_plan(report, Some(page_set_id), false)?.ok_or("The report has no such page set.")?;
+    let count = plan.pages.len();
+    if number == 0 || number > count {
+        return Err(format!("The page set has {count} page(s)."));
+    }
+    let facts = describe_page(&plan.pages[number - 1], number, count);
+    Ok((facts, sheet_preview(&plan, number - 1, policy)?))
+}
+
+/// Where the widgets of a page are, in points, and which of them leave the page or its margins, or cover each other.
+fn describe_page(page: &PageRenderPageV1, number: usize, count: usize) -> serde_json::Value {
+    let (width, height) = page_size_points(&page.page_setup);
+    let margins = &page.page_setup.margins;
+    let points = crate::state::length_to_points;
+    let inside = (points(margins.left), points(margins.top), width - points(margins.right), height - points(margins.bottom));
+    let boxes: Vec<(&str, f64, f64, f64, f64)> = page
+        .widgets
+        .iter()
+        .map(|widget| {
+            let (x, y) = (points(widget.bounds.x), points(widget.bounds.y));
+            (widget.object_id.as_str(), x, y, x + points(widget.bounds.width), y + points(widget.bounds.height))
+        })
+        .collect();
+    // Lines and watermarks are laid over other things on purpose.
+    let solid = |kind: PageRenderWidgetKindV1| !matches!(kind, PageRenderWidgetKindV1::Line | PageRenderWidgetKindV1::Watermark);
+    let widgets: Vec<serde_json::Value> = page
+        .widgets
+        .iter()
+        .zip(&boxes)
+        .map(|(widget, &(id, left, top, right, bottom))| {
+            let covers: Vec<&str> = page
+                .widgets
+                .iter()
+                .zip(&boxes)
+                .filter(|(other, (other_id, l, t, r, b))| {
+                    solid(widget.kind) && solid(other.kind) && *other_id != id && *l < right && *r > left && *t < bottom && *b > top
+                })
+                .map(|(_, other)| other.0)
+                .collect();
+            let round = |value: f64| (value * 10.0).round() / 10.0;
+            serde_json::json!({
+                "widget_id": id,
+                "kind": format!("{:?}", widget.kind),
+                "x": round(left), "y": round(top), "width": round(right - left), "height": round(bottom - top),
+                "off_the_page": left < 0.0 || top < 0.0 || right > width + 0.5 || bottom > height + 0.5,
+                "in_the_margins": left < inside.0 - 0.5 || top < inside.1 - 0.5 || right > inside.2 + 0.5 || bottom > inside.3 + 0.5,
+                "overlaps": covers,
+                "continues_over_pages": widget.page_count,
+            })
+        })
+        .collect();
+    serde_json::json!({ "page": number, "page_count": count, "width_points": width, "height_points": height, "widgets": widgets })
 }
 
 /// The policy that the pictures saved with reports are drawn under: placeholder bars for the data. The one place that

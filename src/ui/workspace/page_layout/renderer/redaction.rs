@@ -26,6 +26,8 @@ pub(crate) enum Content {
     BodyCell,
     /// A chart, whose shape shows the values it draws.
     Chart,
+    /// An image placed on the page. It is not data of the report, but it may be anything.
+    Picture,
 }
 
 /// What is drawn for a piece of content.
@@ -63,11 +65,13 @@ impl RedactionPolicy for ShowEverything {
 pub(crate) struct SkeletonPolicy {
     /// How the labels of the columns are drawn. They are data too: a column can be named after what it holds.
     pub(crate) headers: Treatment,
+    /// How images placed on the page are drawn.
+    pub(crate) pictures: Treatment,
 }
 
 impl Default for SkeletonPolicy {
     fn default() -> Self {
-        Self { headers: Treatment::Skeleton }
+        Self { headers: Treatment::Skeleton, pictures: Treatment::Show }
     }
 }
 
@@ -75,6 +79,7 @@ impl RedactionPolicy for SkeletonPolicy {
     fn treatment(&self, content: Content) -> Treatment {
         match content {
             Content::HeaderCell => self.headers,
+            Content::Picture => self.pictures,
             Content::BodyCell | Content::Chart => Treatment::Skeleton,
         }
     }
@@ -221,7 +226,7 @@ mod tests {
 
     #[test]
     fn the_skeleton_policy_can_leave_the_headers_alone() {
-        let policy = SkeletonPolicy { headers: Treatment::Show };
+        let policy = SkeletonPolicy { headers: Treatment::Show, ..SkeletonPolicy::default() };
         assert_eq!(policy.treatment(Content::HeaderCell), Treatment::Show);
         assert_eq!(policy.treatment(Content::BodyCell), Treatment::Skeleton);
         assert_eq!(policy.treatment(Content::Chart), Treatment::Skeleton);

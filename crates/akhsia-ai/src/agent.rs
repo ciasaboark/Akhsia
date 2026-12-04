@@ -497,7 +497,12 @@ impl Turn<'_> {
         }
         self.host.event(Event::Activity(Activity::RunningTool(call.name.clone())));
         match self.host.execute(call, prepared).await {
-            Execution::Done { content, images } => {
+            Execution::Done { mut content, mut images } => {
+                let blind = self.settings.model_info.as_ref().is_some_and(|model| model.supports_images == Some(false));
+                if blind && !images.is_empty() {
+                    images.clear();
+                    content.push_str("\n(The picture was left out: this model does not take images.)");
+                }
                 self.host.event(Event::ToolFinished { call: call.clone(), status: CallStatus::Succeeded, detail: content.clone() });
                 Block::ToolResult(ToolResult { call_id: call.id.clone(), name: call.name.clone(), content, is_error: false, images })
             }
