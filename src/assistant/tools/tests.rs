@@ -197,7 +197,7 @@ fn only_tools_that_read_run_without_approval() {
     let catalog = catalog();
     for spec in catalog.registry.specs() {
         // Some of what only reads asks all the same: it shows more of the user's setup than names.
-        let asks = ["get_settings"].contains(&&*spec.name);
+        let asks = ["get_settings", "get_connection", "browse_database_schema", "test_connection"].contains(&&*spec.name);
         assert_eq!(spec.gated, spec.access != akhsia_ai::tools::Access::View || spec.reads_data || asks, "{}", spec.name);
         assert_eq!(spec.enabled_by_default, !spec.reads_data, "{}", spec.name);
         assert!(!spec.summary.is_empty() && !spec.instructions.is_empty());
@@ -549,4 +549,81 @@ fn only_listed_settings_exist_and_changes_to_them_can_be_taken_back() {
     reverted(&mut bench, &changes);
     assert!(bench.app.state.settings.notifications.job_failed);
     assert_eq!(bench.app.state.settings.reports.default_author.name, "");
+}
+
+fn warehouse() -> crate::state::ConnectionProfile {
+    let field = |key: &str, value: &str, secret: bool| {
+        json!({ "key": key, "label": key, "value": value, "required": key != "port", "mask_in_ui": secret, "exclude_from_export": secret || key == "user" })
+    };
+    serde_json::from_value(json!({ "id": 7, "name": "Warehouse", "description": null, "connection_type": "odbc", "driver_name": "PostgreSQL Unicode",
+        "allow_writes": false, "fields": [field("server", "db.example", false), field("port", "5432", false), field("database", "sales", false), field("user", "sam-the-user", false), field("odbc_property:Pwd", "hunter22", false)] }))
+    .unwrap()
+}
+
+#[test]
+fn sensitive_connection_values_are_never_shown() {
+    let mut bench = Bench::new();
+    bench.app.state.connection_profiles.push(warehouse());
+    let shown = bench.approved("get_connection", json!({"name": "Warehouse"}));
+    let Execution::Done { content, .. } = shown.execution else { panic!() };
+    assert!(content.contains("db.example") && content.contains("[redacted]"), "{content}");
+    assert!(!content.contains("hunter22") && !content.contains("sam-the-user"), "{content}");
+}
+
+#[test]
+fn writing_a_sensitive_value_rejects_the_whole_call() {
+    let mut bench = Bench::new();
+    bench.app.state.connection_profiles.push(warehouse());
+    for input in [
+        json!({"name": "Warehouse", "fields": {"server": "other", "user": "root"}}),
+        json!({"name": "Warehouse", "fields": {"odbc_property:Pwd": "x"}}),
+        json!({"name": "Warehouse", "fields": {"server": "[redacted]"}}),
+    ] {
+        let reason = refusal(&mut bench, "edit_connection", input);
+        assert!(reason.contains("not allowed to write to a sensitive value"), "{reason}");
+    }
+    let reason = refusal(&mut bench, "create_connection", json!({"name": "New", "driver": "PostgreSQL Unicode", "fields": {"server": "a", "port": "1", "database": "b", "user": "u"}}));
+    assert!(reason.contains("rejected because of: user"), "{reason}");
+    assert!(refusal(&mut bench, "create_connection", json!({"name": "New", "driver": "/tmp/evil.so"})).contains("no installed driver"));
+    assert!(refusal(&mut bench, "edit_connection", json!({"name": "Warehouse", "fields": {"ReadOnly": "0"}})).contains("has no field"));
+    assert_eq!(bench.app.state.connection_profiles[0].fields[0].value, "db.example");
+}
+
+#[test]
+fn a_connection_edit_empties_secrets_and_taking_it_back_restores_them() {
+    let mut bench = Bench::new();
+    bench.app.state.connection_profiles.push(warehouse());
+    bench.app.jobs_on_connections = vec!["Nightly".into()];
+    let input = json!({"name": "Warehouse", "fields": {"server": "db2.example"}});
+    let preview = bench.prepare("edit_connection", &input).unwrap().preview.unwrap();
+    let warnings = preview.warnings.join(" ");
+    assert!(warnings.contains("user, odbc_property:Pwd") && warnings.contains("Nightly"), "{warnings}");
+    let made = changed(bench.approved("edit_connection", input));
+    let value = |bench: &Bench, key: &str| bench.app.state.connection_profiles[0].fields.iter().find(|field| field.key == key).unwrap().value.clone();
+    assert_eq!((value(&bench, "server").as_str(), value(&bench, "user").as_str(), value(&bench, "odbc_property:Pwd").as_str()), ("db2.example", "", ""));
+    // What is recorded never holds a secret.
+    let recorded = serde_json::to_string(&made).unwrap();
+    assert!(!recorded.contains("hunter22") && !recorded.contains("sam-the-user"), "{recorded}");
+    reverted(&mut bench, &made);
+    assert_eq!((value(&bench, "server").as_str(), value(&bench, "odbc_property:Pwd").as_str()), ("db.example", "hunter22"));
+
+    // A password typed in since is the user's, and is not overwritten.
+    let made = changed(bench.approved("edit_connection", json!({"name": "Warehouse", "fields": {"port": "6000"}})));
+    bench.app.state.connection_profiles[0].fields[4].value = "new-secret".into();
+    assert!(changes::revert(&mut bench.app, &made[0]).is_err());
+}
+
+#[test]
+fn connections_are_made_read_only_and_can_be_deleted_and_restored() {
+    let mut bench = Bench::new();
+    let made = changed(bench.approved("create_connection", json!({"name": "Local", "driver": "SQLite", "fields": {"database_file": "/tmp/x.db"}})));
+    assert!(!bench.app.state.connection_profiles[0].allow_writes);
+    reverted(&mut bench, &made);
+    assert!(bench.app.state.connection_profiles.is_empty());
+    bench.app.state.connection_profiles.push(warehouse());
+    assert!(bench.prepare("delete_connection", &json!({"name": "Warehouse"})).unwrap().preview.unwrap().destructive);
+    let made = changed(bench.approved("delete_connection", json!({"name": "Warehouse"})));
+    assert!(bench.app.state.connection_profiles.is_empty());
+    reverted(&mut bench, &made);
+    assert_eq!(bench.app.state.connection_profiles[0].fields[4].value, "hunter22");
 }

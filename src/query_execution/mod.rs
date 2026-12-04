@@ -3,7 +3,7 @@ use crate::state::{ConnectionProfile, ResultColumn, ResultRow};
 mod approval;
 mod batch;
 mod connection_manager;
-mod connection_test;
+pub(crate) mod connection_test;
 pub(crate) mod odbc;
 mod odbc_text;
 mod parameters;

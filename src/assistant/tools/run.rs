@@ -102,8 +102,8 @@ pub(crate) fn run_outcome(state: &AppState, report_id: u64) -> Option<Result<Val
     if report.data_load_stage == DataLoadStage::BackedOut {
         return Some(Err(String::from("The user cancelled the run, or closed the window asking for prompt values.")));
     }
-    let error = |state: &ExecutionState| match state {
-        ExecutionState::Failed { message, .. } => Some(message.chars().take(MAX_ERROR_CHARS).collect::<String>()),
+    let error = |run: &ExecutionState| match run {
+        ExecutionState::Failed { message, .. } => Some(super::connections::scrub(&state.connection_profiles, message).chars().take(MAX_ERROR_CHARS).collect::<String>()),
         _ => None,
     };
     let queries: Vec<Value> = report

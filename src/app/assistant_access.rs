@@ -13,6 +13,7 @@ use super::{AppInput, AppModel, execution_context_review_reason};
 use crate::assistant::tools::{AppAccess, JobFacts, Link, Pending, Screen, TemplateFacts, hide_folders, run_outcome};
 use crate::assistant::window_tools::{Errand, WindowTools};
 use crate::prompt_validation::validate_report_prompts;
+use crate::state::ConnectionProfile;
 use crate::state::{AppState, OpenReportState, ReportDefinition};
 use crate::ui::ShellCommand;
 
@@ -162,6 +163,35 @@ impl AppAccess for MainWindow<'_> {
     fn set_setting(&mut self, key: &str, value: &Value) -> Result<(), String> {
         let (_, change) = crate::app_settings::with_preference_json(&self.model.state.settings, key, value)?;
         self.model.change_preference(key, change)
+    }
+
+    fn set_connections(&mut self, connections: Vec<ConnectionProfile>) -> Result<(), String> {
+        if crate::ui::connection_windows_open() {
+            return Err(String::from("A window that edits connections is open. Close it and try again."));
+        }
+        self.model.replace_connections(connections, self.sender)
+    }
+
+    fn odbc_drivers(&self) -> Vec<String> {
+        crate::ui::installed_odbc_drivers()
+    }
+
+    fn jobs_using_connection(&self, connection: &str) -> Result<Vec<String>, String> {
+        let service = crate::assistant::service::current().ok_or("The scheduled jobs cannot be read.")?;
+        let database = service.database();
+        service.runtime().block_on(async {
+            let database = database.lock().await;
+            let mut using = Vec::new();
+            for job in database.jobs().await? {
+                let report = crate::report_storage::import_report(&database.snapshot_path(&job.snapshot_id)?);
+                // A job whose report cannot be read is named, as it may well use it.
+                let uses = report.map_or(true, |report| report.queries_for_storage().iter().any(|query| query.connection_name.as_deref() == Some(connection)));
+                if uses {
+                    using.push(job.name);
+                }
+            }
+            Ok(using)
+        })
     }
 
     fn templates(&self) -> Vec<TemplateFacts> {

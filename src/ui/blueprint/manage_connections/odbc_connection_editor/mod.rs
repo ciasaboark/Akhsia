@@ -674,6 +674,35 @@ fn field_templates_for_driver(
     ]
 }
 
+/// A field a connection with some driver has, without the widgets that edit it.
+pub(crate) struct ConnectionFieldChoice {
+    pub(crate) key: String,
+    pub(crate) label: String,
+    pub(crate) required: bool,
+    pub(crate) mask_in_ui: bool,
+    pub(crate) exclude_from_export: bool,
+    /// The values to choose from. Empty for free text.
+    pub(crate) options: Vec<String>,
+}
+
+/// The fields of a connection with `driver_name`, as the editor shows them.
+pub(crate) fn connection_field_choices(driver_name: &str, selected_auth_mode: Option<&str>) -> Vec<ConnectionFieldChoice> {
+    field_templates_for_driver(driver_name, selected_auth_mode)
+        .into_iter()
+        .map(|template| ConnectionFieldChoice {
+            label: template.display_label(),
+            key: template.key,
+            required: template.required,
+            mask_in_ui: template.mask_in_ui,
+            exclude_from_export: template.exclude_from_export,
+            options: match template.kind {
+                ConnectionFieldKind::Choice { options } => options.into_iter().map(str::to_owned).collect(),
+                _ => Vec::new(),
+            },
+        })
+        .collect()
+}
+
 /// Returns the exact driver keywords owned by the current main-panel controls.
 /// Runtime uses these same definitions so new controls cannot silently become
 /// overridable merely because a saved profile predates the field.

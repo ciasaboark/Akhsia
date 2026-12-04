@@ -2277,26 +2277,9 @@ impl SimpleComponent for AppModel {
                 self.resolve_exit_dirty_reports(decision, &sender);
             }
             AppInput::ConnectionProfilesUpdated(connection_profiles) => {
-                let reconnect_profiles = access_mode_reconnect_profiles(
-                    &self.state.connection_profiles,
-                    &connection_profiles,
-                    &self.state.connection_runtime_states,
-                );
-                if let Err(error) = self
-                    .preference_store
-                    .set_connection_profiles(connection_profiles.clone())
-                {
+                if let Err(error) = self.replace_connections(connection_profiles, &sender) {
                     eprintln!("{error}");
                 }
-                self.apply_connection_profile_updates(connection_profiles);
-                self.connection_manager
-                    .sync_profiles(&self.state.connection_profiles);
-                for profile in reconnect_profiles {
-                    self.connect_profile(profile, &sender);
-                }
-                self.sql_metadata_cache.borrow_mut().invalidate_all();
-                self.sync_shell_state();
-                self.sync_accelerators();
             }
             AppInput::ExecutionUpdate(event) => {
                 self.apply_execution_update(event, &sender);
@@ -2435,6 +2418,22 @@ impl AppModel {
         crate::formatting::set_app_formats(self.state.settings.formats.clone());
         self.sync_shell_state();
         Ok(())
+    }
+
+    /// Saves a new list of connections and puts it into effect, even when saving fails.
+    fn replace_connections(&mut self, connection_profiles: Vec<ConnectionProfile>, sender: &ComponentSender<Self>) -> Result<(), String> {
+        let reconnect_profiles =
+            access_mode_reconnect_profiles(&self.state.connection_profiles, &connection_profiles, &self.state.connection_runtime_states);
+        let saved = self.preference_store.set_connection_profiles(connection_profiles.clone());
+        self.apply_connection_profile_updates(connection_profiles);
+        self.connection_manager.sync_profiles(&self.state.connection_profiles);
+        for profile in reconnect_profiles {
+            self.connect_profile(profile, sender);
+        }
+        self.sql_metadata_cache.borrow_mut().invalidate_all();
+        self.sync_shell_state();
+        self.sync_accelerators();
+        saved
     }
 
     /// Applies connection definition edits and immediately updates open reports.

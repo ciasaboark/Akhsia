@@ -36,9 +36,15 @@ pub(crate) enum Target {
     PageSet { run: String, report_id: u64, page_set_id: String, position: usize },
     /// One setting of the app.
     Setting { key: String },
+    /// One saved connection.
+    Connection { run: String, connection_id: u64, position: usize },
 }
 
 impl Target {
+    pub(crate) fn connection(connection_id: u64, position: usize) -> Self {
+        Self::Connection { run: this_run().to_owned(), connection_id, position }
+    }
+
     pub(crate) fn setting(key: &str) -> Self {
         Self::Setting { key: key.to_owned() }
     }
@@ -244,6 +250,16 @@ pub(crate) fn read(app: &dyn AppAccess, target: &Target) -> Result<Option<Value>
         Target::Setting { key } => super::setting_keys::find(key)
             .and_then(|setting| crate::app_settings::preference_json(&app.state().settings, setting.key))
             .map(Ok),
+        Target::Connection { run, connection_id, .. } => {
+            if run != this_run() {
+                return Err(String::from("The app has been restarted since."));
+            }
+            app.state()
+                .connection_profiles
+                .iter()
+                .find(|profile| profile.id == *connection_id)
+                .map(|profile| serde_json::to_value(super::connections::ConnectionValue::of(profile.clone())))
+        }
     };
     value.transpose().map_err(|_| String::from("The value cannot be recorded."))
 }
@@ -415,6 +431,12 @@ fn write(app: &mut dyn AppAccess, target: Target, value: Option<&Value>) -> Resu
         Target::Setting { key } => {
             super::setting_keys::find(key).ok_or("There is no such setting.")?;
             app.set_setting(key, value.ok_or("A setting cannot be removed.")?)?;
+        }
+        Target::Connection { run, connection_id, position } => {
+            if run != this_run() {
+                return Err(String::from("The app has been restarted since."));
+            }
+            super::connections::write(app, *connection_id, *position, value.map(parsed).transpose()?)?;
         }
     }
     Ok(target)

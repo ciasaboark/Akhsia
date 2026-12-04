@@ -12,10 +12,11 @@ use akhsia_ai::tools::{Registry, ToolSpec};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use crate::state::{AppState, OpenReportState, ReportDefinition};
+use crate::state::{AppState, ConnectionProfile, OpenReportState, ReportDefinition};
 
 mod app_info;
 pub(crate) mod changes;
+mod connections;
 mod context;
 mod data;
 mod links;
@@ -85,6 +86,15 @@ pub(crate) trait AppAccess {
 
     /// Changes one setting, given as it is written in the preferences file.
     fn set_setting(&mut self, key: &str, value: &Value) -> Result<(), String>;
+
+    /// Replaces the saved connections.
+    fn set_connections(&mut self, connections: Vec<ConnectionProfile>) -> Result<(), String>;
+
+    /// The ODBC drivers that are installed.
+    fn odbc_drivers(&self) -> Vec<String>;
+
+    /// The names of the scheduled jobs whose reports use a connection.
+    fn jobs_using_connection(&self, connection: &str) -> Result<Vec<String>, String>;
 
     fn templates(&self) -> Vec<TemplateFacts>;
 
@@ -440,6 +450,7 @@ pub(crate) fn all() -> Vec<Tool> {
     tools.extend(data::tools());
     tools.extend(run::tools());
     tools.extend(settings::tools());
+    tools.extend(connections::tools());
     tools.extend(app_info::tools());
     tools.extend(links::tools());
     tools

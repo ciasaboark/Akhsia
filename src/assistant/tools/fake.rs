@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 
 use super::{AppAccess, JobFacts, Link, Pending, TemplateFacts};
-use crate::state::{AppState, OpenReportState, ReportDefinition};
+use crate::state::{AppState, ConnectionProfile, OpenReportState, ReportDefinition};
 
 #[derive(Default)]
 pub(crate) struct FakeApp {
@@ -14,6 +14,7 @@ pub(crate) struct FakeApp {
     pub(crate) saved: Vec<u64>,
     pub(crate) ran: Vec<u64>,
     pub(crate) exported: Vec<u64>,
+    pub(crate) jobs_on_connections: Vec<String>,
 }
 
 impl FakeApp {
@@ -67,6 +68,19 @@ impl AppAccess for FakeApp {
     fn set_setting(&mut self, key: &str, value: &Value) -> Result<(), String> {
         self.state.settings = crate::app_settings::with_preference_json(&self.state.settings, key, value)?.0;
         Ok(())
+    }
+
+    fn set_connections(&mut self, connections: Vec<ConnectionProfile>) -> Result<(), String> {
+        self.state.connection_profiles = connections;
+        Ok(())
+    }
+
+    fn odbc_drivers(&self) -> Vec<String> {
+        vec![String::from("PostgreSQL Unicode")]
+    }
+
+    fn jobs_using_connection(&self, _: &str) -> Result<Vec<String>, String> {
+        Ok(self.jobs_on_connections.clone())
     }
 
     fn templates(&self) -> Vec<TemplateFacts> {

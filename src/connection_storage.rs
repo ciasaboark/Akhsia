@@ -26,6 +26,20 @@ pub(crate) fn export_connection(path: &Path, connection: &ConnectionProfile) -> 
     })
 }
 
+/// Whether a field of a connection holds something secret or personal: whatever is masked on screen or left out of
+/// an exported connection.
+pub(crate) fn is_sensitive_field(field: &ConnectionFieldValue) -> bool {
+    let key = field.key.to_ascii_lowercase();
+    let keyword = crate::odbc_properties::property_keyword(field);
+    // The names are checked as well as the flags, for connections saved before there were flags.
+    field.mask_in_ui
+        || field.exclude_from_export
+        || key == "user"
+        || key == "private_key_file"
+        || ["password", "secret", "token"].iter().any(|part| key.contains(part))
+        || keyword.is_some_and(|keyword| crate::odbc_properties::sensitive_keyword(keyword) || keyword.eq_ignore_ascii_case("uid") || keyword.eq_ignore_ascii_case("user"))
+}
+
 /// Builds the newest export payload for one connection after applying sanitization rules.
 fn build_export_file(connection: &ConnectionProfile) -> Result<StoredAkcFileV3, String> {
     Ok(StoredAkcFileV3 {
