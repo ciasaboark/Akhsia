@@ -25,7 +25,7 @@ The assistant is optional and **disabled by default**. The user's privacy comes 
   * a small "Load models" link that refreshes the model list;
   * a warning under the model when it does not report tool support (a warning only: Ollama's flags are unreliable);
   * daily and monthly token limits; "Token usage <used>/<allowed> today, <used>/<allowed> this month"; a line chart
-    over "current month" (default), "current week", "last 3 months", "last 6 months", optionally split by kind of work;
+    over "current month" (default), "current week", "last 3 months", "last 6 months", optionally split by kind of work as stacked areas whose top is the total;
   * a Test Connection button at the bottom;
   * removing the connection.
 * Preferences also choose the **preferred connection and model**.

@@ -64,6 +64,8 @@ pub(super) struct Line {
 pub(super) struct Series {
     pub(super) days: Vec<NaiveDate>,
     pub(super) lines: Vec<Line>,
+    /// Whether the lines are parts of a total, drawn as areas stacked on each other.
+    pub(super) stacked: bool,
 }
 
 impl Series {
@@ -90,7 +92,27 @@ impl Series {
         } else {
             vec![line("Tokens", 0, None)]
         };
-        Self { days, lines }
+        Self { days, lines, stacked: by_kind }
+    }
+
+    /// For each line, how high it reaches on each day with the lines before it underneath.
+    pub(super) fn tops(&self) -> Vec<Vec<u64>> {
+        let mut below: Vec<u64> = Vec::new();
+        self.lines
+            .iter()
+            .map(|line| {
+                below.resize(line.values.len(), 0);
+                for (sum, value) in below.iter_mut().zip(&line.values) {
+                    *sum = sum.saturating_add(*value);
+                }
+                below.clone()
+            })
+            .collect()
+    }
+
+    /// The total of one day over all lines.
+    pub(super) fn total(&self, index: usize) -> u64 {
+        self.lines.iter().filter_map(|line| line.values.get(index)).fold(0, |sum, value| sum.saturating_add(*value))
     }
 
     /// How many equal steps the axis has below its top, so that each gridline is a round number too.
@@ -102,9 +124,9 @@ impl Series {
         if matches!(leading, 1 | 5) { 5 } else { 4 }
     }
 
-    /// The top of the chart: a round number at or above the largest value.
+    /// The top of the chart: a round number at or above the largest total of a day.
     pub(super) fn ceiling(&self) -> u64 {
-        let largest = self.lines.iter().flat_map(|line| line.values.iter()).copied().max().unwrap_or(0).max(4);
+        let largest = self.tops().last().and_then(|totals| totals.iter().copied().max()).unwrap_or(0).max(4);
         let magnitude = 10u64.pow(largest.ilog10());
         [1, 2, 4, 5, 8, 10].iter().map(|step| step * magnitude).find(|ceiling| *ceiling >= largest).unwrap_or(largest)
     }
@@ -149,8 +171,22 @@ mod tests {
     }
 
     #[test]
+    fn kinds_of_work_stack_up_to_the_total() {
+        let usage = [
+            DayUsage { day: day(12, 1), kind: UsageKind::Chat, tokens: 300 },
+            DayUsage { day: day(12, 1), kind: UsageKind::Reading, tokens: 400 },
+            DayUsage { day: day(12, 2), kind: UsageKind::Reading, tokens: 100 },
+        ];
+        let kinds = Series::new(&usage, Range::CurrentMonth, day(12, 2), true);
+        assert_eq!(kinds.tops(), [vec![300, 0], vec![700, 100]]);
+        let total = Series::new(&usage, Range::CurrentMonth, day(12, 2), false);
+        assert_eq!((kinds.total(0), kinds.ceiling()), (total.lines[0].values[0], total.ceiling()));
+        assert_eq!(kinds.ceiling(), 800);
+    }
+
+    #[test]
     fn the_axis_uses_round_numbers() {
-        let with = |value| Series { days: Vec::new(), lines: vec![Line { name: "", color: 0, values: vec![value] }] };
+        let with = |value| Series { days: Vec::new(), lines: vec![Line { name: "", color: 0, values: vec![value] }], stacked: false };
         assert_eq!(with(0).ceiling(), 4);
         assert_eq!(with(4_300).ceiling(), 5_000);
         assert_eq!(with(100_000).ceiling(), 100_000);

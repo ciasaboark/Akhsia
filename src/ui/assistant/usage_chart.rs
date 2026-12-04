@@ -11,6 +11,11 @@ use super::usage_series::{Range, Series, short};
 use crate::application_database::assistant::DayUsage;
 use crate::assistant::status::grouped;
 
+/// How wide the column of a chart of a single day is.
+const COLUMN: f64 = 32.0;
+/// How strongly an area is filled, so that the gridlines still show through it.
+const FILL: f64 = 0.65;
+
 /// The color of each line, for light and for dark backgrounds.
 const LIGHT: [u32; 8] = [0x257de0, 0xf47230, 0x00b894, 0xf2a600, 0xee7fac, 0x008a17, 0x6a4ce2, 0xec4647];
 const DARK: [u32; 8] = [0x338ced, 0xe76624, 0x00a888, 0xd28e05, 0xe24d8b, 0x0aac23, 0x9887ef, 0xeb6263];
@@ -72,6 +77,10 @@ fn draw(area: &gtk::DrawingArea, context: &cairo::Context, width: f64, height: f
     context.set_line_width(2.0);
     context.set_line_join(cairo::LineJoin::Round);
     context.set_line_cap(cairo::LineCap::Round);
+    context.new_path();
+    if series.stacked {
+        return draw_areas(context, series, width, y_of);
+    }
     for line in &series.lines {
         let (r, g, b) = rgb(line.color);
         context.set_source_rgb(r, g, b);
@@ -95,13 +104,63 @@ fn draw(area: &gtk::DrawingArea, context: &cairo::Context, width: f64, height: f
     Ok(())
 }
 
+/// The lines as areas on top of each other, so that the upper edge of the last one is the total.
+fn draw_areas(context: &cairo::Context, series: &Series, width: f64, y_of: impl Fn(u64) -> f64) -> Result<(), cairo::Error> {
+    let count = series.days.len();
+    // A single day has no width of its own, so it is drawn as a column.
+    let points = |values: &[u64]| -> Vec<(f64, f64)> {
+        match values {
+            [value] => {
+                let middle = x_of(0, 1, width);
+                vec![(middle - COLUMN / 2.0, y_of(*value)), (middle + COLUMN / 2.0, y_of(*value))]
+            }
+            _ => values.iter().enumerate().map(|(index, value)| (x_of(index, count, width), y_of(*value))).collect(),
+        }
+    };
+    let tops = series.tops();
+    let mut below = points(&vec![0; count]);
+    let mut edges = Vec::new();
+    for (line, top) in series.lines.iter().zip(&tops) {
+        let top = points(top);
+        let (r, g, b) = rgb(line.color);
+        context.set_source_rgba(r, g, b, FILL);
+        // The axis labels leave a point behind, which the area must not reach to.
+        context.new_path();
+        for (x, y) in top.iter().chain(below.iter().rev()) {
+            context.line_to(*x, *y);
+        }
+        context.close_path();
+        context.fill()?;
+        edges.push((line, top.clone(), below));
+        below = top;
+    }
+    // The edges go over all the areas. A stretch where a kind of work has nothing gets none, which would otherwise
+    // paint its color along the top of what is underneath.
+    for (line, top, below) in edges {
+        let (r, g, b) = rgb(line.color);
+        context.set_source_rgb(r, g, b);
+        for (top, below) in top.windows(2).zip(below.windows(2)) {
+            if top[0].1 < below[0].1 || top[1].1 < below[1].1 {
+                context.move_to(top[0].0, top[0].1);
+                context.line_to(top[1].0, top[1].1);
+            }
+        }
+        context.stroke()?;
+    }
+    Ok(())
+}
+
 /// What the pointer is over: the day nearest to it and what each line has for it.
 fn describe(series: &Series, x: f64, width: f64) -> Option<String> {
     let count = series.days.len();
     let index = (0..count).min_by(|a, b| (x_of(*a, count, width) - x).abs().total_cmp(&(x_of(*b, count, width) - x).abs()))?;
     let mut text = series.days.get(index)?.format("%A %-d %B").to_string();
-    for line in &series.lines {
+    // From the top down, as the areas lie.
+    for line in series.lines.iter().rev() {
         text.push_str(&format!("\n{}: {}", line.name, grouped(line.values.get(index).copied().unwrap_or(0))));
+    }
+    if series.stacked {
+        text.push_str(&format!("\nTotal: {}", grouped(series.total(index))));
     }
     Some(text)
 }
@@ -110,7 +169,7 @@ fn legend(series: &Series) -> gtk::FlowBox {
     let legend = gtk::FlowBox::builder().selection_mode(gtk::SelectionMode::None).max_children_per_line(4).column_spacing(12).build();
     for line in &series.lines {
         let entry = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        let swatch = gtk::DrawingArea::builder().content_width(12).content_height(3).valign(gtk::Align::Center).build();
+        let swatch = gtk::DrawingArea::builder().content_width(10).content_height(10).valign(gtk::Align::Center).build();
         let color = line.color;
         swatch.set_draw_func(move |_, context, _, _| {
             let (r, g, b) = rgb(color);
