@@ -174,22 +174,25 @@ impl Transcript {
 
     /// A request for approval that can no longer be answered.
     pub(crate) fn expired(&mut self, call_id: &str) -> Option<Change> {
-        let index = self.find(|item| matches!(item, Item::Approval { call, .. } if call.id == call_id))?;
-        match self.items.get_mut(index) {
-            Some(Item::Approval { state, .. }) if *state == ApprovalState::Pending => {
-                *state = ApprovalState::Expired;
-                Some(Change::Updated(index))
-            }
-            _ => None,
-        }
+        self.unanswered(call_id, ApprovalState::Expired)
     }
 
     /// A request for approval withdrawn for a message from the user.
     pub(crate) fn superseded(&mut self, call_id: &str) -> Option<Change> {
+        self.unanswered(call_id, ApprovalState::Superseded)
+    }
+
+    /// A request for approval of a response that was cancelled.
+    pub(crate) fn cancelled(&mut self, call_id: &str) -> Option<Change> {
+        self.unanswered(call_id, ApprovalState::Cancelled)
+    }
+
+    /// Settles a request for approval that is still open.
+    fn unanswered(&mut self, call_id: &str, next: ApprovalState) -> Option<Change> {
         let index = self.find(|item| matches!(item, Item::Approval { call, .. } if call.id == call_id))?;
         match self.items.get_mut(index) {
             Some(Item::Approval { state, .. }) if *state == ApprovalState::Pending => {
-                *state = ApprovalState::Superseded;
+                *state = next;
                 Some(Change::Updated(index))
             }
             _ => None,

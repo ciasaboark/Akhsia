@@ -5,7 +5,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use akhsia_ai::agent::Prepared;
+use akhsia_ai::agent::{Cancelled, Prepared};
 use akhsia_ai::model::ToolCall;
 use akhsia_ai::tools::Registry;
 
@@ -32,8 +32,9 @@ pub(crate) trait Toolbox {
     fn prepare(&self, call: ToolCall) -> Answer<Result<Checked, String>>;
 
     /// Carries out a call that was prepared, and approved where that is needed. A call that was let through a gate
-    /// names what it was let through for, and is not carried out unless that is still just what it needs.
-    fn execute(&self, call: ToolCall, prepared: Prepared, through: Option<Permission>) -> Answer<Executed>;
+    /// names what it was let through for, and is not carried out unless that is still just what it needs. Nothing is
+    /// started once `cancelled` says the turn was.
+    fn execute(&self, call: ToolCall, prepared: Prepared, through: Option<Permission>, cancelled: Cancelled) -> Answer<Executed>;
 
     /// How each thing is now, as its gate sees it, or nothing when it can have no gate any more.
     fn states(&self, things: Vec<(Gate, Thing)>) -> Answer<Vec<Option<Subject>>>;

@@ -87,7 +87,7 @@ impl Fixture {
         Self::scripted(context, steps)
     }
 
-    fn scripted(context: glib::MainContext, steps: Vec<Step>) -> Self {
+    pub(crate) fn scripted(context: glib::MainContext, steps: Vec<Step>) -> Self {
         let directory = std::env::temp_dir().join(format!("akhsia-assistant-gates-{}", uuid::Uuid::new_v4()));
         let provider = Arc::new(ScriptedProvider::new(steps));
         let factory: ProviderFactory = Arc::new(move |_, _| Box::new(Shared(provider.clone())));
@@ -102,6 +102,7 @@ impl Fixture {
             WindowTools::new(Box::new(move |errand: Errand| errand(&mut *app.borrow_mut())))
         };
         let session = ChatSession::new(service, Rc::new(tools));
+        session.set_shown(true);
         let passed = Rc::new(Cell::new(0));
         let start = Moment::now();
         session.set_clock({
@@ -396,6 +397,152 @@ fn revoking_all_also_stops_what_was_allowed_for_a_report_still_being_made() {
     });
     fixture.wait_until(|session| !session.is_running());
     assert!(fixture.open().is_empty());
+}
+
+#[test]
+fn leaving_the_chat_revokes_everything_and_stops_the_turn() {
+    // A cancelled turn asks the model for nothing more.
+    let steps = vec![Step::calls(&[retitle(1, "A")]), Step::text("Done"), Step::calls(&[retitle(2, "B")]), Step::calls(&[retitle(1, "C")]), Step::text("Done")];
+    let fixture = Fixture::scripted(glib::MainContext::new(), steps);
+    let back = Rc::new(RefCell::new(Vec::new()));
+    fixture.session.set_listener({
+        let back = back.clone();
+        move |update| {
+            if let Update::Unsent(text) = update {
+                back.borrow_mut().push(text.clone());
+            }
+        }
+    });
+    fixture.asked_for(Gate::ReportEdits, Reply::AllowAndRemember);
+    assert!(matches!(fixture.ask(), Seen::Asked(_)));
+    let id = Fixture::waiting(&fixture.session).unwrap();
+    fixture.within(|session| {
+        session.set_shown(false);
+        assert!(session.state.borrow().gates.is_empty());
+        // The card is settled at once, and a late click counts for nothing.
+        assert!(matches!((0..session.item_count()).rev().find_map(|index| match session.item(index) {
+            Some(Item::Approval { state, .. }) => Some(state),
+            _ => None,
+        }), Some(ApprovalState::Cancelled)));
+        session.decide(&id, Reply::AllowAndRemember);
+        assert!(!session.send("Go on") && !session.steer("Go on"));
+    });
+    fixture.wait_until(|session| !session.is_running());
+    assert_eq!(fixture.title(2), "Stock");
+    assert!(fixture.open().is_empty());
+    assert!(fixture.recorded().last().unwrap().1.ends_with("the sidebar was closed"));
+    assert!(!fixture.within(|session| session.send("Go")), "nothing is sent while the chat is away");
+    fixture.within(|session| session.set_shown(true));
+    fixture.asked_for(Gate::ReportEdits, Reply::Deny);
+
+    // A message that was waiting is handed back, not sent.
+    let fixture = Fixture::new(vec![retitle(1, "A")]);
+    fixture.session.set_listener({
+        let back = back.clone();
+        move |update| {
+            if let Update::Unsent(text) = update {
+                back.borrow_mut().push(text.clone());
+            }
+        }
+    });
+    fixture.within(|session| {
+        assert!(session.send("Go"));
+        assert!(session.steer("also this"));
+        assert!(session.send_now());
+        session.set_shown(false);
+    });
+    fixture.wait_until(|session| !session.is_running());
+    assert_eq!(*back.borrow(), ["also this"]);
+}
+
+#[test]
+fn no_tool_is_checked_asked_about_or_run_once_the_turn_is_halted() {
+    for hide in [true, false] {
+        let fixture = Fixture::new(vec![retitle(1, "A")]);
+        let call = ToolCall { id: "late".into(), name: "edit_report".into(), input: json!({"report_id": 1, "title": "Z"}) };
+        let preview = Preview { title: "Allow?".into(), description: Vec::new(), details: Vec::new(), warnings: Vec::new(), approve_label: "Allow".into(), destructive: false };
+        fixture.within(|session| {
+            assert!(session.send("Go"));
+            // What the turn had already asked for when the user stopped it.
+            if hide { session.set_shown(false) } else { session.stop() }
+            let (reply, mut prepared) = oneshot::channel();
+            assert!(session.answer(Ask::Prepare(call.clone(), reply)));
+            assert!(prepared.try_recv().unwrap().is_err());
+            let (reply, mut decision) = oneshot::channel();
+            assert!(session.answer(Ask::Approve(call.clone(), preview, reply)));
+            assert_eq!(decision.try_recv().unwrap(), Decision::Denied);
+            assert_eq!(Fixture::waiting(session), None);
+            let (reply, mut execution) = oneshot::channel();
+            assert!(session.answer(Ask::Execute(call.clone(), Prepared::default(), reply)));
+            assert!(matches!(execution.try_recv().unwrap(), Execution::Stale(_)));
+        });
+        fixture.wait_until(|session| !session.is_running());
+        assert_eq!(fixture.title(1), "Sales");
+    }
+}
+
+#[test]
+fn a_call_still_on_its_way_to_the_app_is_not_run_after_the_turn_is_cancelled() {
+    let fixture = Fixture::new(Vec::new());
+    let (canceller, cancelled) = cancellation();
+    canceller.cancel();
+    let call = ToolCall { id: "late".into(), name: "edit_report".into(), input: json!({"report_id": 1, "title": "Z"}) };
+    let running = fixture.toolbox().execute(call, Prepared::default(), None, cancelled);
+    let executed = fixture.context.block_on(running);
+    assert!(matches!(executed.execution, Execution::Stale(_)));
+    assert!(executed.changes.is_empty());
+    assert_eq!(fixture.title(1), "Sales");
+}
+
+#[test]
+fn a_turn_can_be_interrupted_to_send_what_is_waiting() {
+    let steps = vec![Step::calls(&[retitle(1, "A")]), Step::text("Done"), Step::Hang, Step::text("Heard")];
+    let fixture = Fixture::scripted(glib::MainContext::new(), steps);
+    fixture.asked_for(Gate::ReportEdits, Reply::AllowAndRemember);
+    fixture.within(|session| {
+        assert!(session.send("Go"));
+        assert!(!session.send_now(), "nothing waits");
+    });
+    fixture.wait_until(|session| matches!(session.activity(), Some(Activity::Thinking)));
+    // The model hangs, so only an interruption gets the message to it. It is given time to be asked first.
+    let asked = Instant::now();
+    fixture.wait_until(|_| asked.elapsed() > Duration::from_millis(500));
+    fixture.within(|session| {
+        assert!(session.steer("faster"));
+        assert!(session.can_send_now() && session.send_now());
+        assert!(!session.can_send_now() && !session.send_now());
+        assert_eq!(session.queued().as_deref(), Some("faster"));
+    });
+    fixture.wait_until(|session| !session.is_running());
+    let items = fixture.items();
+    assert!(matches!(&items[items.len() - 2], Item::User(text) if text == "faster"), "{items:?}");
+    assert!(matches!(&items[items.len() - 1], Item::Response(text) if text == "Heard"), "{items:?}");
+    assert!(!items.iter().any(|item| matches!(item, Item::Notice { text, .. } if text == "Stopped.")));
+    assert_eq!(fixture.open().len(), 1, "interrupting is not revoking");
+}
+
+#[test]
+fn stopping_after_asking_to_send_now_cancels_the_message_too() {
+    let fixture = Fixture::new(vec![retitle(1, "A")]);
+    let back = Rc::new(RefCell::new(Vec::new()));
+    fixture.session.set_listener({
+        let back = back.clone();
+        move |update| {
+            if let Update::Unsent(text) = update {
+                back.borrow_mut().push(text.clone());
+            }
+        }
+    });
+    fixture.within(|session| {
+        assert!(session.send("Go"));
+        assert!(session.steer("never mind"));
+        assert!(session.send_now());
+        session.stop();
+        assert_eq!(session.queued(), None);
+    });
+    fixture.wait_until(|session| !session.is_running());
+    assert_eq!(*back.borrow(), ["never mind"]);
+    assert!(!fixture.items().iter().any(|item| matches!(item, Item::User(text) if text == "never mind")));
 }
 
 #[test]

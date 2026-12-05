@@ -29,6 +29,12 @@ const CHOOSER_SPACING: i32 = 4;
 const BUTTON_MARGIN: i32 = 2;
 const BUTTON_MOVE: u32 = 150;
 
+const NOT_SENT: &str = "Not sent yet";
+const SENDING: &str = "Sending as soon as the current step ends";
+
+const CANCEL_HINT: &str = "Esc to cancel";
+const SEND_NOW_HINT: &str = "Esc to send queued messages now";
+
 const COMPOSER_MARGIN: i32 = 8;
 /// What a chooser's button takes besides the text: its padding, border and arrow.
 const CHOOSER_CHROME: i32 = 38;
@@ -135,7 +141,12 @@ struct Widgets {
     send: gtk::Button,
     send_shown: gtk::Revealer,
     stop_shown: gtk::Revealer,
+    /// What Esc does, told below the message while it is being written during a turn.
+    hint: gtk::Label,
+    hint_shown: gtk::Revealer,
+    focus: gtk::EventControllerFocus,
     queued: gtk::Box,
+    queued_heading: gtk::Label,
     queued_text: gtk::Label,
 }
 
@@ -175,7 +186,10 @@ impl Panel {
                 self.show_empty();
             }
             Update::Activity => self.show_activity(),
-            Update::Steering => self.show_queued(),
+            Update::Steering => {
+                self.show_queued();
+                self.update_send();
+            }
             Update::Unsent(text) => self.put_back(text),
             Update::Selection => self.show_choices(),
             Update::Gates => self.widgets.gates.show(&self.session.open_gates()),
@@ -236,6 +250,9 @@ impl Panel {
 
     /// The message that waits for the running turn stays below the conversation until it is sent.
     fn show_queued(&self) {
+        // Waiting, though the turn can no longer be interrupted for it: that has been done.
+        let sending = self.session.queued().is_some() && !self.session.can_send_now();
+        self.widgets.queued_heading.set_label(if sending { SENDING } else { NOT_SENT });
         let queued = self.session.queued();
         self.widgets.queued.set_visible(queued.is_some());
         self.widgets.queued_text.set_text(queued.as_deref().unwrap_or_default());
@@ -261,6 +278,13 @@ impl Panel {
         let running = self.session.is_running();
         self.widgets.stop_shown.set_reveal_child(running);
         self.widgets.send_shown.set_reveal_child(!running || written);
+        self.widgets.hint.set_label(if self.session.can_send_now() { SEND_NOW_HINT } else { CANCEL_HINT });
+        self.widgets.hint_shown.set_reveal_child(running && self.widgets.focus.contains_focus());
+        if running {
+            self.widgets.input.add_css_class(super::TAKES_ESCAPE);
+        } else {
+            self.widgets.input.remove_css_class(super::TAKES_ESCAPE);
+        }
     }
 
     fn show_choices(&self) {
@@ -427,11 +451,20 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
     let both = 2 * (send.measure(gtk::Orientation::Vertical, -1).1);
     writing.set_min_content_height(both);
 
+    let hint = gtk::Label::builder().xalign(0.0).wrap(true).margin_top(4).margin_start(8).css_classes(["caption", "dim-label"]).build();
+    let hint_shown = gtk::Revealer::builder().child(&hint).transition_type(gtk::RevealerTransitionType::SlideDown).transition_duration(BUTTON_MOVE).build();
+    let written = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    written.append(&line);
+    written.append(&hint_shown);
+    let focus = gtk::EventControllerFocus::new();
+    input.add_controller(focus.clone());
+
     let queued_text = gtk::Label::builder().wrap(true).wrap_mode(pango::WrapMode::WordChar).xalign(0.0).selectable(true).build();
     super::approval_card::keep_unselected(&queued_text);
     let take_back = gtk::Button::builder().icon_name("window-close-symbolic").tooltip_text("Take Back").css_classes(["flat", "circular"]).valign(gtk::Align::Start).build();
     let heading = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    heading.append(&gtk::Label::builder().label("Not sent yet").xalign(0.0).hexpand(true).css_classes(["caption-heading", "dim-label"]).build());
+    let queued_heading = gtk::Label::builder().label(NOT_SENT).xalign(0.0).hexpand(true).wrap(true).css_classes(["caption-heading", "dim-label"]).build();
+    heading.append(&queued_heading);
     heading.append(&take_back);
     // A long message scrolls rather than taking the conversation's place.
     let queued_scroll = gtk::ScrolledWindow::builder().child(&queued_text).propagate_natural_height(true).max_content_height(120).hscrollbar_policy(gtk::PolicyType::Never).build();
@@ -440,7 +473,7 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
     queued.append(&queued_scroll);
     let composer = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).margin_top(8).margin_bottom(8).margin_start(COMPOSER_MARGIN).margin_end(COMPOSER_MARGIN).build();
     composer.append(&choosers);
-    composer.append(&line);
+    composer.append(&written);
 
     let column = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["background", "ai-panel"]).build();
     column.append(&header);
@@ -481,7 +514,7 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
 
     let panel = Rc::new(Panel {
         session: session.clone(),
-        widgets: Widgets { gates, items, scrolled: scrolled.clone(), empty, set_up: set_up.clone(), progress, dots, status, connection, model: model.clone(), reasoning: reasoning.clone(), overflow, input: input.clone(), send: send.clone(), send_shown, stop_shown, queued, queued_text },
+        widgets: Widgets { gates, items, scrolled: scrolled.clone(), empty, set_up: set_up.clone(), progress, dots, status, connection, model: model.clone(), reasoning: reasoning.clone(), overflow, input: input.clone(), send: send.clone(), send_shown, stop_shown, hint, hint_shown, focus: focus.clone(), queued, queued_heading, queued_text },
         views: RefCell::default(),
         actions: RefCell::new(None),
         choices: RefCell::default(),
@@ -574,12 +607,15 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
     keys.connect_key_pressed({
         let panel = Rc::downgrade(&panel);
         move |_, key, _, modifiers| {
-            // Escape stops the turn. Only here, in the message being written.
+            // Escape sends what is waiting at once, and with nothing waiting stops the turn. Only here, in the message
+            // being written.
             if key == gdk::Key::Escape
                 && let Some(panel) = panel.upgrade()
                 && panel.session.is_running()
             {
-                panel.session.stop();
+                if !panel.session.send_now() {
+                    panel.session.stop();
+                }
                 return glib::Propagation::Stop;
             }
             // Enter sends; with Shift it starts a new line.
@@ -593,6 +629,14 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
         }
     });
     input.add_controller(keys);
+    focus.connect_contains_focus_notify({
+        let panel = Rc::downgrade(&panel);
+        move |_| {
+            if let Some(panel) = panel.upgrade() {
+                panel.update_send();
+            }
+        }
+    });
     input.buffer().connect_changed({
         let panel = Rc::downgrade(&panel);
         move |_| {
@@ -966,6 +1010,54 @@ mod tests {
         assert!(!fixture.session.is_running());
         assert!(!revealed(stop.upcast_ref()) && revealed(send.upcast_ref()));
         assert_eq!(fixture.title(1), "Sales");
+        window.close();
+    }
+
+    #[gtk::test]
+    fn below_the_message_it_says_what_esc_does() {
+        use crate::assistant::session::gate_tests::Fixture;
+        use akhsia_ai::scripted::Step;
+        adw::init().unwrap();
+        crate::icons::register();
+        let fixture = Fixture::scripted(glib::MainContext::default(), vec![Step::Hang, Step::Hang]);
+        let panel = build(fixture.session.clone(), Rc::new(|| {}), Rc::new(|| {}));
+        let window = gtk::Window::new();
+        window.set_child(Some(&panel));
+        window.set_default_size(super::super::dock::OPEN_WIDTH, 760);
+        window.present();
+        settle();
+        let input = shown::<gtk::TextView>(&panel).pop().unwrap();
+        let hint = || {
+            shown::<gtk::Label>(&panel).into_iter().find(|label| label.label().starts_with("Esc ") && revealed(label.upcast_ref())).map(|label| label.label().to_string())
+        };
+        input.grab_focus();
+        settle();
+        assert_eq!(hint(), None, "no turn");
+        assert!(fixture.session.send("Go"));
+        settle();
+        assert_eq!(hint().as_deref(), Some("Esc to cancel"));
+        assert!(input.has_css_class(super::super::TAKES_ESCAPE), "the window leaves it the key");
+        // Elsewhere, Esc does nothing, so nothing is said.
+        let elsewhere = shown::<gtk::Button>(&panel).into_iter().find(|button| button.tooltip_text().is_some_and(|text| text == "New Conversation")).unwrap();
+        elsewhere.grab_focus();
+        settle();
+        assert_eq!(hint(), None);
+        input.grab_focus();
+        input.buffer().set_text("faster");
+        assert!(press(&input, gdk::Key::Return));
+        settle();
+        // The hanging turn takes nothing, so the message waits.
+        assert_eq!(hint().as_deref(), Some("Esc to send queued messages now"));
+        assert!(press(&input, gdk::Key::Escape));
+        settle();
+        assert!(fixture.session.is_running() && fixture.session.queued().is_none(), "sent, and being answered");
+        assert_eq!(hint().as_deref(), Some("Esc to cancel"));
+        assert!(press(&input, gdk::Key::Escape));
+        fixture.rest();
+        settle();
+        assert!(!fixture.session.is_running());
+        assert_eq!(hint(), None);
+        assert!(!input.has_css_class(super::super::TAKES_ESCAPE));
         window.close();
     }
 }

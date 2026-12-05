@@ -65,7 +65,10 @@ The assistant is optional and **disabled by default**. The user's privacy comes 
 * Opened by the sparkles icon in the window header, which is only there while the sidebar is closed.
 * Header: the same icon, "Assistant", new-conversation button, close button. Scrolling chat. Composer: provider, model, reasoning
   level, overflow menu; text box that grows; send button (paper airplane). While the agent works a stop button takes its
-  place, centered beside the box, and send slides in below it once something is written. Esc in the box stops.
+  place, centered beside the box, and send slides in below it once something is written. Esc in the box sends a waiting message at once (interrupting), else stops; a line below the box says which.
+* The assistant works only while the sidebar is on screen: `ChatSession::set_shown(false)` (closing it, hiding the
+  window) revokes all permissions and stops the turn; until shown again nothing is sent and no tool is prepared, asked
+  about or run. The last check is in the errand that runs a tool, against the turn's `Cancelled`.
 * Open permissions (ticket 15) are a block under the header that never scrolls or truncates: "Permissions", **Revoke
   All**, and tags packed by `ui/assistant/tag_flow.rs`, one per row at the opening width. A tag keeps its row until the
   width changes.

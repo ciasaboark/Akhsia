@@ -71,7 +71,7 @@ impl Toolbox for Tools {
     fn new_report_permissions(&self, _: u64) -> Answer<Vec<Permission>> {
         Box::pin(async { Vec::new() })
     }
-    fn execute(&self, call: ToolCall, _: Prepared, _: Option<Permission>) -> Answer<Executed> {
+    fn execute(&self, call: ToolCall, _: Prepared, _: Option<Permission>, _: akhsia_ai::agent::Cancelled) -> Answer<Executed> {
         self.executed.borrow_mut().push(call.name);
         let change = Edited {
             target: Target::report_details(1),
@@ -114,6 +114,7 @@ impl Fixture {
         let spec = ToolSpec::action("do_it", Area::Reports, Access::Edit, "Does it.", "Does it.", json!({"type": "object"}));
         let tools = Rc::new(Tools { registry: Arc::new(Registry::new(vec![spec])), ..Tools::default() });
         let session = ChatSession::new(service, tools.clone());
+        session.set_shown(true);
         Self { directory, context: glib::MainContext::new(), session, provider, tools }
     }
 

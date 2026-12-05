@@ -524,6 +524,32 @@ enum UnsafeReportReason {
 
 #[cfg(test)]
 mod tests {
+    #[relm4::gtk::test]
+    fn the_main_window_leaves_escape_to_a_focus_that_wants_it() {
+        use relm4::gtk::{self, gdk, prelude::*};
+        let window = gtk::ApplicationWindow::builder().build();
+        let (sender, _receiver) = relm4::channel::<super::AppInput>();
+        super::install_main_window_keyboard_handler(&window, sender);
+        let input = gtk::TextView::new();
+        window.set_child(Some(&input));
+        window.present();
+        input.grab_focus();
+        // Whether the window keeps the key to itself.
+        let kept = || {
+            let controllers = window.observe_controllers();
+            (0..controllers.n_items())
+                .filter_map(|index| controllers.item(index).and_downcast::<gtk::EventControllerKey>())
+                .filter(|keys| keys.propagation_phase() == gtk::PropagationPhase::Capture)
+                .any(|keys| keys.emit_by_name::<bool>("key-pressed", &[&gtk::glib::translate::IntoGlib::into_glib(gdk::Key::Escape), &0u32, &gdk::ModifierType::empty()]))
+        };
+        assert!(kept());
+        input.add_css_class(crate::ui::assistant::TAKES_ESCAPE);
+        assert!(!kept());
+        input.remove_css_class(crate::ui::assistant::TAKES_ESCAPE);
+        assert!(kept());
+        window.destroy();
+    }
+
     use relm4::gtk;
 
     /// Shared, inactive and query-specific connections retain ownership until their last report closes.
@@ -5807,6 +5833,14 @@ fn install_escape_to_close_window(window: &gtk::Window) {
     window.add_controller(key_controller);
 }
 
+/// Whether the focus is somewhere that has a use of its own for Escape at the moment, which the window must let it have.
+fn focused_widget_takes_escape(window: &gtk::Widget) -> bool {
+    window
+        .downcast_ref::<gtk::Window>()
+        .and_then(gtk::prelude::GtkWindowExt::focus)
+        .is_some_and(|focus| focus.has_css_class(crate::ui::assistant::TAKES_ESCAPE))
+}
+
 /// Installs main-window table selection keyboard handling.
 fn install_main_window_keyboard_handler(
     window: &gtk::ApplicationWindow,
@@ -5815,7 +5849,7 @@ fn install_main_window_keyboard_handler(
     let key_controller = gtk::EventControllerKey::new();
     key_controller.set_propagation_phase(gtk::PropagationPhase::Capture);
     key_controller.connect_key_pressed(move |controller, key, _, modifiers| {
-        if key == gdk::Key::Escape {
+        if key == gdk::Key::Escape && !controller.widget().is_some_and(|widget| focused_widget_takes_escape(&widget)) {
             input_sender.emit(AppInput::ClearReportSelection);
             glib::Propagation::Stop
         } else if modifiers.contains(crate::platform::primary_modifier())

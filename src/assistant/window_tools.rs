@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use akhsia_ai::agent::{Execution, Prepared};
+use akhsia_ai::agent::{Cancelled, Execution, Prepared};
 use akhsia_ai::model::ToolCall;
 use akhsia_ai::tools::Registry;
 use relm4::tokio::sync::oneshot;
@@ -50,6 +50,7 @@ fn prepare(call: &ToolCall, context: &mut Context<'_>, catalog: &Catalog) -> Res
 }
 
 const WITHDRAWN: &str = "What this was allowed for changed before it ran, so nothing was done. Read it again.";
+const STOPPED: &str = "The response was stopped before this ran, so nothing was done.";
 const GONE: &str = "The window is closing, so this could not be done.";
 
 impl Toolbox for WindowTools {
@@ -73,8 +74,12 @@ impl Toolbox for WindowTools {
         Box::pin(async { answer.await.unwrap_or_else(|| Err(GONE.to_owned())) })
     }
 
-    fn execute(&self, call: ToolCall, prepared: Prepared, through: Option<Permission>) -> Answer<Executed> {
+    fn execute(&self, call: ToolCall, prepared: Prepared, through: Option<Permission>, cancelled: Cancelled) -> Answer<Executed> {
         let answer = self.ask(move |app, seen, catalog| {
+            // The errand may wait its turn, and the user may have stopped the response meanwhile.
+            if cancelled.is_cancelled() {
+                return Outcome::Done(Execution::Stale(STOPPED.to_owned()).into());
+            }
             if let Some(through) = through
                 && !matches!(permissions::offer(app, &call.name, &call.input), Offer::Remember(now) if now.same_as(&through))
             {

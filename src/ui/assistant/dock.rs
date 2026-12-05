@@ -18,6 +18,7 @@ struct Dock {
     window: gtk::ApplicationWindow,
     paned: gtk::Paned,
     panel: RefCell<Option<gtk::Widget>>,
+    session: RefCell<Option<ChatSession>>,
     /// How much wider the window was made to hold the sidebar.
     widened: Rc<Cell<i32>>,
 }
@@ -42,6 +43,15 @@ impl Dock {
         screen.is_some_and(|screen| self.size().0 + extra <= screen.geometry().width())
     }
 
+    /// Tells the conversation whether the user has it in front of them.
+    fn tell_whether_shown(&self) {
+        let shown = self.window.is_visible() && self.paned.end_child().is_some();
+        let session = self.session.borrow().clone();
+        if let Some(session) = session {
+            session.set_shown(shown);
+        }
+    }
+
     fn open(&self) {
         let Some(panel) = self.panel.borrow().clone() else { return };
         if panel.parent().is_some() {
@@ -51,6 +61,7 @@ impl Dock {
         let content = self.paned.width();
         let widen = self.can_widen(OPEN_WIDTH);
         self.paned.set_end_child(Some(&panel));
+        self.tell_whether_shown();
         let wanted = if widen {
             self.window.set_default_size(before + OPEN_WIDTH, height);
             self.widened.set(OPEN_WIDTH);
@@ -78,6 +89,11 @@ impl Dock {
         }
         // All that the sidebar takes, the handle beside it included.
         let width = self.paned.width() - self.paned.start_child().map_or(0, |content| content.width());
+        // Before the panel goes, while it can still show what this does to the conversation.
+        let session = self.session.borrow().clone();
+        if let Some(session) = session {
+            session.set_shown(false);
+        }
         self.paned.set_end_child(None::<&gtk::Widget>);
         if self.widened.replace(0) > 0 && !self.window.is_maximized() && !self.window.is_fullscreen() {
             let (before, height) = self.size();
@@ -116,7 +132,16 @@ pub(crate) fn attach(
         .visible(false)
         .build();
     header.pack_end(&toggle);
-    let dock = Rc::new(Dock { window: window.clone(), paned: paned.clone(), panel: RefCell::new(None), widened });
+    let dock = Rc::new(Dock { window: window.clone(), paned: paned.clone(), panel: RefCell::new(None), session: RefCell::new(None), widened });
+    // A window that is put away, to the tray for one, takes the sidebar with it.
+    window.connect_visible_notify({
+        let dock = Rc::downgrade(&dock);
+        move |_| {
+            if let Some(dock) = dock.upgrade() {
+                dock.tell_whether_shown();
+            }
+        }
+    });
     toggle.connect_toggled({
         let (service, dock) = (service.clone(), dock.clone());
         move |toggle| {
@@ -136,6 +161,7 @@ pub(crate) fn attach(
                         }
                     })
                 };
+                *dock.session.borrow_mut() = Some(session.clone());
                 let panel = super::panel::build(session, close, open_settings.clone());
                 *dock.panel.borrow_mut() = Some(panel);
             }
@@ -170,6 +196,7 @@ pub(crate) fn attach(
 mod tests {
     use super::*;
     use crate::assistant::session::gate_tests::{Fixture, retitle};
+    use akhsia_ai::scripted::Step;
 
     fn find<T: IsA<gtk::Widget>>(widget: &gtk::Widget, wanted: &dyn Fn(&T) -> bool) -> Option<T> {
         if let Some(found) = widget.downcast_ref::<T>().filter(|found| wanted(found)) {
@@ -201,6 +228,7 @@ mod tests {
         let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let docked = attach(&service, fixture.toolbox(), &window, &header, &content, Rc::default(), Rc::new(|| {}));
         window.set_child(Some(&docked));
+        window.present();
         settle();
         let toggle = find::<gtk::ToggleButton>(header.upcast_ref(), &|toggle| toggle.icon_name().is_some_and(|name| name == crate::icons::AI_ICON_NAME)).unwrap();
         assert!(gtk::IconTheme::for_display(&gtk::prelude::WidgetExt::display(&window)).has_icon(crate::icons::AI_ICON_NAME));
@@ -224,6 +252,63 @@ mod tests {
         fixture.preferences(|preferences| preferences.enabled = true);
         settle();
         assert!(toggle.get_visible() && in_sidebar().is_none());
+        window.destroy();
+    }
+
+    #[gtk::test]
+    fn closing_the_sidebar_or_hiding_the_window_cancels_the_turn() {
+        adw::init().unwrap();
+        crate::icons::register();
+        // A cancelled turn asks the model for nothing more.
+        let steps = vec![Step::calls(&[retitle(1, "A")]), Step::calls(&[retitle(1, "B")])];
+        let fixture = Fixture::scripted(glib::MainContext::default(), steps);
+        let window = gtk::ApplicationWindow::builder().default_width(900).default_height(700).build();
+        let header = gtk::HeaderBar::new();
+        window.set_titlebar(Some(&header));
+        let service = fixture.session.service().clone();
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let docked = attach(&service, fixture.toolbox(), &window, &header, &content, Rc::default(), Rc::new(|| {}));
+        window.set_child(Some(&docked));
+        window.present();
+        settle();
+        let toggle = find::<gtk::ToggleButton>(header.upcast_ref(), &|toggle| toggle.icon_name().is_some_and(|name| name == crate::icons::AI_ICON_NAME)).unwrap();
+        let button = |wanted: &str| {
+            find::<gtk::Button>(docked.upcast_ref(), &|button| button.label().is_some_and(|label| label == wanted) || button.tooltip_text().is_some_and(|text| text == wanted))
+        };
+        let wait = |done: &dyn Fn() -> bool| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !done() {
+                assert!(std::time::Instant::now() < deadline, "the chat did not get there");
+                if !glib::MainContext::default().iteration(false) {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+            }
+        };
+        toggle.set_active(true);
+        settle();
+        let ask = || {
+            let input = find::<gtk::TextView>(docked.upcast_ref(), &|_| true).unwrap();
+            input.buffer().set_text("Rename it");
+            button("Send").unwrap().emit_clicked();
+            wait(&|| button("Allow Report Edit").is_some_and(|button| button.is_sensitive()));
+        };
+        ask();
+        let allow = button("Allow Report Edit").unwrap();
+        button("Close").unwrap().emit_clicked();
+        // A click on the card that is gone does nothing.
+        allow.emit_clicked();
+        settle();
+        toggle.set_active(true);
+        wait(&|| button("Send").is_some());
+        assert_eq!(fixture.title(1), "Sales");
+
+        ask();
+        let allow = button("Allow Report Edit").unwrap();
+        window.set_visible(false);
+        allow.emit_clicked();
+        window.set_visible(true);
+        settle();
+        assert_eq!(fixture.title(1), "Sales");
         window.destroy();
     }
 }

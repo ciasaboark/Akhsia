@@ -182,7 +182,7 @@ fn calls_are_carried_out_where_the_app_is() {
     let mut app = Bench::new().app;
     let call = |name: &str| ToolCall { id: "1".into(), name: name.into(), input: json!({"report_id": 1}) };
     let context = tools.app_context();
-    let result = tools.execute(call("get_report"), Default::default(), None);
+    let result = tools.execute(call("get_report"), Default::default(), None, akhsia_ai::agent::cancellation().1);
     let unknown = tools.prepare(call("launch"));
     tools.open_link("akhsia:screen:templates");
     tools.open_link("https://example.com");
@@ -196,7 +196,7 @@ fn calls_are_carried_out_where_the_app_is() {
     assert_eq!(app.followed, vec![Link::Screen(Screen::Templates)]);
     // A window that is gone answers nothing, rather than hanging.
     let gone = WindowTools::new(Box::new(drop));
-    assert!(matches!(main.block_on(gone.execute(call("get_report"), Default::default(), None)).execution, Execution::Failed(_)));
+    assert!(matches!(main.block_on(gone.execute(call("get_report"), Default::default(), None, akhsia_ai::agent::cancellation().1)).execution, Execution::Failed(_)));
 }
 
 #[test]
@@ -944,7 +944,7 @@ fn a_call_let_through_is_not_carried_out_once_it_needs_something_else() {
     app.borrow_mut().state.loaded_reports[0].report.queries[0].query_parts = QueryPart::from_query_text("select 2".into());
     // Even with a ticket for the changed report, what the gate was for is not what would run.
     let fresh = main.block_on(tools.prepare(call.clone())).unwrap();
-    assert!(matches!(main.block_on(tools.execute(call.clone(), fresh.prepared.clone(), Some(allowed))).execution, Execution::Stale(_)));
+    assert!(matches!(main.block_on(tools.execute(call.clone(), fresh.prepared.clone(), Some(allowed), akhsia_ai::agent::cancellation().1)).execution, Execution::Stale(_)));
     assert!(app.borrow().ran.is_empty());
     // A call that only reads is offered nothing, and carries no gate.
     let read = ToolCall { id: "2".into(), name: "get_report".into(), input: json!({"report_id": 1}) };

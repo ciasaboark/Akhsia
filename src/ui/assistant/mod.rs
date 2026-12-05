@@ -9,6 +9,9 @@ mod diff;
 pub(crate) mod dock;
 mod gate_strip;
 mod tag_flow;
+
+/// Marks the focused widget as one that Escape is meant for, so that the main window leaves it the key.
+pub(crate) const TAKES_ESCAPE: &str = "ai-takes-escape";
 mod items;
 mod markdown;
 mod panel;

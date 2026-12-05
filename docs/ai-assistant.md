@@ -60,9 +60,13 @@ So that the assistant reads it before going on, a request for approval that is o
 anything else it had asked for that has not started, remembered approvals notwithstanding. It is told that this was not
 its mistake and that it may ask again. Something already running is left to finish.
 
-While it works, **Stop** takes the place of **Send**, and **Send** joins it once you have written something. **Esc** in
-the text box also stops. If you stop, or the response fails, before your message was sent, the text goes back into the
-text box.
+While it works, **Stop** takes the place of **Send**, and **Send** joins it once you have written something. A line
+below the text box says what **Esc** does there. With a message waiting, it interrupts the response and sends the
+message at once; open permissions stay. Otherwise, or pressed again, it stops. If you stop, or the response fails, before
+your message was sent, the text goes back into the text box.
+
+**Closing the sidebar** stops the response, cancels any request waiting for an answer and revokes every permission. While
+it is closed, including while the window is put away in the tray, the assistant cannot call any tool.
 
 ## Remembering approvals
 
