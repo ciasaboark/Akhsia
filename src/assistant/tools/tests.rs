@@ -949,3 +949,21 @@ fn a_call_let_through_is_not_carried_out_once_it_needs_something_else() {
     let read = ToolCall { id: "2".into(), name: "get_report".into(), input: json!({"report_id": 1}) };
     assert_eq!(main.block_on(tools.prepare(read)).unwrap().offer, Offer::Nothing);
 }
+
+#[test]
+fn the_request_to_browse_names_the_tables_asked_for() {
+    let mut bench = Bench::new();
+    bench.app.state.connection_profiles.push(connection("Warehouse"));
+    let input = json!({"name": "Warehouse", "tables": ["orders", "people"]});
+    let preview = bench.prepare("browse_database_schema", &input).unwrap().preview.expect("asks first");
+    let said = format!("{:?}", preview.description);
+    assert!(said.contains("orders") && said.contains("people") && said.contains("Warehouse"), "{said}");
+
+    // Nothing is asked of the user for what cannot be done.
+    let mut odbc = connection("Server");
+    odbc.connection_type = crate::state::ConnectionType::Odbc;
+    bench.app.state.connection_profiles.push(odbc);
+    assert!(bench.prepare("browse_database_schema", &json!({"name": "Server", "tables": ["orders"]})).unwrap_err().contains("SQLite"));
+    assert!(bench.prepare("browse_database_schema", &json!({"name": "Server"})).unwrap().preview.is_some());
+}
+

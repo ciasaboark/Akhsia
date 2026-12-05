@@ -23,6 +23,10 @@ use crate::ui::{ConnectionFieldChoice, connection_field_choices};
 
 /// The most tables one call lists.
 const MAX_TABLES: usize = 500;
+
+/// The most tables whose columns one call asks for, and the longest name one of them can have.
+const MAX_DESCRIBED: usize = 20;
+const MAX_TABLE_NAME: usize = 200;
 const TEST_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// A connection as a change keeps it: with its sensitive values taken out. They are held in memory only, under a name
@@ -230,40 +234,87 @@ fn test(context: &mut Context<'_>, input: Named) -> Result<Action, String> {
 #[serde(deny_unknown_fields)]
 struct Browse {
     name: String,
-    table: Option<String>,
+    #[serde(default)]
+    tables: Vec<String>,
 }
 
-fn tables(profile: &ConnectionProfile, wanted: Option<&str>) -> Result<Value, String> {
+/// The tables of a database, or the columns of those named in `wanted`.
+fn tables(profile: &ConnectionProfile, wanted: &[String]) -> Result<Value, String> {
     if profile.connection_type != ConnectionType::Sqlite {
         let schemas = crate::query_execution::odbc::discover_schema_names(profile)?;
-        return Ok(json!({ "schemas": schemas, "note": "Only the names of schemas can be read for this kind of connection." }));
+        let note = if schemas.is_empty() {
+            "No schema names came back for this connection; its driver may not provide them. Tables and columns cannot be read for this kind of connection."
+        } else {
+            "Only the names of schemas can be read for this kind of connection."
+        };
+        return Ok(json!({ "schemas": schemas, "note": note }));
     }
     let metadata = crate::query_execution::sqlite::inspect_metadata(profile)?;
     let mut listed = Vec::new();
+    let mut found = vec![false; wanted.len()];
     for schema in &metadata.schemas {
         for table in &schema.tables {
-            match wanted {
-                Some(wanted) if table.name.eq_ignore_ascii_case(wanted) => {
-                    listed.push(json!({ "schema": schema.name, "table": table.name, "columns": table.columns }));
-                }
-                Some(_) => {}
-                None => listed.push(json!({ "schema": schema.name, "table": table.name })),
+            if wanted.is_empty() {
+                listed.push(json!({ "schema": schema.name, "table": table.name }));
+            } else if let Some(index) = wanted.iter().position(|wanted| table.name.eq_ignore_ascii_case(wanted)) {
+                found[index] = true;
+                listed.push(json!({ "schema": schema.name, "table": table.name, "columns": table.columns }));
             }
         }
     }
-    if listed.is_empty() && wanted.is_some() {
-        return Err(String::from("There is no table of that name."));
+    if wanted.is_empty() {
+        let more = listed.len() > MAX_TABLES;
+        listed.truncate(MAX_TABLES);
+        return Ok(json!({ "tables": listed, "more_not_listed": more }));
     }
-    let more = listed.len() > MAX_TABLES;
-    listed.truncate(MAX_TABLES);
-    Ok(json!({ "tables": listed, "more_not_listed": more }))
+    let missing: Vec<&String> = wanted.iter().zip(found).filter(|(_, found)| !found).map(|(name, _)| name).collect();
+    if listed.is_empty() {
+        return Err(format!("There is no table of any of these names: {missing:?}. Call without tables to list those there are."));
+    }
+    Ok(json!({ "tables": listed, "not_found": missing }))
+}
+
+/// The tables asked for, each once.
+fn asked_tables(wanted: Vec<String>) -> Result<Vec<String>, String> {
+    let mut tables: Vec<String> = Vec::new();
+    for table in wanted {
+        let table = table.trim();
+        if table.is_empty() || table.chars().count() > MAX_TABLE_NAME || table.chars().any(char::is_control) {
+            return Err(String::from("Each entry of tables must be the name of a table, as this tool lists them."));
+        }
+        if !tables.iter().any(|known| known.eq_ignore_ascii_case(table)) {
+            tables.push(table.to_owned());
+        }
+    }
+    if tables.len() > MAX_DESCRIBED {
+        return Err(format!("Ask for at most {MAX_DESCRIBED} tables in one call."));
+    }
+    Ok(tables)
 }
 
 fn browse(context: &mut Context<'_>, input: Browse) -> Result<Action, String> {
-    let table = input.table;
-    on_connection(context, &input.name, "Allow browsing the database?", "Allow Browsing", "read the names of tables and columns of", move |profile| {
-        tables(&profile, table.as_deref())
-    })
+    let wanted = asked_tables(input.tables)?;
+    // Refused before the user is asked to allow something that cannot be done.
+    if !wanted.is_empty() && find(context, &input.name)?.1.connection_type != ConnectionType::Sqlite {
+        return Err(String::from("Columns can only be read from SQLite databases. For this connection only schema names can be read: call without tables."));
+    }
+    let wants = if wanted.is_empty() { "read the names of tables or schemas of" } else { "read the names of columns in" };
+    let asked = wanted.clone();
+    let mut action = on_connection(context, &input.name, "Allow browsing the database?", "Allow Browsing", wants, move |profile| tables(&profile, &wanted))?;
+    if !asked.is_empty() {
+        let mut description = std::mem::take(&mut action.preview.description);
+        description.pop();
+        description.push(text(if asked.len() == 1 { ", for the table " } else { ", for the tables " }));
+        for (index, table) in asked.into_iter().enumerate() {
+            if index > 0 {
+                description.push(text(", "));
+            }
+            description.push(name(table));
+        }
+        description.push(text("."));
+        action.preview.description = description;
+    }
+    Ok(action)
 }
 
 #[derive(Deserialize)]
@@ -574,7 +625,8 @@ pub(super) fn tools() -> Vec<Tool> {
     let fields = || json!({ "type": "object", "additionalProperties": { "type": "string" }, "description": "Field values by key, as get_connection names them. Never sensitive ones." });
     let browse_input = {
         let mut properties = named();
-        properties["table"] = json!({ "type": "string", "description": "Give a table to see its columns." });
+        properties["tables"] = json!({ "type": "array", "items": { "type": "string" }, "maxItems": MAX_DESCRIBED,
+            "description": "Names of tables whose columns to read, SQLite only. Ask for all you need in one call. Leave out to list the tables or schemas." });
         object(properties, &["name"])
     };
     vec![
@@ -583,7 +635,7 @@ pub(super) fn tools() -> Vec<Tool> {
             get_connection,
         ),
         Tool::act(
-            ToolSpec::view("browse_database_schema", Area::Connections, "Connect to a database and read the names of its tables and columns.", "Lists tables, or the columns of one table, of a SQLite database; for other databases only schema names. No data.", browse_input).gated(),
+            ToolSpec::view("browse_database_schema", Area::Connections, "Connect to a database and read the names of its tables and columns.", "SQLite: without tables, lists the names of all tables and views; with tables, gives the columns of each of those, several at once. Other databases: only schema names, and tables must be left out. No data. The connection's own settings are read with get_connection.", browse_input).gated(),
             browse,
         ),
         Tool::act(
@@ -617,4 +669,47 @@ pub(super) fn tools() -> Vec<Tool> {
             delete,
         ),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::ConnectionFieldValue;
+
+    fn names(wanted: &[&str]) -> Vec<String> {
+        wanted.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    #[test]
+    fn the_columns_of_several_tables_are_read_at_once() {
+        let path = std::env::temp_dir().join(format!("akhsia-browse-{}.db", uuid::Uuid::new_v4()));
+        rusqlite::Connection::open(&path).unwrap().execute_batch("create table orders (id integer, total real); create table people (name text); create table other (x text);").unwrap();
+        let mut profile: ConnectionProfile = serde_json::from_value(json!({ "id": 1, "name": "Local", "description": null, "connection_type": "sqlite", "driver_name": "SQLite", "fields": [] })).unwrap();
+        profile.fields.push(ConnectionFieldValue { key: "database_file".into(), label: "File".into(), value: path.display().to_string(), required: true, mask_in_ui: false, exclude_from_export: false });
+
+        let all = tables(&profile, &[]).unwrap();
+        assert_eq!(all["tables"].as_array().unwrap().len(), 3);
+        assert!(all["tables"][0].get("columns").is_none());
+
+        let some = tables(&profile, &names(&["People", "orders", "missing"])).unwrap();
+        let described: Vec<&str> = some["tables"].as_array().unwrap().iter().map(|table| table["table"].as_str().unwrap()).collect();
+        assert_eq!(described, ["orders", "people"]);
+        assert!(some["tables"].as_array().unwrap().iter().all(|table| !table["columns"].as_array().unwrap().is_empty()));
+        assert_eq!(some["not_found"], json!(["missing"]));
+
+        let none = tables(&profile, &names(&["missing", "gone"])).unwrap_err();
+        assert!(none.contains("missing") && none.contains("gone"), "{none}");
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_call_asks_for_each_table_once_and_not_for_too_many() {
+        assert_eq!(asked_tables(names(&[" Orders ", "orders", "people"])).unwrap(), ["Orders", "people"]);
+        let many: Vec<String> = (0..=MAX_DESCRIBED).map(|index| format!("t{index}")).collect();
+        assert!(asked_tables(many.clone()).is_err());
+        assert_eq!(asked_tables(many[1..].to_vec()).unwrap().len(), MAX_DESCRIBED);
+        for bad in ["", "  ", "a\nb", &"x".repeat(MAX_TABLE_NAME + 1)] {
+            assert!(asked_tables(names(&[bad])).is_err(), "{bad:?}");
+        }
+    }
 }
