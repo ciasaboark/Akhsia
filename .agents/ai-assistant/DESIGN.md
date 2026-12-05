@@ -64,7 +64,11 @@ The assistant is optional and **disabled by default**. The user's privacy comes 
 * Same initial width each time; resizable; minimum width fits about 25 characters.
 * Opened by the sparkles icon in the window header, which is only there while the sidebar is closed.
 * Header: the same icon, "Assistant", new-conversation button, close button. Scrolling chat. Composer: provider, model, reasoning
-  level, overflow menu; text box that grows; send button, which is a stop button while the agent works.
+  level, overflow menu; text box that grows; send button (paper airplane). While the agent works a stop button takes its
+  place, centered beside the box, and send slides in below it once something is written. Esc in the box stops.
+* Open permissions (ticket 15) are a block under the header that never scrolls or truncates: "Permissions", **Revoke
+  All**, and tags packed by `ui/assistant/tag_flow.rs`, one per row at the opening width. A tag keeps its row until the
+  width changes.
 * Narrow: reasoning level moves into the overflow first, then model, as submenus. Overflow also has **Show thinking**
   (off by default).
 * A short privacy note appears when a conversation starts; the full one is in Preferences.

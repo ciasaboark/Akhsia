@@ -14,12 +14,18 @@ a failure could leave a gate open, or let the assistant do what was never approv
 * Gates show as tags at the top of the chat with the time left, a draining background and a close button.
 * Gates, tools and times: see `docs/ai-assistant.md`, agreed with the user.
 
+## Asked for later
+
+* The tags in a block of their own below the header, headed "Permissions", with **Revoke All**.
+* One per row at the opening width; several in a wider sidebar only where each shows all its text.
+* A stable layout, and a block that never scrolls or is condensed.
+
 ## Where it is
 
 * `src/assistant/gates.rs`: the gates themselves, with the time passed in.
 * `src/assistant/tools/permissions.rs`: which tool may use which gate, what it is about, and the exceptions.
 * `src/assistant/session.rs`: opening, using and closing. Tests in `session/gate_tests.rs`.
-* `src/ui/assistant/`: `approval_card.rs`, `gate_strip.rs`, `panel.rs`, `settings_page.rs`.
+* `src/ui/assistant/`: `approval_card.rs`, `gate_strip.rs`, `tag_flow.rs`, `panel.rs`, `settings_page.rs`.
 
 ## Choices made while building
 

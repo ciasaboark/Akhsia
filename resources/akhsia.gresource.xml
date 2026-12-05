@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <gresources>
   <gresource prefix="/io/phobotic/akhsia">
+    <file alias="icons/scalable/actions/ai-send-symbolic.svg">icons/scalable/actions/ai-send-symbolic.svg</file>
     <file alias="icons/scalable/actions/ai-sparkles-symbolic.svg">icons/scalable/actions/ai-sparkles-symbolic.svg</file>
     <file alias="icons/scalable/actions/show-grid-symbolic.svg">icons/scalable/actions/show-grid-symbolic.svg</file>
     <file alias="icons/scalable/actions/show-margins-symbolic.svg">icons/scalable/actions/show-margins-symbolic.svg</file>

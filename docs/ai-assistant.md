@@ -58,8 +58,11 @@ arriving, or the thing it is running, has finished. **×** takes it back. Severa
 
 So that the assistant reads it before going on, a request for approval that is on screen is cancelled, and so is
 anything else it had asked for that has not started, remembered approvals notwithstanding. It is told that this was not
-its mistake and that it may ask again. Something already running is left to finish. **Stop** is beside **Send**; if you
-press it, or the response fails, before your message was sent, the text goes back into the text box.
+its mistake and that it may ask again. Something already running is left to finish.
+
+While it works, **Stop** takes the place of **Send**, and **Send** joins it once you have written something. **Esc** in
+the text box also stops. If you stop, or the response fails, before your message was sent, the text goes back into the
+text box.
 
 ## Remembering approvals
 
@@ -86,8 +89,9 @@ picture of a page, any change to a connection, job or setting, deleting a templa
 that uses another connection than its report, and running or testing through a connection that allows writes. When
 creating a report, **Create and Allow Edits** also opens Page layout and Report edits for the new report.
 
-Open permissions show as tags at the top of the chat, counting down. Using one does not extend it, and its **×** closes
-it. They also close when you stop a response, start a new conversation, choose another provider or model, switch the
+Open permissions are listed under **Permissions**, between the sidebar's header and the chat, each counting down. Using
+one does not extend it, its **×** closes it, and **Revoke All** closes every one. A wider sidebar puts them side by side
+where each can still be read in full. They also close when you stop a response, start a new conversation, choose another provider or model, switch the
 option or the assistant off, or quit; when what they are about is closed or deleted; and, for Run report and Test
 connection, when what would run or connect changes. Calls let through show **Auto-approved** and can be reverted like
 any other.

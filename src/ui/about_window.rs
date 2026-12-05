@@ -76,12 +76,20 @@ struct IconCredit {
     license_text: &'static str,
 }
 
-const ICON_CREDITS: [IconCredit; 1] = [IconCredit {
-    name: "Icon sparkles-2, Tabler Icons",
-    file: "ai-sparkles-symbolic.svg",
-    source: "https://github.com/tabler/tabler-icons/blob/main/icons/filled/sparkles-2.svg",
-    license_text: include_str!("../../resources/icons/third-party/tabler-icons/LICENSE"),
-}];
+const ICON_CREDITS: [IconCredit; 2] = [
+    IconCredit {
+        name: "Icon sparkles-2, Tabler Icons",
+        file: "ai-sparkles-symbolic.svg",
+        source: "https://github.com/tabler/tabler-icons/blob/main/icons/filled/sparkles-2.svg",
+        license_text: include_str!("../../resources/icons/third-party/tabler-icons/LICENSE"),
+    },
+    IconCredit {
+        name: "Icon send, Tabler Icons",
+        file: "ai-send-symbolic.svg",
+        source: "https://github.com/tabler/tabler-icons/blob/main/icons/filled/send.svg",
+        license_text: include_str!("../../resources/icons/third-party/tabler-icons/LICENSE"),
+    },
+];
 
 /// Identifies the release channel encoded in the Cargo package version.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -130,6 +130,11 @@ impl Fixture {
         });
     }
 
+    /// Runs until the turn asks for something or is over.
+    pub(crate) fn rest(&self) {
+        self.wait_until(|session| Self::waiting(session).is_some() || !session.is_running());
+    }
+
     fn items(&self) -> Vec<Item> {
         (0..self.session.item_count()).filter_map(|index| self.session.item(index)).collect()
     }
@@ -364,6 +369,33 @@ fn nothing_is_written_to_a_turn_that_is_over_or_stopping() {
         assert!(!session.steer("too late"));
     });
     fixture.wait_until(|session| !session.is_running());
+}
+
+#[test]
+fn revoking_all_closes_every_gate_and_the_next_calls_ask() {
+    let fixture = Fixture::new(vec![retitle(1, "A"), retitle(2, "B"), retitle(1, "C"), retitle(2, "D")]);
+    fixture.asked_for(Gate::ReportEdits, Reply::AllowAndRemember);
+    fixture.asked_for(Gate::ReportEdits, Reply::AllowAndRemember);
+    assert_eq!(fixture.open().len(), 2);
+    fixture.session.revoke_all();
+    assert!(fixture.open().is_empty() && fixture.session.state.borrow().gates.is_empty());
+    fixture.asked_for(Gate::ReportEdits, Reply::Deny);
+    fixture.asked_for(Gate::ReportEdits, Reply::Deny);
+    assert!(fixture.recorded().iter().filter(|(_, content)| content.ends_with("all were revoked by the user")).count() == 2);
+}
+
+#[test]
+fn revoking_all_also_stops_what_was_allowed_for_a_report_still_being_made() {
+    let create = ("create_report", json!({"title": "Fresh", "sql": "select 1", "connection": "Warehouse"}));
+    let fixture = Fixture::new(vec![create]);
+    assert_eq!(fixture.ask(), Seen::Asked(Offer::EditNewReport));
+    let id = Fixture::waiting(&fixture.session).unwrap();
+    fixture.within(|session| {
+        session.decide(&id, Reply::AllowAndRemember);
+        session.revoke_all();
+    });
+    fixture.wait_until(|session| !session.is_running());
+    assert!(fixture.open().is_empty());
 }
 
 #[test]

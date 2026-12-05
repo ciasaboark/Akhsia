@@ -157,6 +157,8 @@ struct State {
     notes: Vec<String>,
     /// Approvals being remembered.
     gates: Gates,
+    /// How often the user has revoked them all.
+    revoked: u64,
     clock: Rc<dyn Fn() -> Moment>,
     /// Whether the gates are being watched.
     watching: bool,
@@ -228,6 +230,7 @@ impl ChatSession {
                 generation: 0,
                 notes: Vec::new(),
                 gates: Gates::default(),
+                revoked: 0,
                 clock: Rc::new(Moment::now),
                 watching: false,
                 offering: false,
@@ -757,6 +760,20 @@ impl ChatSession {
         self.closed(grants, "closed by the user");
     }
 
+    /// Closes every gate at the user's wish, and keeps any from opening that was allowed earlier and is still on its
+    /// way.
+    pub(crate) fn revoke_all(&self) {
+        {
+            let mut state = self.state.borrow_mut();
+            state.revoked += 1;
+            if let Some(running) = state.running.as_mut() {
+                running.opened.clear();
+                running.new_reports.clear();
+            }
+        }
+        self.close_all_gates("all were revoked by the user");
+    }
+
     /// Closes the gates that have run out or been taken back.
     fn lapse(&self) {
         if !self.service.remembering_allowed() {
@@ -911,11 +928,14 @@ impl ChatSession {
             let grants = self.state.borrow_mut().gates.close(&opened);
             self.closed(grants, "the call it was opened for did not work");
         } else if let (Some((_, since, revocations)), Some(report)) = (new_report, created) {
-            let generation = self.state.borrow().generation;
+            let (generation, revoked) = {
+                let state = self.state.borrow();
+                (state.generation, state.revoked)
+            };
             let permissions = self.toolbox.new_report_permissions(report).await;
             let still_wanted = {
                 let state = self.state.borrow();
-                state.generation == generation && state.running.as_ref().is_some_and(|running| !running.stopped)
+                state.generation == generation && state.revoked == revoked && state.running.as_ref().is_some_and(|running| !running.stopped)
             };
             if still_wanted && self.service.remembering_allowed() {
                 for permission in permissions {

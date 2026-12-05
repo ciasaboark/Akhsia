@@ -8,6 +8,7 @@ mod connection_window;
 mod diff;
 pub(crate) mod dock;
 mod gate_strip;
+mod tag_flow;
 mod items;
 mod markdown;
 mod panel;

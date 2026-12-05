@@ -25,6 +25,10 @@ const PROVIDER_CHARS: i32 = 15;
 const MODEL_CHARS: i32 = 15;
 const REASONING_CHARS: i32 = 8;
 const CHOOSER_SPACING: i32 = 4;
+/// The space above and below the buttons beside the message, and how long one takes to appear.
+const BUTTON_MARGIN: i32 = 2;
+const BUTTON_MOVE: u32 = 150;
+
 const COMPOSER_MARGIN: i32 = 8;
 /// What a chooser's button takes besides the text: its padding, border and arrow.
 const CHOOSER_CHROME: i32 = 38;
@@ -129,7 +133,8 @@ struct Widgets {
     overflow: gtk::MenuButton,
     input: gtk::TextView,
     send: gtk::Button,
-    stop: gtk::Button,
+    send_shown: gtk::Revealer,
+    stop_shown: gtk::Revealer,
     queued: gtk::Box,
     queued_text: gtk::Label,
 }
@@ -225,7 +230,6 @@ impl Panel {
             self.widgets.dots.set_visible(*activity != Activity::AwaitingApproval);
         }
         let running = activity.is_some();
-        self.widgets.stop.set_visible(running);
         self.widgets.send.set_tooltip_text(Some(if running { "Send While It Works" } else { "Send" }));
         self.update_send();
     }
@@ -253,6 +257,10 @@ impl Panel {
         let written = !buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).trim().is_empty();
         let ready = !self.choices.borrow().connections.is_empty();
         self.widgets.send.set_sensitive(written && ready);
+        // While a turn runs, Stop takes the place of Send, which joins it once something is written.
+        let running = self.session.is_running();
+        self.widgets.stop_shown.set_reveal_child(running);
+        self.widgets.send_shown.set_reveal_child(!running || written);
     }
 
     fn show_choices(&self) {
@@ -402,12 +410,22 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
     input.update_property(&[gtk::accessible::Property::Label("Message to the assistant")]);
     // Grows with what is written, up to a point.
     let writing = gtk::ScrolledWindow::builder().child(&input).propagate_natural_height(true).max_content_height(180).hexpand(true).hscrollbar_policy(gtk::PolicyType::Never).css_classes(["ai-input"]).build();
-    let send = gtk::Button::builder().icon_name("go-up-symbolic").valign(gtk::Align::End).css_classes(["suggested-action", "circular"]).build();
-    let stop = gtk::Button::builder().icon_name("media-playback-stop-symbolic").tooltip_text("Stop").valign(gtk::Align::End).css_classes(["circular"]).visible(false).build();
+    let send = gtk::Button::builder().icon_name(crate::icons::AI_SEND_ICON_NAME).margin_top(BUTTON_MARGIN).margin_bottom(BUTTON_MARGIN).css_classes(["suggested-action", "circular"]).build();
+    let stop = gtk::Button::builder().icon_name("media-playback-stop-symbolic").tooltip_text("Stop").margin_top(BUTTON_MARGIN).margin_bottom(BUTTON_MARGIN).css_classes(["circular"]).build();
+    let revealer = |child: &gtk::Button, shown: bool| {
+        gtk::Revealer::builder().child(child).reveal_child(shown).transition_type(gtk::RevealerTransitionType::SlideDown).transition_duration(BUTTON_MOVE).build()
+    };
+    let (stop_shown, send_shown) = (revealer(&stop, false), revealer(&send, true));
+    // Stop above Send, and whichever are there are centered beside what is written.
+    let buttons = gtk::Box::builder().orientation(gtk::Orientation::Vertical).valign(gtk::Align::Center).build();
+    buttons.append(&stop_shown);
+    buttons.append(&send_shown);
     let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     line.append(&writing);
-    line.append(&stop);
-    line.append(&send);
+    line.append(&buttons);
+    // Room for both from the start, so that nothing else moves when the second one appears.
+    let both = 2 * (send.measure(gtk::Orientation::Vertical, -1).1);
+    writing.set_min_content_height(both);
 
     let queued_text = gtk::Label::builder().wrap(true).wrap_mode(pango::WrapMode::WordChar).xalign(0.0).selectable(true).build();
     super::approval_card::keep_unselected(&queued_text);
@@ -427,10 +445,16 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
     let column = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["background", "ai-panel"]).build();
     column.append(&header);
     column.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    let gates = GateStrip::new({
-        let session = session.clone();
-        Rc::new(move |id| session.close_gate(id))
-    });
+    let gates = GateStrip::new(
+        {
+            let session = session.clone();
+            Rc::new(move |id| session.close_gate(id))
+        },
+        {
+            let session = session.clone();
+            Rc::new(move || session.revoke_all())
+        },
+    );
     column.append(&gates.widget);
     column.append(&scrolled);
     column.append(&queued);
@@ -457,7 +481,7 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
 
     let panel = Rc::new(Panel {
         session: session.clone(),
-        widgets: Widgets { gates, items, scrolled: scrolled.clone(), empty, set_up: set_up.clone(), progress, dots, status, connection, model: model.clone(), reasoning: reasoning.clone(), overflow, input: input.clone(), send: send.clone(), stop: stop.clone(), queued, queued_text },
+        widgets: Widgets { gates, items, scrolled: scrolled.clone(), empty, set_up: set_up.clone(), progress, dots, status, connection, model: model.clone(), reasoning: reasoning.clone(), overflow, input: input.clone(), send: send.clone(), send_shown, stop_shown, queued, queued_text },
         views: RefCell::default(),
         actions: RefCell::new(None),
         choices: RefCell::default(),
@@ -550,6 +574,14 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
     keys.connect_key_pressed({
         let panel = Rc::downgrade(&panel);
         move |_, key, _, modifiers| {
+            // Escape stops the turn. Only here, in the message being written.
+            if key == gdk::Key::Escape
+                && let Some(panel) = panel.upgrade()
+                && panel.session.is_running()
+            {
+                panel.session.stop();
+                return glib::Propagation::Stop;
+            }
             // Enter sends; with Shift it starts a new line.
             if matches!(key, gdk::Key::Return | gdk::Key::KP_Enter) && !modifiers.contains(gdk::ModifierType::SHIFT_MASK) {
                 if let Some(panel) = panel.upgrade() {
@@ -771,6 +803,7 @@ mod tests {
         window.present();
         let send = || {
             assert!(fixture.session.send("Rename it"));
+            fixture.rest();
             settle();
         };
 
@@ -780,6 +813,7 @@ mod tests {
         assert!(ticks[0].is_active() && ticks[0].label().unwrap() == "Allow for the next 5 minutes");
         assert!(tags(&panel).is_empty());
         click(&panel, "Allow Report Edit");
+        fixture.rest();
         assert_eq!(fixture.title(1), "A");
         assert!(boxes(&panel).is_empty());
         assert_eq!(tags(&panel), ["Report edits · A"]);
@@ -793,11 +827,13 @@ mod tests {
         send();
         boxes(&panel)[0].set_active(false);
         click(&panel, "Allow Report Edit");
+        fixture.rest();
         assert_eq!(tags(&panel).len(), 1);
         send();
         assert!(!boxes(&panel)[0].is_active());
         boxes(&panel)[0].set_active(true);
         click(&panel, "Deny");
+        fixture.rest();
         assert_eq!(fixture.title(2), "C");
         send();
         assert!(boxes(&panel)[0].is_active(), "ticked again, so the next starts ticked");
@@ -807,6 +843,7 @@ mod tests {
         settle();
         assert!(boxes(&panel).is_empty() && tags(&panel).is_empty());
         click(&panel, "Allow Report Edit");
+        fixture.rest();
         assert_eq!(fixture.title(2), "E");
         assert!(tags(&panel).is_empty());
         window.close();
@@ -823,7 +860,9 @@ mod tests {
         window.set_default_size(super::super::dock::OPEN_WIDTH, 760);
         window.present();
         let input = shown::<gtk::TextView>(&panel).pop().unwrap();
-        let button = |tip: &str| shown::<gtk::Button>(&panel).into_iter().find(|button| button.tooltip_text().is_some_and(|text| text == tip));
+        let button = |tip: &str| {
+            shown::<gtk::Button>(&panel).into_iter().find(|button| button.tooltip_text().is_some_and(|text| text == tip) && revealed(button.upcast_ref()))
+        };
         let pinned = || shown::<gtk::Label>(&panel).iter().any(|label| label.text() == "Not sent yet");
 
         input.buffer().set_text("Rename it");
@@ -839,14 +878,93 @@ mod tests {
         assert!(!pinned());
         assert_eq!(input.buffer().text(&input.buffer().start_iter(), &input.buffer().end_iter(), false), "Carefully");
 
+        fixture.rest();
         settle();
         assert_eq!(boxes(&panel).len(), 1);
         input.buffer().set_text("No, leave it");
         button("Send While It Works").unwrap().emit_clicked();
+        fixture.rest();
         settle();
         assert!(!pinned() && button("Stop").is_none());
         assert!(shown::<gtk::Label>(&panel).iter().any(|label| label.text() == "Cancelled by your message"));
         assert!(shown::<gtk::Label>(&panel).iter().any(|label| label.text() == "No, leave it"));
+        assert_eq!(fixture.title(1), "Sales");
+        window.close();
+    }
+
+    /// Whether nothing around the widget holds it back from view.
+    fn revealed(widget: &gtk::Widget) -> bool {
+        let mut around = widget.parent();
+        while let Some(widget) = around {
+            if widget.downcast_ref::<gtk::Revealer>().is_some_and(|revealer| !revealer.reveals_child()) {
+                return false;
+            }
+            around = widget.parent();
+        }
+        true
+    }
+
+    fn press(input: &gtk::TextView, key: gdk::Key) -> bool {
+        let controllers = input.observe_controllers();
+        (0..controllers.n_items())
+            .filter_map(|index| controllers.item(index).and_downcast::<gtk::EventControllerKey>())
+            .filter(|keys| keys.propagation_phase() == gtk::PropagationPhase::Capture)
+            .any(|keys| keys.emit_by_name::<bool>("key-pressed", &[&gtk::glib::translate::IntoGlib::into_glib(key), &0u32, &gdk::ModifierType::empty()]))
+    }
+
+    #[gtk::test]
+    fn stop_stands_in_for_send_and_send_joins_it_when_something_is_written() {
+        use crate::assistant::session::gate_tests::{Fixture, retitle};
+        adw::init().unwrap();
+        crate::icons::register();
+        let fixture = Fixture::on(glib::MainContext::default(), vec![retitle(1, "A")]);
+        let panel = build(fixture.session.clone(), Rc::new(|| {}), Rc::new(|| {}));
+        let window = gtk::Window::new();
+        window.set_child(Some(&panel));
+        window.set_default_size(super::super::dock::OPEN_WIDTH, 760);
+        window.present();
+        settle();
+        let input = shown::<gtk::TextView>(&panel).pop().unwrap();
+        let button = |tip: &str| shown::<gtk::Button>(&panel).into_iter().find(|button| button.tooltip_text().is_some_and(|text| text == tip));
+        let send = button("Send").unwrap();
+        let stop = button("Stop").unwrap();
+        assert_eq!(send.icon_name().unwrap(), crate::icons::AI_SEND_ICON_NAME);
+        assert!(gtk::IconTheme::for_display(&gtk::prelude::WidgetExt::display(&window)).has_icon(crate::icons::AI_SEND_ICON_NAME));
+        let writing = input.ancestor(gtk::ScrolledWindow::static_type()).unwrap();
+        // The middle of a button, measured from the middle of what is written in.
+        let off = |button: &gtk::Button| {
+            let bounds = button.compute_bounds(&writing).unwrap();
+            bounds.y() + bounds.height() / 2.0 - writing.height() as f32 / 2.0
+        };
+        let height = writing.height();
+        assert!(revealed(send.upcast_ref()) && !revealed(stop.upcast_ref()));
+        assert!(off(&send).abs() <= 2.0, "send is off by {}", off(&send));
+        // Escape means nothing special when nothing runs.
+        assert!(!press(&input, gdk::Key::Escape));
+
+        input.buffer().set_text("Rename it");
+        send.emit_clicked();
+        fixture.rest();
+        settle();
+        assert!(revealed(stop.upcast_ref()) && !revealed(send.upcast_ref()));
+        assert!(off(&stop).abs() <= 2.0, "stop is off by {}", off(&stop));
+        assert_eq!(writing.height(), height);
+
+        input.buffer().set_text("Wait");
+        settle();
+        assert!(revealed(stop.upcast_ref()) && revealed(send.upcast_ref()));
+        assert!(off(&stop) < 0.0 && off(&send) > 0.0 && (off(&stop) + off(&send)).abs() <= 3.0, "{} and {}", off(&stop), off(&send));
+        assert_eq!(writing.height(), height, "nothing else moves when the second button appears");
+
+        input.buffer().set_text("");
+        settle();
+        assert!(revealed(stop.upcast_ref()) && !revealed(send.upcast_ref()));
+
+        assert!(press(&input, gdk::Key::Escape));
+        fixture.rest();
+        settle();
+        assert!(!fixture.session.is_running());
+        assert!(!revealed(stop.upcast_ref()) && revealed(send.upcast_ref()));
         assert_eq!(fixture.title(1), "Sales");
         window.close();
     }
