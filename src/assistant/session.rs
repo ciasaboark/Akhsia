@@ -155,6 +155,8 @@ struct Running {
 }
 
 struct State {
+    /// Counts requests for approval, as the id of a call does not tell one from another.
+    requests: u64,
     /// Whether the user has the chat in front of them. Without that, nothing is asked of the app for the assistant.
     shown: bool,
     /// Tells the records of one conversation from those of another.
@@ -235,6 +237,7 @@ impl ChatSession {
             toolbox,
             state: Rc::new(RefCell::new(State {
                 shown: false,
+                requests: 0,
                 conversation: uuid::Uuid::new_v4().to_string(),
                 history: Vec::new(),
                 transcript: Transcript::default(),
@@ -715,14 +718,16 @@ impl ChatSession {
                     return true;
                 }
                 let offering = self.service.remembering_allowed();
-                {
+                let request = {
                     let mut state = self.state.borrow_mut();
+                    state.requests += 1;
                     state.offering = offering;
                     if let Some(running) = state.running.as_mut() {
                         running.approval = Some((call.id.clone(), reply));
                     }
-                }
-                self.expire_when_outdated(call.clone());
+                    state.requests
+                };
+                self.expire_when_outdated(call.clone(), request);
                 self.show(|transcript| transcript.push(Item::Approval { call, preview, state: ApprovalState::Pending }));
             }
             Ask::Execute(call, prepared, reply) => {
@@ -770,14 +775,14 @@ impl ChatSession {
     }
 
     /// Withdraws a request for approval once it no longer describes what would happen.
-    fn expire_when_outdated(&self, call: ToolCall) {
+    fn expire_when_outdated(&self, call: ToolCall, request: u64) {
         let session = self.clone();
         glib::spawn_future_local(async move {
             loop {
                 glib::timeout_future(RECHECK).await;
                 let waiting = {
                     let state = session.state.borrow();
-                    state.running.as_ref().and_then(|running| {
+                    state.running.as_ref().filter(|_| state.requests == request).and_then(|running| {
                         running.approval.as_ref().filter(|(id, _)| *id == call.id)?;
                         running.prepared.iter().rev().find(|(id, _)| *id == call.id).map(|(_, checked)| checked.prepared.clone())
                     })
@@ -788,6 +793,10 @@ impl ChatSession {
                 }
                 let reply = {
                     let mut state = session.state.borrow_mut();
+                    // Another request may have taken its place while it was being checked.
+                    if state.requests != request {
+                        return;
+                    }
                     let Some(running) = state.running.as_mut() else { return };
                     // It may have been answered while it was being checked.
                     if running.approval.as_ref().is_none_or(|(id, _)| *id != call.id) {

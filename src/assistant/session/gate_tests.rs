@@ -546,6 +546,20 @@ fn stopping_after_asking_to_send_now_cancels_the_message_too() {
 }
 
 #[test]
+fn a_request_is_not_expired_by_the_watch_over_an_earlier_one_with_the_same_id() {
+    // The scripted provider, like some real ones, gives each of these calls the same id.
+    let fixture = Fixture::new(vec![retitle(1, "A"), retitle(1, "B")]);
+    assert!(matches!(fixture.ask(), Seen::Asked(_)));
+    fixture.answer(Reply::Deny);
+    assert!(matches!(fixture.ask(), Seen::Asked(_)));
+    let asked = Instant::now();
+    fixture.wait_until(|_| asked.elapsed() > RECHECK * 3);
+    assert!(Fixture::waiting(&fixture.session).is_some(), "{:?}", fixture.items());
+    fixture.answer(Reply::Allow);
+    assert_eq!(fixture.title(1), "B");
+}
+
+#[test]
 fn using_a_gate_does_not_make_it_last_longer() {
     let fixture = Fixture::new(vec![retitle(1, "A"), retitle(1, "B"), retitle(1, "C"), retitle(1, "D")]);
     fixture.asked_for(Gate::ReportEdits, Reply::AllowAndRemember);
