@@ -19,6 +19,9 @@ Preferences → AI Assistant.
 * The assistant sends no analytics. If you have analytics on, crash reports carry no error or panic text once the
   assistant has been on.
 
+The sparkles icon in the window's title bar opens it. While it is open, the icon is beside **Assistant** at the top of
+the sidebar instead; close the sidebar with the **×** there.
+
 ## Providers
 
 | Provider | What you need |

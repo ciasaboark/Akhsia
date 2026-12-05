@@ -346,6 +346,7 @@ fn offered(session: &ChatSession, call_id: &str) -> Extra {
 pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc<dyn Fn()>) -> gtk::Widget {
     super::style::install();
     let header = gtk::Box::builder().spacing(4).margin_top(6).margin_bottom(6).margin_start(12).margin_end(6).build();
+    header.append(&gtk::Image::builder().icon_name(crate::icons::AI_ICON_NAME).margin_end(4).accessible_role(gtk::AccessibleRole::Presentation).build());
     header.append(&gtk::Label::builder().label("Assistant").xalign(0.0).hexpand(true).css_classes(["heading"]).build());
     let fresh = gtk::Button::builder().icon_name("chat-message-new-symbolic").tooltip_text("New Conversation").css_classes(["flat"]).build();
     let shut = gtk::Button::builder().icon_name("window-close-symbolic").tooltip_text("Close").css_classes(["flat"]).build();

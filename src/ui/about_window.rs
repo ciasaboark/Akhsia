@@ -42,12 +42,12 @@ struct LibraryCredit {
     license_texts: Vec<CreditLicenseText>,
 }
 
-/// Stores one bundled font family shown in the About window.
+/// Stores one bundled asset, a font family or an icon, shown in the About window.
 #[derive(Clone, Debug)]
 struct FontCredit {
-    /// Font family folder name shown in the title row.
+    /// What is shown in the title row.
     name: String,
-    /// Font filenames bundled for that family.
+    /// The filenames bundled for it.
     files: Vec<String>,
     /// License texts associated with the bundled font family.
     license_texts: Vec<CreditLicenseText>,
@@ -67,6 +67,21 @@ struct BundledFontCredit {
 }
 
 include!(env!("AKHSIA_FONT_CREDITS_RS"));
+
+/// An icon taken from elsewhere, as recorded in `resources/icons/third-party`.
+struct IconCredit {
+    name: &'static str,
+    file: &'static str,
+    source: &'static str,
+    license_text: &'static str,
+}
+
+const ICON_CREDITS: [IconCredit; 1] = [IconCredit {
+    name: "Icon sparkles-2, Tabler Icons",
+    file: "ai-sparkles-symbolic.svg",
+    source: "https://github.com/tabler/tabler-icons/blob/main/icons/filled/sparkles-2.svg",
+    license_text: include_str!("../../resources/icons/third-party/tabler-icons/LICENSE"),
+}];
 
 /// Identifies the release channel encoded in the Cargo package version.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -363,7 +378,7 @@ fn build_credits_page() -> gtk::ScrolledWindow {
     scrolled_page(&content)
 }
 
-/// Builds the Assets child page from the bundled font metadata generated at build time.
+/// Builds the Assets child page: the bundled fonts, from metadata generated at build time, and the icons.
 fn build_assets_page() -> gtk::ScrolledWindow {
     let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
     content.add_css_class("about-child-page");
@@ -372,10 +387,11 @@ fn build_assets_page() -> gtk::ScrolledWindow {
     content.set_margin_start(12);
     content.set_margin_end(12);
 
-    let fonts = load_font_credits();
+    let mut assets = load_font_credits();
+    assets.extend(load_icon_credits());
     let open_expander = Rc::new(RefCell::new(None::<gtk::Expander>));
-    for font in fonts {
-        content.append(&build_font_card(font, open_expander.clone()));
+    for asset in assets {
+        content.append(&build_font_card(asset, open_expander.clone()));
     }
 
     if content.first_child().is_none() {
@@ -471,7 +487,7 @@ fn build_font_card(
     expander.set_hexpand(true);
 
     let header = gtk::Box::new(gtk::Orientation::Vertical, 3);
-    let name = gtk::Label::new(Some(&format!("Font {}", font.name)));
+    let name = gtk::Label::new(Some(&font.name));
     name.set_xalign(0.0);
     name.add_css_class("heading");
     header.append(&name);
@@ -547,11 +563,25 @@ fn load_font_credits() -> Vec<FontCredit> {
     BUNDLED_FONT_CREDITS
         .iter()
         .map(|font| FontCredit {
-            name: font.name.to_string(),
+            name: format!("Font {}", font.name),
             files: font.files.iter().map(|file| file.to_string()).collect(),
             license_texts: vec![CreditLicenseText {
                 name: font.license_name.to_string(),
                 text: font.license_text.to_string(),
+            }],
+        })
+        .collect()
+}
+
+fn load_icon_credits() -> Vec<FontCredit> {
+    ICON_CREDITS
+        .iter()
+        .map(|icon| FontCredit {
+            name: icon.name.to_string(),
+            files: vec![icon.file.to_string()],
+            license_texts: vec![CreditLicenseText {
+                name: String::from("LICENSE"),
+                text: format!("{}\n\n{}", icon.source, icon.license_text),
             }],
         })
         .collect()

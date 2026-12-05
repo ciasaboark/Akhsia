@@ -86,8 +86,12 @@ impl Dock {
     }
 }
 
-/// Puts the assistant beside `content`, and returns what the window should show. The toggle in the title bar is only
-/// there while the assistant is enabled. `widened` is kept at how much wider the window is for the sidebar.
+/// The button in the title bar is there to open the sidebar: while the assistant is enabled and the sidebar is closed.
+fn show_toggle(toggle: &gtk::ToggleButton, enabled: bool) {
+    toggle.set_visible(enabled && !toggle.is_active());
+}
+
+/// Puts the assistant beside `content`, and returns what the window should show. `widened` is kept at how much wider the window is for the sidebar.
 pub(crate) fn attach(
     service: &AssistantService,
     toolbox: Rc<dyn Toolbox>,
@@ -107,7 +111,7 @@ pub(crate) fn attach(
         .shrink_end_child(false)
         .build();
     let toggle = gtk::ToggleButton::builder()
-        .icon_name("sidebar-show-right-symbolic")
+        .icon_name(crate::icons::AI_ICON_NAME)
         .tooltip_text("AI Assistant")
         .visible(false)
         .build();
@@ -118,6 +122,7 @@ pub(crate) fn attach(
         move |toggle| {
             if !toggle.is_active() {
                 dock.close();
+                show_toggle(toggle, service.preferences().enabled);
                 return;
             }
             // Nothing of the conversation exists until it is first opened.
@@ -135,6 +140,8 @@ pub(crate) fn attach(
                 *dock.panel.borrow_mut() = Some(panel);
             }
             dock.open();
+            // While the sidebar is open, the icon is in its header instead.
+            show_toggle(toggle, service.preferences().enabled);
         }
     });
     let follow: Rc<dyn Fn()> = {
@@ -144,10 +151,10 @@ pub(crate) fn attach(
             glib::idle_add_local_once(move || {
                 let Some(toggle) = toggle.upgrade() else { return };
                 let enabled = service.preferences().enabled;
-                toggle.set_visible(enabled);
                 if !enabled {
                     toggle.set_active(false);
                 }
+                show_toggle(&toggle, enabled);
             });
         })
     };
@@ -157,4 +164,66 @@ pub(crate) fn attach(
         let _ = &follow;
     });
     paned.upcast()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::assistant::session::gate_tests::{Fixture, retitle};
+
+    fn find<T: IsA<gtk::Widget>>(widget: &gtk::Widget, wanted: &dyn Fn(&T) -> bool) -> Option<T> {
+        if let Some(found) = widget.downcast_ref::<T>().filter(|found| wanted(found)) {
+            return Some(found.clone());
+        }
+        let mut child = widget.first_child();
+        while let Some(widget) = child {
+            if let Some(found) = find(&widget, wanted) {
+                return Some(found);
+            }
+            child = widget.next_sibling();
+        }
+        None
+    }
+
+    fn settle() {
+        while glib::MainContext::default().iteration(false) {}
+    }
+
+    #[gtk::test]
+    fn the_icon_is_in_the_title_bar_only_while_the_sidebar_is_closed() {
+        adw::init().unwrap();
+        crate::icons::register();
+        let fixture = Fixture::on(glib::MainContext::default(), vec![retitle(1, "A")]);
+        let window = gtk::ApplicationWindow::builder().build();
+        let header = gtk::HeaderBar::new();
+        window.set_titlebar(Some(&header));
+        let service = fixture.session.service().clone();
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let docked = attach(&service, fixture.toolbox(), &window, &header, &content, Rc::default(), Rc::new(|| {}));
+        window.set_child(Some(&docked));
+        settle();
+        let toggle = find::<gtk::ToggleButton>(header.upcast_ref(), &|toggle| toggle.icon_name().is_some_and(|name| name == crate::icons::AI_ICON_NAME)).unwrap();
+        assert!(gtk::IconTheme::for_display(&gtk::prelude::WidgetExt::display(&window)).has_icon(crate::icons::AI_ICON_NAME));
+        let in_sidebar = || find::<gtk::Image>(docked.upcast_ref(), &|image| image.icon_name().is_some_and(|name| name == crate::icons::AI_ICON_NAME));
+        assert!(toggle.get_visible() && in_sidebar().is_none());
+
+        toggle.set_active(true);
+        settle();
+        assert!(!toggle.get_visible() && in_sidebar().is_some());
+
+        let close = find::<gtk::Button>(docked.upcast_ref(), &|button| button.tooltip_text().is_some_and(|text| text == "Close")).unwrap();
+        close.emit_clicked();
+        settle();
+        assert!(toggle.get_visible() && !toggle.is_active() && in_sidebar().is_none());
+
+        // Switching the assistant off closes the sidebar and leaves no icon; on again brings back only the button.
+        toggle.set_active(true);
+        fixture.preferences(|preferences| preferences.enabled = false);
+        settle();
+        assert!(!toggle.get_visible() && in_sidebar().is_none());
+        fixture.preferences(|preferences| preferences.enabled = true);
+        settle();
+        assert!(toggle.get_visible() && in_sidebar().is_none());
+        window.destroy();
+    }
 }

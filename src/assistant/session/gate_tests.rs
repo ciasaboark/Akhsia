@@ -182,6 +182,12 @@ impl Fixture {
         self.app.borrow().state.loaded_reports.iter().find(|open| open.id == report).unwrap().report.title.clone()
     }
 
+    /// The tools of the made-up app.
+    pub(crate) fn toolbox(&self) -> Rc<dyn Toolbox> {
+        let app = self.app.clone();
+        Rc::new(WindowTools::new(Box::new(move |errand: Errand| errand(&mut *app.borrow_mut()))))
+    }
+
     pub(crate) fn preferences(&self, change: impl FnOnce(&mut crate::application_database::assistant::AssistantPreferences)) {
         self.session.service().update_preferences(change).unwrap();
     }

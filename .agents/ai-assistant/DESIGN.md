@@ -62,7 +62,8 @@ The assistant is optional and **disabled by default**. The user's privacy comes 
 * Right side of the main window. Opening it widens the window when it can (not maximized or tiled, fits on the
   monitor); otherwise the main area shrinks. Closing gives the width back.
 * Same initial width each time; resizable; minimum width fits about 25 characters.
-* Header "Assistant", new-conversation button, close button. Scrolling chat. Composer: provider, model, reasoning
+* Opened by the sparkles icon in the window header, which is only there while the sidebar is closed.
+* Header: the same icon, "Assistant", new-conversation button, close button. Scrolling chat. Composer: provider, model, reasoning
   level, overflow menu; text box that grows; send button, which is a stop button while the agent works.
 * Narrow: reasoning level moves into the overflow first, then model, as submenus. Overflow also has **Show thinking**
   (off by default).
