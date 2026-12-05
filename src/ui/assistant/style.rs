@@ -13,6 +13,7 @@ const CSS: &str = "
 .ai-pill { border-radius: 999px; padding: 2px 10px; font-size: 85%; background-color: alpha(currentColor, 0.08); }
 .ai-panel { border-left: 1px solid alpha(currentColor, 0.15); }
 .ai-user { padding: 8px 12px; border-radius: 12px; background-color: alpha(@accent_bg_color, 0.16); }
+.ai-queued { padding: 6px 6px 8px 12px; border-radius: 12px; border: 1px dashed alpha(currentColor, 0.4); background-color: alpha(@accent_bg_color, 0.08); }
 .ai-thinking { opacity: 0.65; font-style: italic; }
 .ai-quote { border-left: 3px solid alpha(currentColor, 0.25); padding-left: 8px; opacity: 0.85; }
 .ai-code { padding: 6px 8px; border-radius: 8px; background-color: alpha(currentColor, 0.06); }

@@ -20,6 +20,8 @@ pub(crate) enum ApprovalState {
     ApprovedButFailed,
     Expired,
     Cancelled,
+    /// Withdrawn because the user wrote a message.
+    Superseded,
     /// Approved, done, and then taken back.
     Reverted,
 }
@@ -151,6 +153,7 @@ impl Transcript {
                 (CallStatus::Failed, ApprovalState::Approved | ApprovalState::AutoApproved(_)) => Some(ApprovalState::ApprovedButFailed),
                 (CallStatus::Expired, _) => Some(ApprovalState::Expired),
                 (CallStatus::Cancelled, ApprovalState::Pending | ApprovalState::Approved | ApprovalState::AutoApproved(_)) => Some(ApprovalState::Cancelled),
+                (CallStatus::Superseded, ApprovalState::Pending | ApprovalState::Approved | ApprovalState::AutoApproved(_)) => Some(ApprovalState::Superseded),
                 _ => None,
             };
             if let Some(next) = next {
@@ -175,6 +178,18 @@ impl Transcript {
         match self.items.get_mut(index) {
             Some(Item::Approval { state, .. }) if *state == ApprovalState::Pending => {
                 *state = ApprovalState::Expired;
+                Some(Change::Updated(index))
+            }
+            _ => None,
+        }
+    }
+
+    /// A request for approval withdrawn for a message from the user.
+    pub(crate) fn superseded(&mut self, call_id: &str) -> Option<Change> {
+        let index = self.find(|item| matches!(item, Item::Approval { call, .. } if call.id == call_id))?;
+        match self.items.get_mut(index) {
+            Some(Item::Approval { state, .. }) if *state == ApprovalState::Pending => {
+                *state = ApprovalState::Superseded;
                 Some(Change::Updated(index))
             }
             _ => None,

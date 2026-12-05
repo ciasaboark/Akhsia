@@ -343,4 +343,19 @@ mod tests {
             assert!(!is_chat_model(id), "{id}");
         }
     }
+
+    /// A message written during a turn follows the results it travels with.
+    #[test]
+    fn a_message_written_during_a_turn_follows_the_results() {
+        let message = Message {
+            role: Role::User,
+            blocks: vec![
+                Block::ToolResult(crate::model::ToolResult { call_id: "c1".into(), name: "list_queries".into(), content: "cancelled".into(), is_error: false, images: Vec::new() }),
+                Block::Text { text: "wait".into() },
+            ],
+        };
+        let sent = input(std::slice::from_ref(&message), "openai:m", Auth::ApiKey);
+        let sent = serde_json::to_string(&sent).unwrap();
+        assert!(sent.find("cancelled").unwrap() < sent.find("wait").unwrap(), "{sent}");
+    }
 }

@@ -50,6 +50,17 @@ connection settings, database structure or application settings asks too.
 * A request that shows only part of a change has a link to all of it, in a window where you can also allow or deny
   it. Closing the window leaves the request waiting.
 
+## Writing while it works
+
+You can send a message while the assistant is working. It waits at the bottom of the chat, marked **Not sent yet**,
+until the assistant can take it: at once if it is waiting for your approval, and otherwise when the response that is
+arriving, or the thing it is running, has finished. **×** takes it back. Several waiting messages go as one.
+
+So that the assistant reads it before going on, a request for approval that is on screen is cancelled, and so is
+anything else it had asked for that has not started, remembered approvals notwithstanding. It is told that this was not
+its mistake and that it may ask again. Something already running is left to finish. **Stop** is beside **Send**; if you
+press it, or the response fails, before your message was sent, the text goes back into the text box.
+
 ## Remembering approvals
 
 Normally every such request needs your answer. If you switch on **Offer to remember approvals** in the settings, a

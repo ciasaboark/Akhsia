@@ -107,6 +107,11 @@ The assistant is optional and **disabled by default**. The user's privacy comes 
   asks; use never extends it; both clocks count; it is checked when a call is checked and again in the same step that
   carries it out; the model is told nothing about gates. Anything in doubt closes the gate.
 
+* **Writing during a turn** (ticket 16). The message waits in `akhsia_ai::steering::Steering`. While it does, no call
+  is started or asked about: the request on screen and the rest of the response end as *superseded*, which is not an
+  error and does not count against a tool, and the model is told it may ask again. The message then goes after the
+  results as plain user text with a short note. A turn about to end continues so that it is answered. Open gates stay.
+
 ## 6. Undo
 
 * Every editing tool produces a change record (before and after). Records of one turn form a set the user can review

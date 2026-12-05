@@ -36,6 +36,7 @@ ticket and `git log`.
 | 13 | [Sign in with ChatGPT](tickets/13-chatgpt-signin.md) | done |
 | 14 | [Privacy, compaction, documentation and UAT](tickets/14-finish.md) | done |
 | 15 | [Remembered approvals](tickets/15-remembered-approvals.md) | done |
+| 16 | [Writing during a turn](tickets/16-writing-during-a-turn.md) | done |
 
 ## Later branches (not part of this plan)
 

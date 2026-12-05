@@ -401,6 +401,7 @@ pub(super) fn build(preview: &Preview, state: &ApprovalState, extra: &Extra, dec
         ApprovalState::Denied => (Some("denied"), Some("Denied by user".to_owned())),
         ApprovalState::Expired => (Some("expired"), Some("Expired".to_owned())),
         ApprovalState::Cancelled => (Some("expired"), Some("Cancelled".to_owned())),
+        ApprovalState::Superseded => (Some("expired"), Some("Cancelled by your message".to_owned())),
         ApprovalState::Reverted => (Some("expired"), Some("Reverted".to_owned())),
     };
     if let Some(class) = class {

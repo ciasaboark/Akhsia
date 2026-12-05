@@ -193,7 +193,7 @@ fn tool_state(status: Option<CallStatus>, approved: Option<&'static str>) -> (&'
         Some(status @ CallStatus::Succeeded) => ("object-select-symbolic", status.label(), None),
         Some(status @ (CallStatus::Rejected | CallStatus::Denied)) => ("process-stop-symbolic", status.label(), Some("rejected")),
         Some(status @ CallStatus::Failed) => ("dialog-warning-symbolic", status.label(), Some("failed")),
-        Some(status @ (CallStatus::Expired | CallStatus::Cancelled)) => ("dialog-warning-symbolic", status.label(), None),
+        Some(status @ (CallStatus::Expired | CallStatus::Cancelled | CallStatus::Superseded)) => ("dialog-warning-symbolic", status.label(), None),
     }
 }
 

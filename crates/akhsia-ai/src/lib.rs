@@ -16,4 +16,5 @@ pub mod providers;
 pub mod redact;
 pub mod scripted;
 pub mod signin;
+pub mod steering;
 pub mod tools;

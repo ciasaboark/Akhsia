@@ -3,6 +3,7 @@ use std::sync::Mutex;
 use serde_json::json;
 
 use super::*;
+use crate::steering::Steering;
 use crate::scripted::{ScriptedProvider, Step};
 use crate::tools::{Access, Area};
 
@@ -114,7 +115,7 @@ fn settings() -> TurnSettings {
 async fn run(provider: &ScriptedProvider, host: &Fake, cancelled: Cancelled) -> (TurnEnd, Vec<Message>) {
     let (registry, switches, settings) = (registry(), ToolSwitches::default(), settings());
     let mut history = vec![Message::user("hello")];
-    let end = Turn { provider, registry: &registry, switches: &switches, host, settings: &settings, cancelled }
+    let end = Turn { provider, registry: &registry, switches: &switches, host, settings: &settings, cancelled, steering: Steering::default() }
         .run(&mut history)
         .await;
     (end, history)
@@ -125,7 +126,7 @@ async fn run_patiently(provider: &ScriptedProvider, host: &Fake) -> (TurnEnd, Ve
     let (registry, switches) = (registry(), ToolSwitches::default());
     let settings = TurnSettings { call_limits: CallLimits { per_turn: 50, per_tool: 10 }, ..settings() };
     let mut history = vec![Message::user("hello")];
-    let end = Turn { provider, registry: &registry, switches: &switches, host, settings: &settings, cancelled: cancellation().1 }
+    let end = Turn { provider, registry: &registry, switches: &switches, host, settings: &settings, cancelled: cancellation().1, steering: Steering::default() }
         .run(&mut history)
         .await;
     (end, history)
@@ -285,7 +286,7 @@ async fn pictures_are_left_out_for_a_model_that_takes_none() {
         settings.model_info = Some(crate::provider::ModelInfo { supports_images: supports, ..crate::provider::ModelInfo::named("m") });
         let mut history = vec![Message::user("hello")];
         let host = Pictures(Fake::default());
-        Turn { provider: &provider, registry: &registry, switches: &switches, host: &host, settings: &settings, cancelled: cancellation().1 }
+        Turn { provider: &provider, registry: &registry, switches: &switches, host: &host, settings: &settings, cancelled: cancellation().1, steering: Steering::default() }
             .run(&mut history)
             .await;
         let sent = history
@@ -343,3 +344,169 @@ async fn a_denied_call_comes_with_what_to_do_next_and_the_user_sees_it_too() {
     let shown = host.events.lock().unwrap().iter().any(|event| matches!(event, Event::ToolAdvice { text, .. } if told.ends_with(text)));
     assert!(shown);
 }
+
+/// A user who writes while a request for approval or a call is up.
+#[derive(Default)]
+struct Writer {
+    host: Fake,
+    steering: Steering,
+    /// What is written when approval is asked for, and while a call runs.
+    on_approve: Mutex<Option<&'static str>>,
+    on_execute: Mutex<Option<&'static str>>,
+}
+
+#[async_trait]
+impl Host for Writer {
+    async fn budget(&self) -> Budget {
+        self.host.budget().await
+    }
+    async fn record_usage(&self, usage: Usage, kind: UsageKind) {
+        self.host.record_usage(usage, kind).await
+    }
+    async fn prepare(&self, call: &ToolCall) -> Result<Prepared, String> {
+        self.host.prepare(call).await
+    }
+    async fn approve(&self, call: &ToolCall, preview: &Preview) -> Decision {
+        let written = self.on_approve.lock().unwrap().take();
+        if let Some(text) = written {
+            self.steering.add(text);
+            std::future::pending::<()>().await;
+        }
+        self.host.approve(call, preview).await
+    }
+    async fn execute(&self, call: &ToolCall, prepared: Prepared) -> Execution {
+        if let Some(text) = self.on_execute.lock().unwrap().take() {
+            self.steering.add(text);
+        }
+        self.host.execute(call, prepared).await
+    }
+    fn event(&self, event: Event) {
+        self.host.event(event)
+    }
+}
+
+async fn steered(provider: &ScriptedProvider, writer: &Writer) -> (TurnEnd, Vec<Message>) {
+    let (registry, switches, settings) = (registry(), ToolSwitches::default(), settings());
+    let mut history = vec![Message::user("hello")];
+    let steering = writer.steering.clone();
+    let end = Turn { provider, registry: &registry, switches: &switches, host: writer, settings: &settings, cancelled: cancellation().1, steering }
+        .run(&mut history)
+        .await;
+    (end, history)
+}
+
+fn results(message: &Message) -> Vec<&ToolResult> {
+    message.blocks.iter().filter_map(|block| match block { Block::ToolResult(result) => Some(result), _ => None }).collect()
+}
+
+#[tokio::test]
+async fn a_message_cancels_the_request_on_screen_and_the_calls_after_it() {
+    let provider = ScriptedProvider::new([Step::calls(&[("edit", json!({})), ("read", json!({})), ("edit", json!({}))]), Step::text("understood")]);
+    let writer = Writer { on_approve: Mutex::new(Some("not that one")), ..Writer::default() };
+    let (end, history) = steered(&provider, &writer).await;
+    assert_eq!(end, TurnEnd::Completed);
+    assert!(writer.host.executed.lock().unwrap().is_empty());
+    assert_eq!(writer.host.statuses(), [CallStatus::Superseded; 3]);
+    assert_answered(&history);
+    let sent = &provider.requests()[1].messages;
+    let last = sent.last().unwrap();
+    let results = results(last);
+    assert_eq!(results.len(), 3);
+    for result in results {
+        assert!(!result.is_error, "a call set aside is no error");
+        assert!(result.content.contains("not an error") && result.content.contains("submit the same call again"), "{}", result.content);
+        assert_eq!(result.content, SUPERSEDED, "nothing is added about failing");
+    }
+    // The message comes after the results, and says the calls may be made again.
+    assert!(matches!(last.blocks.last(), Some(Block::Text { text }) if text.starts_with(STEERED_AFTER_CANCELLING) && text.ends_with("not that one")));
+    assert!(!last.is_user_prompt(), "it cannot be parted from the calls it answers");
+    assert!(writer.host.events.lock().unwrap().iter().any(|event| matches!(event, Event::Steered(text) if text == "not that one")));
+}
+
+#[tokio::test]
+async fn a_running_call_finishes_and_the_next_does_not_start() {
+    let provider = ScriptedProvider::new([Step::calls(&[("read", json!({})), ("read", json!({}))]), Step::calls(&[("read", json!({}))]), Step::text("done")]);
+    let writer = Writer { on_execute: Mutex::new(Some("hold on")), ..Writer::default() };
+    let (end, history) = steered(&provider, &writer).await;
+    assert_eq!(end, TurnEnd::Completed);
+    // The call made after the message was read runs as usual.
+    assert_eq!(writer.host.statuses(), [CallStatus::Succeeded, CallStatus::Superseded, CallStatus::Succeeded]);
+    assert_answered(&history);
+}
+
+#[tokio::test]
+async fn calls_set_aside_do_not_count_as_failures() {
+    let mut steps = Vec::new();
+    for _ in 0..advice::MAX_FAILED_ATTEMPTS + 1 {
+        steps.push(Step::calls(&[("edit", json!({}))]));
+    }
+    steps.push(Step::text("done"));
+    let provider = ScriptedProvider::new(steps);
+
+    /// Writes at every request for approval.
+    struct Always(Writer);
+    #[async_trait]
+    impl Host for Always {
+        async fn budget(&self) -> Budget { self.0.budget().await }
+        async fn record_usage(&self, usage: Usage, kind: UsageKind) { self.0.record_usage(usage, kind).await }
+        async fn prepare(&self, call: &ToolCall) -> Result<Prepared, String> { self.0.prepare(call).await }
+        async fn approve(&self, _: &ToolCall, _: &Preview) -> Decision {
+            self.0.steering.add("again");
+            Decision::Superseded
+        }
+        async fn execute(&self, call: &ToolCall, prepared: Prepared) -> Execution { self.0.execute(call, prepared).await }
+        fn event(&self, event: Event) { self.0.event(event) }
+    }
+    let host = Always(Writer::default());
+    let (registry, switches) = (registry(), ToolSwitches::default());
+    let settings = TurnSettings { call_limits: CallLimits { per_turn: 50, per_tool: 10 }, ..settings() };
+    let mut history = vec![Message::user("hello")];
+    let end = Turn { provider: &provider, registry: &registry, switches: &switches, host: &host, settings: &settings, cancelled: cancellation().1, steering: host.0.steering.clone() }
+        .run(&mut history)
+        .await;
+    assert_eq!(end, TurnEnd::Completed);
+}
+
+#[tokio::test]
+async fn a_message_during_the_final_answer_keeps_the_turn_going() {
+    let provider = ScriptedProvider::new([Step::text("all done"), Step::text("and that too")]);
+
+    /// Writes as soon as the answer begins.
+    struct Late(Writer);
+    #[async_trait]
+    impl Host for Late {
+        async fn budget(&self) -> Budget { self.0.budget().await }
+        async fn record_usage(&self, usage: Usage, kind: UsageKind) { self.0.record_usage(usage, kind).await }
+        async fn prepare(&self, call: &ToolCall) -> Result<Prepared, String> { self.0.prepare(call).await }
+        async fn approve(&self, call: &ToolCall, preview: &Preview) -> Decision { self.0.approve(call, preview).await }
+        async fn execute(&self, call: &ToolCall, prepared: Prepared) -> Execution { self.0.execute(call, prepared).await }
+        fn event(&self, event: Event) {
+            if matches!(&event, Event::Text(text) if text == "all done") {
+                self.0.steering.add("one more thing");
+            }
+            self.0.event(event)
+        }
+    }
+    let host = Late(Writer::default());
+    let (registry, switches, settings) = (registry(), ToolSwitches::default(), settings());
+    let mut history = vec![Message::user("hello")];
+    let end = Turn { provider: &provider, registry: &registry, switches: &switches, host: &host, settings: &settings, cancelled: cancellation().1, steering: host.0.steering.clone() }
+        .run(&mut history)
+        .await;
+    assert_eq!(end, TurnEnd::Completed);
+    let sent = &provider.requests()[1].messages;
+    let last = sent.last().unwrap();
+    assert_eq!(last.role, Role::User);
+    assert!(last.text().starts_with(STEERED) && !last.text().contains("cancelled") && last.text().ends_with("one more thing"));
+}
+
+#[tokio::test]
+async fn a_message_stays_waiting_when_no_further_request_may_be_made() {
+    let provider = ScriptedProvider::new([Step::calls(&[("read", json!({}))]), Step::text("never")]);
+    let writer = Writer { host: Fake { limits: TokenLimits { daily: Some(15), monthly: None }, ..Fake::default() }, on_execute: Mutex::new(Some("wait")), ..Writer::default() };
+    let (end, history) = steered(&provider, &writer).await;
+    assert!(matches!(end, TurnEnd::TokensExhausted(_)), "{end:?}");
+    assert_eq!(writer.steering.waiting().as_deref(), Some("wait"));
+    assert_answered(&history);
+}
+

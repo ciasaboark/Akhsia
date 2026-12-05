@@ -35,6 +35,7 @@ impl Bench {
         match (tool.run)(&mut context, &input, &Value::Null) {
             Outcome::Done(Executed { execution: Execution::Done { content, .. }, .. }) => Ok(serde_json::from_str(&content).unwrap()),
             Outcome::Done(Executed { execution: Execution::Failed(reason) | Execution::Stale(reason), .. }) => Err(reason),
+            Outcome::Done(Executed { execution: Execution::Superseded, .. }) => panic!("no tool sets itself aside"),
             Outcome::Later(_) => panic!("this tool answers later"),
         }
     }

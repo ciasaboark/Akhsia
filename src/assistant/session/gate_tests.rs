@@ -83,8 +83,12 @@ impl Fixture {
 
     /// The same, answered on `context`.
     pub(crate) fn on(context: glib::MainContext, calls: Vec<(&str, Value)>) -> Self {
+        let steps = calls.into_iter().flat_map(|(tool, input)| [Step::calls(&[(tool, input)]), Step::text("Done")]).collect();
+        Self::scripted(context, steps)
+    }
+
+    fn scripted(context: glib::MainContext, steps: Vec<Step>) -> Self {
         let directory = std::env::temp_dir().join(format!("akhsia-assistant-gates-{}", uuid::Uuid::new_v4()));
-        let steps: Vec<Step> = calls.into_iter().flat_map(|(tool, input)| [Step::calls(&[(tool, input)]), Step::text("Done")]).collect();
         let provider = Arc::new(ScriptedProvider::new(steps));
         let factory: ProviderFactory = Arc::new(move |_, _| Box::new(Shared(provider.clone())));
         let service = AssistantService::for_test(&directory, factory);
@@ -254,6 +258,112 @@ fn what_went_through_a_gate_can_be_seen_and_reverted() {
     fixture.wait_until(|session| (0..session.item_count()).any(|index| matches!(session.item(index), Some(Item::Changes(rows)) if rows[0].state == crate::assistant::transcript::ChangeState::Reverted)));
     assert_eq!(fixture.title(1), "A");
     assert_eq!(fixture.items().iter().filter(|item| matches!(item, Item::Approval { state: ApprovalState::Reverted, .. })).count(), 1);
+}
+
+#[test]
+fn writing_during_a_turn_withdraws_the_request_and_reaches_the_model() {
+    let fixture = Fixture::new(vec![retitle(1, "A")]);
+    assert!(matches!(fixture.ask(), Seen::Asked(_)));
+    let id = Fixture::waiting(&fixture.session).unwrap();
+    fixture.within(|session| {
+        assert!(session.steer("not that report"));
+        // A click that comes too late counts for nothing.
+        session.decide(&id, Reply::AllowAndRemember);
+    });
+    fixture.wait_until(|session| !session.is_running());
+    assert_eq!(fixture.title(1), "Sales");
+    assert!(fixture.session.state.borrow().gates.is_empty());
+    assert_eq!(fixture.session.queued(), None);
+    let items = fixture.items();
+    assert!(items.iter().any(|item| matches!(item, Item::Approval { state: ApprovalState::Superseded, .. })), "{items:?}");
+    assert!(items.iter().any(|item| matches!(item, Item::Tool { outcome: Some((CallStatus::Superseded, _)), .. })));
+    assert!(items.iter().any(|item| matches!(item, Item::User(text) if text == "not that report")));
+}
+
+#[test]
+fn what_would_have_gone_through_an_open_gate_waits_for_the_message_too() {
+    let steps = vec![
+        Step::calls(&[retitle(1, "A")]),
+        Step::text("Done"),
+        Step::calls(&[retitle(2, "B"), retitle(1, "C")]),
+        Step::text("Understood"),
+        Step::calls(&[retitle(1, "D")]),
+        Step::text("Done"),
+    ];
+    let fixture = Fixture::scripted(glib::MainContext::new(), steps);
+    fixture.asked_for(Gate::ReportEdits, Reply::AllowAndRemember);
+    assert!(matches!(fixture.ask(), Seen::Asked(_)), "the other report is asked about first");
+    fixture.within(|session| assert!(session.steer("wait")));
+    fixture.wait_until(|session| !session.is_running());
+    assert_eq!((fixture.title(1), fixture.title(2)), ("A".to_owned(), "Stock".to_owned()));
+    assert_eq!(fixture.open().len(), 1, "the permission stays");
+    assert_eq!(fixture.ask(), Seen::Through("Report edits"), "and works again once the message is read");
+    assert_eq!(fixture.title(1), "D");
+}
+
+#[test]
+fn a_request_that_arrives_while_a_message_waits_is_turned_away() {
+    let fixture = Fixture::new(vec![retitle(1, "A")]);
+    let call = ToolCall { id: "late".into(), name: "edit_report".into(), input: json!({"report_id": 1, "title": "Z"}) };
+    let preview = Preview { title: "Allow?".into(), description: Vec::new(), details: Vec::new(), warnings: Vec::new(), approve_label: "Allow".into(), destructive: false };
+    fixture.within(|session| {
+        // The turn has not started, so the message stays where it is.
+        assert!(session.send("Go"));
+        assert!(session.steer("first"));
+        assert!(session.steer("second"));
+        assert_eq!(session.queued().as_deref(), Some("first\n\nsecond"));
+        let (reply, mut decision) = oneshot::channel();
+        assert!(session.answer(Ask::Approve(call.clone(), preview, reply)));
+        assert_eq!(decision.try_recv().unwrap(), Decision::Superseded);
+        let (reply, mut execution) = oneshot::channel();
+        assert!(session.answer(Ask::Execute(call.clone(), Prepared::default(), reply)));
+        assert!(matches!(execution.try_recv().unwrap(), Execution::Superseded));
+        session.stop();
+    });
+    fixture.wait_until(|session| !session.is_running());
+    assert_eq!(fixture.title(1), "Sales");
+}
+
+#[test]
+fn a_message_that_was_not_sent_is_handed_back() {
+    type End = fn(&ChatSession);
+    let ways: [End; 3] = [ChatSession::stop, ChatSession::take_back, ChatSession::new_conversation];
+    for end in ways {
+        let fixture = Fixture::new(vec![retitle(1, "A")]);
+        let back = Rc::new(RefCell::new(Vec::new()));
+        fixture.session.set_listener({
+            let back = back.clone();
+            move |update| {
+                if let Update::Unsent(text) = update {
+                    back.borrow_mut().push(text.clone());
+                }
+            }
+        });
+        // Before the turn has had any chance to take it.
+        fixture.within(|session| {
+            assert!(session.send("Go"));
+            assert!(session.steer("never mind"));
+            end(session);
+            assert_eq!(session.queued(), None);
+            session.stop();
+        });
+        fixture.wait_until(|session| !session.is_running());
+        assert_eq!(*back.borrow(), ["never mind"]);
+        assert!(!fixture.items().iter().any(|item| matches!(item, Item::User(text) if text == "never mind")));
+    }
+}
+
+#[test]
+fn nothing_is_written_to_a_turn_that_is_over_or_stopping() {
+    let fixture = Fixture::new(vec![retitle(1, "A")]);
+    assert!(!fixture.session.steer("no turn"));
+    fixture.ask();
+    fixture.within(|session| {
+        assert!(!session.steer("  "));
+        session.stop();
+        assert!(!session.steer("too late"));
+    });
+    fixture.wait_until(|session| !session.is_running());
 }
 
 #[test]

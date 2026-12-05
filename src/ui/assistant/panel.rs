@@ -129,6 +129,9 @@ struct Widgets {
     overflow: gtk::MenuButton,
     input: gtk::TextView,
     send: gtk::Button,
+    stop: gtk::Button,
+    queued: gtk::Box,
+    queued_text: gtk::Label,
 }
 
 struct Panel {
@@ -167,6 +170,8 @@ impl Panel {
                 self.show_empty();
             }
             Update::Activity => self.show_activity(),
+            Update::Steering => self.show_queued(),
+            Update::Unsent(text) => self.put_back(text),
             Update::Selection => self.show_choices(),
             Update::Gates => self.widgets.gates.show(&self.session.open_gates()),
         }
@@ -220,16 +225,34 @@ impl Panel {
             self.widgets.dots.set_visible(*activity != Activity::AwaitingApproval);
         }
         let running = activity.is_some();
-        self.widgets.send.set_icon_name(if running { "media-playback-stop-symbolic" } else { "go-up-symbolic" });
-        self.widgets.send.set_tooltip_text(Some(if running { "Stop" } else { "Send" }));
+        self.widgets.stop.set_visible(running);
+        self.widgets.send.set_tooltip_text(Some(if running { "Send While It Works" } else { "Send" }));
         self.update_send();
+    }
+
+    /// The message that waits for the running turn stays below the conversation until it is sent.
+    fn show_queued(&self) {
+        let queued = self.session.queued();
+        self.widgets.queued.set_visible(queued.is_some());
+        self.widgets.queued_text.set_text(queued.as_deref().unwrap_or_default());
+    }
+
+    /// Puts a message that was not sent back in front of what is being written.
+    fn put_back(&self, text: &str) {
+        let buffer = self.widgets.input.buffer();
+        let written = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
+        if written.trim().is_empty() {
+            buffer.set_text(text);
+        } else {
+            buffer.set_text(&format!("{text}\n\n{written}"));
+        }
     }
 
     fn update_send(&self) {
         let buffer = self.widgets.input.buffer();
         let written = !buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).trim().is_empty();
         let ready = !self.choices.borrow().connections.is_empty();
-        self.widgets.send.set_sensitive(self.session.is_running() || (written && ready));
+        self.widgets.send.set_sensitive(written && ready);
     }
 
     fn show_choices(&self) {
@@ -301,14 +324,12 @@ impl Panel {
         self.widgets.overflow.set_menu_model(Some(&menu));
     }
 
-    fn send_or_stop(&self) {
-        if self.session.is_running() {
-            self.session.stop();
-            return;
-        }
+    /// Sends what is written: as a new message, or to the turn that is running.
+    fn send_written(&self) {
         let buffer = self.widgets.input.buffer();
         let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).to_string();
-        if self.session.send(&text) {
+        let sent = if self.session.is_running() { self.session.steer(&text) } else { self.session.send(&text) };
+        if sent {
             buffer.set_text("");
         }
     }
@@ -381,10 +402,24 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
     input.update_property(&[gtk::accessible::Property::Label("Message to the assistant")]);
     // Grows with what is written, up to a point.
     let writing = gtk::ScrolledWindow::builder().child(&input).propagate_natural_height(true).max_content_height(180).hexpand(true).hscrollbar_policy(gtk::PolicyType::Never).css_classes(["ai-input"]).build();
-    let send = gtk::Button::builder().valign(gtk::Align::End).css_classes(["suggested-action", "circular"]).build();
+    let send = gtk::Button::builder().icon_name("go-up-symbolic").valign(gtk::Align::End).css_classes(["suggested-action", "circular"]).build();
+    let stop = gtk::Button::builder().icon_name("media-playback-stop-symbolic").tooltip_text("Stop").valign(gtk::Align::End).css_classes(["circular"]).visible(false).build();
     let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     line.append(&writing);
+    line.append(&stop);
     line.append(&send);
+
+    let queued_text = gtk::Label::builder().wrap(true).wrap_mode(pango::WrapMode::WordChar).xalign(0.0).selectable(true).build();
+    super::approval_card::keep_unselected(&queued_text);
+    let take_back = gtk::Button::builder().icon_name("window-close-symbolic").tooltip_text("Take Back").css_classes(["flat", "circular"]).valign(gtk::Align::Start).build();
+    let heading = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    heading.append(&gtk::Label::builder().label("Not sent yet").xalign(0.0).hexpand(true).css_classes(["caption-heading", "dim-label"]).build());
+    heading.append(&take_back);
+    // A long message scrolls rather than taking the conversation's place.
+    let queued_scroll = gtk::ScrolledWindow::builder().child(&queued_text).propagate_natural_height(true).max_content_height(120).hscrollbar_policy(gtk::PolicyType::Never).build();
+    let queued = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["ai-queued"]).margin_top(6).margin_bottom(2).margin_start(32).margin_end(COMPOSER_MARGIN).visible(false).build();
+    queued.append(&heading);
+    queued.append(&queued_scroll);
     let composer = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).margin_top(8).margin_bottom(8).margin_start(COMPOSER_MARGIN).margin_end(COMPOSER_MARGIN).build();
     composer.append(&choosers);
     composer.append(&line);
@@ -398,6 +433,7 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
     });
     column.append(&gates.widget);
     column.append(&scrolled);
+    column.append(&queued);
     column.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     column.append(&composer);
 
@@ -421,7 +457,7 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
 
     let panel = Rc::new(Panel {
         session: session.clone(),
-        widgets: Widgets { gates, items, scrolled: scrolled.clone(), empty, set_up: set_up.clone(), progress, dots, status, connection, model: model.clone(), reasoning: reasoning.clone(), overflow, input: input.clone(), send: send.clone() },
+        widgets: Widgets { gates, items, scrolled: scrolled.clone(), empty, set_up: set_up.clone(), progress, dots, status, connection, model: model.clone(), reasoning: reasoning.clone(), overflow, input: input.clone(), send: send.clone(), stop: stop.clone(), queued, queued_text },
         views: RefCell::default(),
         actions: RefCell::new(None),
         choices: RefCell::default(),
@@ -497,9 +533,17 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
         let panel = Rc::downgrade(&panel);
         move |_| {
             if let Some(panel) = panel.upgrade() {
-                panel.send_or_stop();
+                panel.send_written();
             }
         }
+    });
+    stop.connect_clicked({
+        let session = session.clone();
+        move |_| session.stop()
+    });
+    take_back.connect_clicked({
+        let session = session.clone();
+        move |_| session.take_back()
     });
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
@@ -508,10 +552,8 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
         move |_, key, _, modifiers| {
             // Enter sends; with Shift it starts a new line.
             if matches!(key, gdk::Key::Return | gdk::Key::KP_Enter) && !modifiers.contains(gdk::ModifierType::SHIFT_MASK) {
-                if let Some(panel) = panel.upgrade()
-                    && !panel.session.is_running()
-                {
-                    panel.send_or_stop();
+                if let Some(panel) = panel.upgrade() {
+                    panel.send_written();
                 }
                 return glib::Propagation::Stop;
             }
@@ -767,6 +809,45 @@ mod tests {
         click(&panel, "Allow Report Edit");
         assert_eq!(fixture.title(2), "E");
         assert!(tags(&panel).is_empty());
+        window.close();
+    }
+
+    #[gtk::test]
+    fn a_message_written_during_a_turn_is_pinned_until_it_is_sent() {
+        use crate::assistant::session::gate_tests::{Fixture, retitle};
+        adw::init().unwrap();
+        let fixture = Fixture::on(glib::MainContext::default(), vec![retitle(1, "A")]);
+        let panel = build(fixture.session.clone(), Rc::new(|| {}), Rc::new(|| {}));
+        let window = gtk::Window::new();
+        window.set_child(Some(&panel));
+        window.set_default_size(super::super::dock::OPEN_WIDTH, 760);
+        window.present();
+        let input = shown::<gtk::TextView>(&panel).pop().unwrap();
+        let button = |tip: &str| shown::<gtk::Button>(&panel).into_iter().find(|button| button.tooltip_text().is_some_and(|text| text == tip));
+        let pinned = || shown::<gtk::Label>(&panel).iter().any(|label| label.text() == "Not sent yet");
+
+        input.buffer().set_text("Rename it");
+        button("Send").unwrap().emit_clicked();
+        assert!(button("Stop").is_some() && !pinned(), "stop is beside send while it works");
+
+        // The turn has not had a chance to run yet, so what is written now waits.
+        input.buffer().set_text("Carefully");
+        button("Send While It Works").unwrap().emit_clicked();
+        assert!(pinned());
+        assert_eq!(input.buffer().char_count(), 0);
+        button("Take Back").unwrap().emit_clicked();
+        assert!(!pinned());
+        assert_eq!(input.buffer().text(&input.buffer().start_iter(), &input.buffer().end_iter(), false), "Carefully");
+
+        settle();
+        assert_eq!(boxes(&panel).len(), 1);
+        input.buffer().set_text("No, leave it");
+        button("Send While It Works").unwrap().emit_clicked();
+        settle();
+        assert!(!pinned() && button("Stop").is_none());
+        assert!(shown::<gtk::Label>(&panel).iter().any(|label| label.text() == "Cancelled by your message"));
+        assert!(shown::<gtk::Label>(&panel).iter().any(|label| label.text() == "No, leave it"));
+        assert_eq!(fixture.title(1), "Sales");
         window.close();
     }
 }

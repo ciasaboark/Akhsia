@@ -84,7 +84,10 @@ impl Message {
 
     /// Whether the message is the user's own words, and not the results of tools.
     pub fn is_user_prompt(&self) -> bool {
-        self.role == Role::User && self.blocks.iter().any(|block| matches!(block, Block::Text { .. }))
+        // A message written during a turn travels with results, which cannot be parted from the calls before them.
+        self.role == Role::User
+            && self.blocks.iter().any(|block| matches!(block, Block::Text { .. }))
+            && !self.blocks.iter().any(|block| matches!(block, Block::ToolResult(_)))
     }
 }
 

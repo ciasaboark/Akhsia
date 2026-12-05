@@ -227,4 +227,19 @@ mod tests {
         let error = Ollama::new(&format!("http://127.0.0.1:{port}")).list_models().await.unwrap_err();
         assert_eq!(error.kind, ErrorKind::Unreachable);
     }
+
+    /// A message written during a turn follows the results it travels with.
+    #[test]
+    fn a_message_written_during_a_turn_follows_the_results() {
+        let message = Message {
+            role: Role::User,
+            blocks: vec![
+                Block::ToolResult(crate::model::ToolResult { call_id: "c1".into(), name: "list_queries".into(), content: "cancelled".into(), is_error: false, images: Vec::new() }),
+                Block::Text { text: "wait".into() },
+            ],
+        };
+        let sent = messages(&Request { model: "m".into(), system: String::new(), messages: vec![message], tools: Vec::new(), reasoning: None, show_thinking: false, model_info: None });
+        let sent = serde_json::to_string(&sent).unwrap();
+        assert!(sent.find("cancelled").unwrap() < sent.find("wait").unwrap(), "{sent}");
+    }
 }

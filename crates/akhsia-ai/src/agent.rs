@@ -16,6 +16,7 @@ use crate::error::ProviderError;
 use crate::limits::{self, CallLimits, TokenLimits, TokenTotals};
 use crate::model::{Block, Message, ReasoningLevel, Role, StopReason, ToolCall, ToolResult, Usage};
 use crate::provider::{ModelInfo, Provider, Request, StreamEvent};
+use crate::steering::Steering;
 use crate::tools::{CallCounter, Registry, ToolSpec, ToolSwitches, UsageKind};
 
 mod advice;
@@ -44,6 +45,8 @@ pub enum CallStatus {
     /// What it was about changed before it could be carried out.
     Expired,
     Cancelled,
+    /// Not carried out because the user wrote a message first. It may be asked for again.
+    Superseded,
 }
 
 impl CallStatus {
@@ -55,6 +58,7 @@ impl CallStatus {
             Self::Denied => "denied",
             Self::Expired => "expired",
             Self::Cancelled => "cancelled",
+            Self::Superseded => "superseded",
         }
     }
 
@@ -66,6 +70,7 @@ impl CallStatus {
             Self::Denied => "Denied by user",
             Self::Expired => "Expired",
             Self::Cancelled => "Cancelled",
+            Self::Superseded => "Cancelled by your message",
         }
     }
 }
@@ -147,6 +152,8 @@ pub enum Decision {
     Denied,
     /// The request stopped making sense before the user answered.
     Expired,
+    /// The user wrote a message instead of answering.
+    Superseded,
 }
 
 /// What came of carrying out a call.
@@ -156,6 +163,8 @@ pub enum Execution {
     Failed(String),
     /// The target changed since `prepare`, so nothing was done.
     Stale(String),
+    /// The user wrote a message before it was started, so nothing was done.
+    Superseded,
 }
 
 impl Execution {
@@ -178,6 +187,8 @@ pub enum Event {
     ToolAdvice { call: ToolCall, text: String },
     Warning(String),
     Compacted(Compacted),
+    /// The message the user wrote during the turn is on its way to the model.
+    Steered(String),
 }
 
 /// The state of a connection's token allowance.
@@ -266,6 +277,17 @@ pub enum TurnEnd {
     Refused,
 }
 
+/// The result given to the model for a call set aside for a message from the user. It must not read as a failure.
+const SUPERSEDED: &str = "This tool call was cancelled before it ran, because the user sent a new message. This is not an error, \
+you did nothing wrong, and the user did not deny the call. Read the user's message, then submit the same call again if it is \
+still appropriate.";
+
+const STEERED: &str = "The user sent this message while you were working.";
+
+const STEERED_AFTER_CANCELLING: &str = "The user sent this message while you were working. Tool calls that had not run yet were \
+cancelled so that you could read it first. That was not an error on your part: you may submit any of them again if they are \
+still appropriate.";
+
 /// The result given to the model for a call that was not carried out because the turn ended.
 const NOT_RUN: &str = "This tool call was not carried out because the response ended first.";
 
@@ -286,6 +308,8 @@ pub struct Turn<'a> {
     pub host: &'a dyn Host,
     pub settings: &'a TurnSettings,
     pub cancelled: Cancelled,
+    /// Where messages the user writes during the turn arrive.
+    pub steering: Steering,
 }
 
 impl Turn<'_> {
@@ -297,6 +321,8 @@ impl Turn<'_> {
         // How often each call, with its arguments, has failed in this turn, and each tool since it last worked.
         let mut identical: HashMap<(String, String), u32> = HashMap::new();
         let mut attempts: HashMap<String, u32> = HashMap::new();
+        // Whether calls were set aside that the model has yet to be told the reason for.
+        let mut set_aside = false;
         loop {
             if self.cancelled.is_cancelled() {
                 return TurnEnd::Cancelled;
@@ -306,6 +332,9 @@ impl Turn<'_> {
             }
             let mut request = self.request(Vec::new());
             self.shorten(&request, history).await;
+            if let Some(text) = self.steering.take() {
+                self.steer(history, text, std::mem::take(&mut set_aside));
+            }
             request.messages = history.clone();
 
             self.host.event(Event::Activity(Activity::Thinking));
@@ -373,7 +402,8 @@ impl Turn<'_> {
                 return end;
             }
             if calls.is_empty() {
-                if response.stop == StopReason::Paused {
+                // A message that is waiting keeps the turn going, so that it gets an answer.
+                if response.stop == StopReason::Paused || self.steering.is_waiting() {
                     continue;
                 }
                 return TurnEnd::Completed;
@@ -387,8 +417,11 @@ impl Turn<'_> {
             for call in &calls {
                 self.host.event(Event::ToolRequested(call.clone()));
                 let mut over_limit = false;
+                // Once one call of a response is set aside, so are all that follow it.
                 let (mut block, status) = if self.cancelled.is_cancelled() {
                     self.finish(call, CallStatus::Cancelled, "The user stopped the response.")
+                } else if set_aside || self.steering.is_waiting() {
+                    self.supersede(call)
                 } else if let Err(reason) = counter.count(&call.name) {
                     limit = Some(reason.clone());
                     over_limit = true;
@@ -396,6 +429,7 @@ impl Turn<'_> {
                 } else {
                     self.call(call).await
                 };
+                set_aside |= status == CallStatus::Superseded;
                 let mut record = advice::Record::default();
                 if status == CallStatus::Succeeded {
                     attempts.remove(&call.name);
@@ -434,6 +468,17 @@ impl Turn<'_> {
                 return TurnEnd::RepeatedFailures(message);
             }
         }
+    }
+
+    /// Puts the user's message where the model reads it next: after the results of its calls, or on its own.
+    fn steer(&self, history: &mut Vec<Message>, text: String, set_aside: bool) {
+        let note = if set_aside { STEERED_AFTER_CANCELLING } else { STEERED };
+        let block = Block::Text { text: format!("{note}\n\n{text}") };
+        match history.last_mut() {
+            Some(last) if last.role == Role::User => last.blocks.push(block),
+            _ => history.push(Message { role: Role::User, blocks: vec![block] }),
+        }
+        self.host.event(Event::Steered(text));
     }
 
     fn request(&self, messages: Vec<Message>) -> Request {
@@ -495,7 +540,11 @@ impl Turn<'_> {
 
     fn finish(&self, call: &ToolCall, status: CallStatus, detail: &str) -> (Block, CallStatus) {
         self.host.event(Event::ToolFinished { call: call.clone(), status, detail: detail.to_owned() });
-        (result(call, detail, status != CallStatus::Succeeded), status)
+        (result(call, detail, !matches!(status, CallStatus::Succeeded | CallStatus::Superseded)), status)
+    }
+
+    fn supersede(&self, call: &ToolCall) -> (Block, CallStatus) {
+        self.finish(call, CallStatus::Superseded, SUPERSEDED)
     }
 
     /// Takes one call through the rules, the user's approval and its execution.
@@ -517,6 +566,9 @@ impl Turn<'_> {
             Ok(prepared) => prepared,
             Err(reason) => return self.finish(call, CallStatus::Rejected, &reason),
         };
+        if self.steering.is_waiting() {
+            return self.supersede(call);
+        }
         if spec.gated {
             // A gated call without a description of what it does is never shown or run.
             let Some(preview) = &prepared.preview else {
@@ -526,10 +578,12 @@ impl Turn<'_> {
             let decision = tokio::select! {
                 biased;
                 () = self.cancelled.wait() => None,
+                () = self.steering.arrived() => Some(Decision::Superseded),
                 decision = self.host.approve(call, preview) => Some(decision),
             };
             match decision {
                 Some(Decision::Approved) => {}
+                Some(Decision::Superseded) => return self.supersede(call),
                 Some(Decision::Denied) => {
                     return self.finish(call, CallStatus::Denied, "The user denied this request.");
                 }
@@ -541,6 +595,9 @@ impl Turn<'_> {
         }
         if self.cancelled.is_cancelled() {
             return self.finish(call, CallStatus::Cancelled, "The user stopped the response.");
+        }
+        if self.steering.is_waiting() {
+            return self.supersede(call);
         }
         self.host.event(Event::Activity(Activity::RunningTool(call.name.clone())));
         match self.host.execute(call, prepared).await {
@@ -555,6 +612,7 @@ impl Turn<'_> {
             }
             Execution::Failed(reason) => self.finish(call, CallStatus::Failed, &reason),
             Execution::Stale(reason) => self.finish(call, CallStatus::Expired, &reason),
+            Execution::Superseded => self.supersede(call),
         }
     }
 }
