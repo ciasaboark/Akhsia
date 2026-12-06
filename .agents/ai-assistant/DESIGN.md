@@ -62,7 +62,14 @@ The assistant is optional and **disabled by default**. The user's privacy comes 
 * Right side of the main window. Opening it widens the window when it can (not maximized or tiled, fits on the
   monitor); otherwise the main area shrinks. Closing gives the width back.
 * Same initial width each time; resizable; minimum width fits about 25 characters.
-* Opened by the sparkles icon in the window header, which is only there while the sidebar is closed.
+* Opened by the sparkles icon in the window header, which is only there while the panel is not shown.
+* **Detaching:** the panel's header has a button that moves it into a window of its own, titled "Assistant", with its
+  own title bar. The title bar has an **Attach to Main Window** button, shown only while the main window is visible.
+  Closing the panel's window closes the panel. A detached panel stays on screen when the main window is hidden (to the
+  tray), and then it cannot be attached back. The conversation keeps going while the panel moves between the two places.
+* **Where it opens:** the sparkles button opens the panel where it was last shown, docked or detached, and that choice
+  is saved in the preferences (`window.assistant_panel`), so it holds after a restart. The panel is not reopened
+  by itself at start, or when the main window is shown again.
 * Header: the same icon, "Assistant", new-conversation button, close button. Scrolling chat. Composer: provider, model, reasoning
   level, overflow menu; text box that grows; send button (paper airplane). While the agent works a stop button takes its
   place, centered beside the box, and send slides in below it once something is written. Esc in the box sends a waiting message at once (interrupting), else stops; a line below the box says which.
@@ -89,6 +96,9 @@ The assistant is optional and **disabled by default**. The user's privacy comes 
 ## 5. Approvals
 
 * Every editing or action call needs approval, one call at a time. Read-only calls do not, except those marked gated.
+* **One tool call per response.** When the model asks for several in one response, only the first is carried out, and
+  the others get a result saying so. That result is not an error and does not count as an attempt. The Claude and
+  OpenAI API-key requests also ask the provider not to send several calls at once. The sign-in service takes no such setting.
 * Card: title naming the action ("Allow query edit?"), plain English description with names, then a colored diff
   (text) or a change list, then **Deny** and a specific approve button ("Allow Query Edit"). Approve never has
   default focus.

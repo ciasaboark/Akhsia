@@ -1,25 +1,63 @@
-//! Where the chat sidebar sits: to the right of the main window's contents, opened from its title bar.
+//! Where the AI assistant panel sits: beside the contents of the main window, or in a window of its own.
+//!
+//! The title bar button opens the panel where it was last shown. A docked panel can be detached into its own window,
+//! and a detached one can be attached back to the main window while that window is visible. Where it was last shown is
+//! remembered in the preferences, so that the button opens it the same way after a restart.
 
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
 use relm4::gtk;
 use relm4::gtk::glib;
 
+use crate::app_settings::AssistantPlacement;
 use crate::assistant::service::AssistantService;
 use crate::assistant::session::ChatSession;
 use crate::assistant::toolbox::Toolbox;
 
-/// The width the sidebar opens with.
+/// The width the docked panel opens with.
 pub(super) const OPEN_WIDTH: i32 = 480;
+/// The size the panel's own window opens with.
+const DETACHED_SIZE: (i32, i32) = (OPEN_WIDTH, 760);
+/// Stock icons: a window of its own to detach into, and the sidebar to attach back to.
+const DETACH_ICON: &str = "window-new-symbolic";
+const ATTACH_ICON: &str = "sidebar-show-right-symbolic";
+
+/// Where the panel was last shown, and how that is kept for the next start.
+pub(crate) struct PanelPlacement {
+    /// Where the panel opens from the button the first time, and after a restart.
+    pub(crate) initial: AssistantPlacement,
+    /// Called each time the panel moves, so that the choice is saved.
+    pub(crate) remember: Rc<dyn Fn(AssistantPlacement)>,
+}
 
 struct Dock {
+    service: AssistantService,
+    toolbox: Rc<dyn Toolbox>,
+    open_settings: Rc<dyn Fn()>,
+    /// The main window.
     window: gtk::ApplicationWindow,
+    /// The contents of the main window, with the docked panel beside them.
     paned: gtk::Paned,
+    /// The title bar button that opens the panel; it is hidden while the panel is shown.
+    toggle: gtk::ToggleButton,
+    /// In the panel's header while it is docked: moves the panel into a window of its own.
+    detach_button: gtk::Button,
+    /// The panel's own window, made once and shown only while the panel is detached.
+    detached: gtk::Window,
+    /// In the detached window's title bar: moves the panel back beside the main window.
+    attach_button: gtk::Button,
     panel: RefCell<Option<gtk::Widget>>,
     session: RefCell<Option<ChatSession>>,
-    /// How much wider the window was made to hold the sidebar.
+    /// Whether the panel is shown, in `placement`.
+    open: Cell<bool>,
+    /// Where the panel is, or was last shown.
+    placement: Cell<AssistantPlacement>,
+    /// Set while the panel moves between the two places, so that the conversation does not see it go.
+    moving: Cell<bool>,
+    remember: Rc<dyn Fn(AssistantPlacement)>,
+    /// How much wider the window was made to hold the docked panel.
     widened: Rc<Cell<i32>>,
 }
 
@@ -43,16 +81,85 @@ impl Dock {
         screen.is_some_and(|screen| self.size().0 + extra <= screen.geometry().width())
     }
 
-    /// Tells the conversation whether the user has it in front of them.
+    /// Tells the conversation whether the user has the panel in front of them: docked while the main window is shown,
+    /// or detached while its own window is.
     fn tell_whether_shown(&self) {
-        let shown = self.window.is_visible() && self.paned.end_child().is_some();
-        let session = self.session.borrow().clone();
-        if let Some(session) = session {
+        if self.moving.get() {
+            return;
+        }
+        let shown = self.open.get()
+            && match self.placement.get() {
+                AssistantPlacement::Docked => self.window.is_visible(),
+                AssistantPlacement::Detached => self.detached.is_visible(),
+            };
+        if let Some(session) = self.session.borrow().clone() {
             session.set_shown(shown);
         }
     }
 
-    fn open(&self) {
+    /// The controls that depend on where the panel is: the detach button only while it is docked, and the attach button
+    /// only while the main window can take the panel back.
+    fn update_controls(&self) {
+        self.detach_button.set_visible(self.placement.get() == AssistantPlacement::Docked);
+        self.attach_button.set_visible(self.window.is_visible());
+    }
+
+    /// Makes the panel and its conversation, the first time the panel is opened.
+    fn ensure_panel(&self) {
+        if self.panel.borrow().is_some() {
+            return;
+        }
+        // Nothing of the conversation exists until it is first opened.
+        let session = ChatSession::new(self.service.clone(), self.toolbox.clone());
+        let close: Rc<dyn Fn()> = {
+            let toggle = self.toggle.downgrade();
+            Rc::new(move || {
+                if let Some(toggle) = toggle.upgrade() {
+                    toggle.set_active(false);
+                }
+            })
+        };
+        let panel = super::panel::build(session.clone(), close, self.open_settings.clone(), self.detach_button.clone());
+        *self.session.borrow_mut() = Some(session);
+        *self.panel.borrow_mut() = Some(panel);
+    }
+
+    /// Shows the panel where it was last shown.
+    fn show(&self) {
+        if self.open.get() {
+            return;
+        }
+        self.ensure_panel();
+        self.open.set(true);
+        match self.placement.get() {
+            AssistantPlacement::Docked => self.dock_panel(),
+            AssistantPlacement::Detached => self.float_panel(),
+        }
+        self.tell_whether_shown();
+        self.update_controls();
+    }
+
+    /// Takes the panel away from wherever it is, and the conversation stops working on it.
+    fn hide(&self) {
+        if !self.open.get() {
+            return;
+        }
+        // Before the panel goes, while it can still show what this does to the conversation.
+        if let Some(session) = self.session.borrow().clone() {
+            session.set_shown(false);
+        }
+        self.open.set(false);
+        match self.placement.get() {
+            AssistantPlacement::Docked => self.undock_panel(),
+            AssistantPlacement::Detached => self.unfloat_panel(),
+        }
+        // The title bar button comes back. This calls `hide` again, which now does nothing.
+        self.toggle.set_active(false);
+        self.update_controls();
+    }
+
+    /// Puts the panel beside the contents of the main window, widening the window when it can.
+    fn dock_panel(&self) {
         let Some(panel) = self.panel.borrow().clone() else { return };
         if panel.parent().is_some() {
             return;
@@ -61,7 +168,6 @@ impl Dock {
         let content = self.paned.width();
         let widen = self.can_widen(OPEN_WIDTH);
         self.paned.set_end_child(Some(&panel));
-        self.tell_whether_shown();
         let wanted = if widen {
             self.window.set_default_size(before + OPEN_WIDTH, height);
             self.widened.set(OPEN_WIDTH);
@@ -83,31 +189,74 @@ impl Dock {
         });
     }
 
-    fn close(&self) {
+    /// Takes the docked panel out, and gives back the width it took from the window.
+    fn undock_panel(&self) {
         if self.paned.end_child().is_none() {
             return;
         }
         // All that the sidebar takes, the handle beside it included.
         let width = self.paned.width() - self.paned.start_child().map_or(0, |content| content.width());
-        // Before the panel goes, while it can still show what this does to the conversation.
-        let session = self.session.borrow().clone();
-        if let Some(session) = session {
-            session.set_shown(false);
-        }
         self.paned.set_end_child(None::<&gtk::Widget>);
         if self.widened.replace(0) > 0 && !self.window.is_maximized() && !self.window.is_fullscreen() {
             let (before, height) = self.size();
             self.window.set_default_size((before - width).max(600), height);
         }
     }
+
+    /// Puts the panel in its own window, and shows that.
+    fn float_panel(&self) {
+        let Some(panel) = self.panel.borrow().clone() else { return };
+        if panel.parent().is_some() {
+            return;
+        }
+        self.detached.set_child(Some(&panel));
+        self.detached.present();
+    }
+
+    /// Takes the panel out of its own window, and hides that.
+    fn unfloat_panel(&self) {
+        self.detached.set_child(None::<&gtk::Widget>);
+        self.detached.set_visible(false);
+    }
+
+    /// Moves the open panel into its own window.
+    fn detach(&self) {
+        if !self.open.get() || self.placement.get() == AssistantPlacement::Detached {
+            return;
+        }
+        self.moving.set(true);
+        self.undock_panel();
+        self.placement.set(AssistantPlacement::Detached);
+        (self.remember)(AssistantPlacement::Detached);
+        self.float_panel();
+        self.moving.set(false);
+        self.tell_whether_shown();
+        self.update_controls();
+    }
+
+    /// Moves the open panel out of its own window, back beside the contents of the main window.
+    fn attach_back(&self) {
+        if !self.open.get() || self.placement.get() == AssistantPlacement::Docked {
+            return;
+        }
+        self.moving.set(true);
+        self.unfloat_panel();
+        self.placement.set(AssistantPlacement::Docked);
+        (self.remember)(AssistantPlacement::Docked);
+        self.dock_panel();
+        self.moving.set(false);
+        self.tell_whether_shown();
+        self.update_controls();
+    }
 }
 
-/// The button in the title bar is there to open the sidebar: while the assistant is enabled and the sidebar is closed.
+/// The title bar button is there to open the panel: while the assistant is enabled and the panel is not shown.
 fn show_toggle(toggle: &gtk::ToggleButton, enabled: bool) {
     toggle.set_visible(enabled && !toggle.is_active());
 }
 
-/// Puts the assistant beside `content`, and returns what the window should show. `widened` is kept at how much wider the window is for the sidebar.
+/// Puts the assistant beside `content`, and returns what the window should show. `widened` is kept at how much wider the
+/// window is for the docked panel.
 pub(crate) fn attach(
     service: &AssistantService,
     toolbox: Rc<dyn Toolbox>,
@@ -116,6 +265,7 @@ pub(crate) fn attach(
     content: &impl IsA<gtk::Widget>,
     widened: Rc<Cell<i32>>,
     open_settings: Rc<dyn Fn()>,
+    placement: PanelPlacement,
 ) -> gtk::Widget {
     content.set_hexpand(true);
     let paned = gtk::Paned::builder()
@@ -132,9 +282,53 @@ pub(crate) fn attach(
         .visible(false)
         .build();
     header.pack_end(&toggle);
-    let dock = Rc::new(Dock { window: window.clone(), paned: paned.clone(), panel: RefCell::new(None), session: RefCell::new(None), widened });
-    // A window that is put away, to the tray for one, takes the sidebar with it.
+    let detach_button = gtk::Button::builder()
+        .icon_name(DETACH_ICON)
+        .tooltip_text("Open in Its Own Window")
+        .css_classes(["flat"])
+        .build();
+    let attach_button = gtk::Button::builder()
+        .icon_name(ATTACH_ICON)
+        .tooltip_text("Attach to Main Window")
+        .css_classes(["flat"])
+        .build();
+    let own_header = gtk::HeaderBar::new();
+    own_header.pack_end(&attach_button);
+    let detached = gtk::Window::builder().title("Assistant").default_width(DETACHED_SIZE.0).default_height(DETACHED_SIZE.1).build();
+    detached.set_titlebar(Some(&own_header));
+    if let Some(application) = window.application() {
+        detached.set_application(Some(&application));
+    }
+    let dock = Rc::new(Dock {
+        service: service.clone(),
+        toolbox,
+        open_settings,
+        window: window.clone(),
+        paned: paned.clone(),
+        toggle: toggle.clone(),
+        detach_button: detach_button.clone(),
+        detached: detached.clone(),
+        attach_button: attach_button.clone(),
+        panel: RefCell::new(None),
+        session: RefCell::new(None),
+        open: Cell::new(false),
+        placement: Cell::new(placement.initial),
+        moving: Cell::new(false),
+        remember: placement.remember,
+        widened,
+    });
+    dock.update_controls();
+    // A window that is put away, to the tray for one, takes a docked panel with it. A detached panel stays on screen.
     window.connect_visible_notify({
+        let dock = Rc::downgrade(&dock);
+        move |_| {
+            if let Some(dock) = dock.upgrade() {
+                dock.update_controls();
+                dock.tell_whether_shown();
+            }
+        }
+    });
+    detached.connect_visible_notify({
         let dock = Rc::downgrade(&dock);
         move |_| {
             if let Some(dock) = dock.upgrade() {
@@ -142,31 +336,40 @@ pub(crate) fn attach(
             }
         }
     });
+    // Closing the panel's window closes the panel; the window is kept, and only hidden.
+    detached.connect_close_request({
+        let dock: Weak<Dock> = Rc::downgrade(&dock);
+        move |_| {
+            if let Some(dock) = dock.upgrade() {
+                dock.hide();
+            }
+            glib::Propagation::Stop
+        }
+    });
+    attach_button.connect_clicked({
+        let dock = Rc::downgrade(&dock);
+        move |_| {
+            if let Some(dock) = dock.upgrade() {
+                dock.attach_back();
+            }
+        }
+    });
+    detach_button.connect_clicked({
+        let dock = Rc::downgrade(&dock);
+        move |_| {
+            if let Some(dock) = dock.upgrade() {
+                dock.detach();
+            }
+        }
+    });
     toggle.connect_toggled({
         let (service, dock) = (service.clone(), dock.clone());
         move |toggle| {
-            if !toggle.is_active() {
-                dock.close();
-                show_toggle(toggle, service.preferences().enabled);
-                return;
+            if toggle.is_active() {
+                dock.show();
+            } else {
+                dock.hide();
             }
-            // Nothing of the conversation exists until it is first opened.
-            if dock.panel.borrow().is_none() {
-                let session = ChatSession::new(service.clone(), toolbox.clone());
-                let close: Rc<dyn Fn()> = {
-                    let toggle = toggle.downgrade();
-                    Rc::new(move || {
-                        if let Some(toggle) = toggle.upgrade() {
-                            toggle.set_active(false);
-                        }
-                    })
-                };
-                *dock.session.borrow_mut() = Some(session.clone());
-                let panel = super::panel::build(session, close, open_settings.clone());
-                *dock.panel.borrow_mut() = Some(panel);
-            }
-            dock.open();
-            // While the sidebar is open, the icon is in its header instead.
             show_toggle(toggle, service.preferences().enabled);
         }
     });
@@ -197,6 +400,7 @@ mod tests {
     use super::*;
     use crate::assistant::session::gate_tests::{Fixture, retitle};
     use akhsia_ai::scripted::Step;
+    use crate::app_settings::AssistantPlacement;
 
     fn find<T: IsA<gtk::Widget>>(widget: &gtk::Widget, wanted: &dyn Fn(&T) -> bool) -> Option<T> {
         if let Some(found) = widget.downcast_ref::<T>().filter(|found| wanted(found)) {
@@ -226,7 +430,7 @@ mod tests {
         window.set_titlebar(Some(&header));
         let service = fixture.session.service().clone();
         let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        let docked = attach(&service, fixture.toolbox(), &window, &header, &content, Rc::default(), Rc::new(|| {}));
+        let docked = attach(&service, fixture.toolbox(), &window, &header, &content, Rc::default(), Rc::new(|| {}), PanelPlacement { initial: AssistantPlacement::Docked, remember: Rc::new(|_| {}) });
         window.set_child(Some(&docked));
         window.present();
         settle();
@@ -267,7 +471,7 @@ mod tests {
         window.set_titlebar(Some(&header));
         let service = fixture.session.service().clone();
         let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        let docked = attach(&service, fixture.toolbox(), &window, &header, &content, Rc::default(), Rc::new(|| {}));
+        let docked = attach(&service, fixture.toolbox(), &window, &header, &content, Rc::default(), Rc::new(|| {}), PanelPlacement { initial: AssistantPlacement::Docked, remember: Rc::new(|_| {}) });
         window.set_child(Some(&docked));
         window.present();
         settle();
@@ -310,5 +514,143 @@ mod tests {
         settle();
         assert_eq!(fixture.title(1), "Sales");
         window.destroy();
+    }
+
+    /// The window and the title bar button of a dock, for the tests below.
+    struct Docked {
+        window: gtk::ApplicationWindow,
+        header: gtk::HeaderBar,
+        docked: gtk::Widget,
+        remembered: Rc<RefCell<Vec<AssistantPlacement>>>,
+        toggle: gtk::ToggleButton,
+    }
+
+    fn dock_in_a_window(initial: AssistantPlacement, fixture: &Fixture) -> Docked {
+        let window = gtk::ApplicationWindow::builder().default_width(900).default_height(700).build();
+        let header = gtk::HeaderBar::new();
+        window.set_titlebar(Some(&header));
+        let service = fixture.session.service().clone();
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let remembered: Rc<RefCell<Vec<AssistantPlacement>>> = Rc::default();
+        let placement = PanelPlacement {
+            initial,
+            remember: {
+                let remembered = remembered.clone();
+                Rc::new(move |placement| remembered.borrow_mut().push(placement))
+            },
+        };
+        let docked = attach(&service, fixture.toolbox(), &window, &header, &content, Rc::default(), Rc::new(|| {}), placement);
+        window.set_child(Some(&docked));
+        window.present();
+        settle();
+        let toggle = find::<gtk::ToggleButton>(header.upcast_ref(), &|toggle| toggle.icon_name().is_some_and(|name| name == crate::icons::AI_ICON_NAME)).unwrap();
+        Docked { window, header, docked: docked.upcast(), remembered, toggle }
+    }
+
+    fn by_tooltip(root: &gtk::Widget, wanted: &str) -> gtk::Button {
+        find::<gtk::Button>(root, &|button| button.tooltip_text().is_some_and(|text| text == wanted)).unwrap()
+    }
+
+    /// The window of the detached panel: the window titled "Assistant", which the main window is not.
+    fn assistant_window() -> gtk::Window {
+        let windows = gtk::Window::toplevels();
+        (0..windows.n_items())
+            .filter_map(|index| windows.item(index).and_downcast::<gtk::Window>())
+            .find(|window| window.title().as_deref() == Some("Assistant"))
+            .unwrap()
+    }
+
+    /// The window that holds the panel's conversation.
+    fn window_of_panel(root: &gtk::Widget) -> gtk::Window {
+        find::<gtk::TextView>(root, &|_| true).unwrap().root().and_downcast::<gtk::Window>().unwrap()
+    }
+
+    #[gtk::test]
+    fn the_panel_moves_into_its_own_window_and_back_while_the_main_window_is_shown() {
+        adw::init().unwrap();
+        crate::icons::register();
+        let fixture = Fixture::on(glib::MainContext::default(), vec![retitle(1, "A")]);
+        let Docked { window, docked, remembered, toggle, .. } = dock_in_a_window(AssistantPlacement::Docked, &fixture);
+        toggle.set_active(true);
+        settle();
+        let input = find::<gtk::TextView>(docked.upcast_ref(), &|_| true).unwrap();
+        assert_eq!(window_of_panel(&docked).upcast::<gtk::Widget>(), window.clone().upcast::<gtk::Widget>());
+
+        let detach = by_tooltip(&docked, "Open in Its Own Window");
+        assert!(detach.is_visible(), "a docked panel can be detached");
+        detach.emit_clicked();
+        settle();
+        assert_eq!(remembered.borrow().as_slice(), [AssistantPlacement::Detached]);
+        let own = input.root().and_downcast::<gtk::Window>().unwrap();
+        assert!(own != window, "the panel is in a window of its own");
+        assert_eq!(own.title().as_deref(), Some("Assistant"));
+        assert!(own.is_visible() && !detach.is_visible() && !toggle.is_visible(), "the title bar button waits until the panel is shut");
+        assert!(window.is_visible(), "the main window stays");
+
+        // The control to attach it back is in the window's own title bar, and it is only shown while the main window is.
+        let attach = by_tooltip(own.upcast_ref(), "Attach to Main Window");
+        assert!(attach.is_visible());
+        window.set_visible(false);
+        settle();
+        assert!(!attach.is_visible(), "nothing to attach to while the main window is away");
+        assert!(own.is_visible(), "a detached panel stays on screen");
+        window.set_visible(true);
+        settle();
+        assert!(attach.is_visible());
+
+        attach.emit_clicked();
+        settle();
+        assert_eq!(remembered.borrow().as_slice(), [AssistantPlacement::Detached, AssistantPlacement::Docked]);
+        assert!(!own.is_visible(), "the window goes once the panel is back");
+        assert_eq!(input.root().and_downcast::<gtk::Window>().unwrap(), window);
+        assert!(detach.is_visible() && !toggle.is_visible() && toggle.is_active());
+        window.destroy();
+        own.destroy();
+    }
+
+    #[gtk::test]
+    fn closing_the_detached_window_closes_the_panel_and_the_button_opens_it_where_it_was_left() {
+        adw::init().unwrap();
+        crate::icons::register();
+        let fixture = Fixture::on(glib::MainContext::default(), vec![retitle(1, "A")]);
+        let Docked { window, docked, remembered, toggle, .. } = dock_in_a_window(AssistantPlacement::Docked, &fixture);
+        toggle.set_active(true);
+        settle();
+        let input = find::<gtk::TextView>(docked.upcast_ref(), &|_| true).unwrap();
+        by_tooltip(&docked, "Open in Its Own Window").emit_clicked();
+        settle();
+        let own = input.root().and_downcast::<gtk::Window>().unwrap();
+        assert!(find::<gtk::TextView>(window.upcast_ref(), &|_| true).is_none(), "the panel left the main window");
+        // Closing the window is closing the panel: the title bar button comes back, and the panel stops.
+        own.close();
+        settle();
+        assert!(!own.is_visible() && !toggle.is_active() && toggle.is_visible());
+        assert_eq!(remembered.borrow().last(), Some(&AssistantPlacement::Detached));
+
+        // The button opens it where it was last shown, which is its own window.
+        toggle.set_active(true);
+        settle();
+        assert!(own.is_visible() && !toggle.is_visible());
+        assert!(find::<gtk::TextView>(window.upcast_ref(), &|_| true).is_none(), "not beside the main window");
+        window.destroy();
+        own.destroy();
+    }
+
+    #[gtk::test]
+    fn a_panel_last_shown_in_its_own_window_opens_there() {
+        adw::init().unwrap();
+        crate::icons::register();
+        let fixture = Fixture::on(glib::MainContext::default(), vec![retitle(1, "A")]);
+        let Docked { window, docked, toggle, .. } = dock_in_a_window(AssistantPlacement::Detached, &fixture);
+        assert!(toggle.is_visible() && !toggle.is_active());
+        toggle.set_active(true);
+        settle();
+        assert!(find::<gtk::TextView>(docked.upcast_ref(), &|_| true).is_none());
+        let own = assistant_window();
+        assert!(own.is_visible() && own != window);
+        own.close();
+        settle();
+        window.destroy();
+        own.destroy();
     }
 }

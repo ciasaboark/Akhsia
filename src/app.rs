@@ -393,6 +393,8 @@ pub(crate) enum AppInput {
     ExitFromTray,
     /// The main window was resized or maximized, or the other way round.
     MainWindowChanged(crate::app_settings::MainWindowSettings),
+    /// The AI assistant panel moved between beside the main window and its own window.
+    AssistantPlacementChanged(crate::app_settings::AssistantPlacement),
     /// Completes the asynchronous scheduled-job check before the normal dirty-report flow.
     SchedulerExitChecked(Result<bool, String>),
     /// Confirms application exit after the scheduler warning.
@@ -1990,6 +1992,7 @@ impl SimpleComponent for AppModel {
             .forward(sender.input_sender(), AppInput::Shell);
 
         let state_window_at_start = state.settings.window.main;
+        let state_assistant_placement = state.settings.window.assistant_panel;
         let mut model = AppModel {
             services,
             scheduler_exit_pending: false,
@@ -2049,6 +2052,13 @@ impl SimpleComponent for AppModel {
                     crate::ui::request_preferences_section("AI Assistant");
                     input.emit(AppInput::Command(ShellCommand::Preferences));
                 });
+                let placement = {
+                    let input = sender.input_sender().clone();
+                    crate::ui::assistant::dock::PanelPlacement {
+                        initial: state_assistant_placement,
+                        remember: Rc::new(move |placement| input.emit(AppInput::AssistantPlacementChanged(placement))),
+                    }
+                };
                 root.set_child(Some(&crate::ui::assistant::dock::attach(
                     &assistant,
                     Rc::new(assistant_access::toolbox(sender.input_sender().clone())),
@@ -2057,6 +2067,7 @@ impl SimpleComponent for AppModel {
                     &window_overlay,
                     model.window_tracker.extra_width(),
                     open_settings,
+                    placement,
                 )));
             }
             None => root.set_child(Some(&window_overlay)),
@@ -2237,6 +2248,11 @@ impl SimpleComponent for AppModel {
             }
             AppInput::MainWindowChanged(main) => {
                 if let Err(error) = self.preference_store.set_main_window(main) {
+                    eprintln!("{error}");
+                }
+            }
+            AppInput::AssistantPlacementChanged(placement) => {
+                if let Err(error) = self.preference_store.set_assistant_placement(placement) {
                     eprintln!("{error}");
                 }
             }

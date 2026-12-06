@@ -57,6 +57,19 @@ pub(crate) struct AppSettings {
 pub(crate) struct WindowSettings {
     /// The main window.
     pub(crate) main: MainWindowSettings,
+    /// Where the AI assistant was last shown: beside the main window, or in its own window.
+    pub(crate) assistant_panel: AssistantPlacement,
+}
+
+/// Where the AI assistant panel is shown. The assistant button opens it there.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum AssistantPlacement {
+    /// Beside the contents of the main window.
+    #[default]
+    Docked,
+    /// In a window of its own.
+    Detached,
 }
 
 /// The size and the state of the main window when it was last used.
@@ -737,6 +750,15 @@ impl PreferenceStore {
         self.persist()
     }
 
+    /// Replaces where the AI assistant was last shown, and writes the preferences file when that changed.
+    pub(crate) fn set_assistant_placement(&mut self, placement: AssistantPlacement) -> Result<(), String> {
+        if self.settings.window.assistant_panel == placement {
+            return Ok(());
+        }
+        self.settings.window.assistant_panel = placement;
+        self.persist()
+    }
+
     /// Writes the current settings tree to the configured preferences path.
     fn persist(&self) -> Result<(), String> {
         let Some(settings_dir) = self.path.parent() else {
@@ -1294,6 +1316,21 @@ mod tests {
         let left = super::MainWindowSettings { width: 1234, height: 765, maximized: true };
         store.set_main_window(left).unwrap();
         assert_eq!(PreferenceStore::open_at(path.clone()).unwrap().settings().window.main, left);
+        fs::remove_file(path).unwrap();
+    }
+
+    /// The assistant opens where it was last shown, docked beside the window unless it was detached.
+    #[test]
+    fn the_assistant_placement_is_remembered() {
+        assert_eq!(super::AppSettings::default().window.assistant_panel, super::AssistantPlacement::Docked);
+        let json = r#"{"window": {"assistant_panel": "detached"}}"#;
+        assert_eq!(super::parse_settings_json(json).expect("loads").window.assistant_panel, super::AssistantPlacement::Detached);
+        let path = std::env::temp_dir().join(format!("akhsia-assistant-window-{}.json", uuid::Uuid::new_v4()));
+        let mut store = PreferenceStore::open_at(path.clone()).unwrap();
+        store.set_assistant_placement(super::AssistantPlacement::Detached).unwrap();
+        assert_eq!(PreferenceStore::open_at(path.clone()).unwrap().settings().window.assistant_panel, super::AssistantPlacement::Detached);
+        store.set_assistant_placement(super::AssistantPlacement::Docked).unwrap();
+        assert_eq!(PreferenceStore::open_at(path.clone()).unwrap().settings().window.assistant_panel, super::AssistantPlacement::Docked);
         fs::remove_file(path).unwrap();
     }
 
