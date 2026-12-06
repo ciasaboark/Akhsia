@@ -289,10 +289,12 @@ pub(crate) fn attach(
         .build();
     let attach_button = gtk::Button::builder()
         .icon_name(ATTACH_ICON)
-        .tooltip_text("Attach to Main Window")
+        .tooltip_text("Re-dock to Main Window")
         .css_classes(["flat"])
         .build();
+    // The window draws its own controls at the far right. The re-dock button is packed first, so it sits to their left.
     let own_header = gtk::HeaderBar::new();
+    own_header.set_show_title_buttons(true);
     own_header.pack_end(&attach_button);
     let detached = gtk::Window::builder().title("Assistant").default_width(DETACHED_SIZE.0).default_height(DETACHED_SIZE.1).build();
     detached.set_titlebar(Some(&own_header));
@@ -588,7 +590,7 @@ mod tests {
         assert!(window.is_visible(), "the main window stays");
 
         // The control to attach it back is in the window's own title bar, and it is only shown while the main window is.
-        let attach = by_tooltip(own.upcast_ref(), "Attach to Main Window");
+        let attach = by_tooltip(own.upcast_ref(), "Re-dock to Main Window");
         assert!(attach.is_visible());
         window.set_visible(false);
         settle();
