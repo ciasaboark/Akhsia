@@ -105,7 +105,7 @@ pub(super) fn advice(registry: &Registry, switches: &ToolSwitches, call: &ToolCa
     };
     let name = spec.name;
     match status {
-        CallStatus::Succeeded | CallStatus::Cancelled | CallStatus::Superseded => None,
+        CallStatus::Succeeded | CallStatus::Cancelled | CallStatus::Superseded | CallStatus::Held => None,
         CallStatus::Rejected | CallStatus::Failed if !switches.is_enabled(spec) => {
             Some(format!("Do not call {name} again unless the user says they have enabled it."))
         }

@@ -130,6 +130,10 @@ fn body(request: &Request, origin: &str, auth: Auth) -> Value {
             Auth::ApiKey => Value::Array(tools),
             Auth::SignIn => json!([{"type": "namespace", "name": NAMESPACE, "description": "Tools of the Akhsia application.", "tools": tools}]),
         };
+        // One tool call per response, as the agent carries them out one at a time. The sign-in service takes no such setting.
+        if auth == Auth::ApiKey {
+            body["parallel_tool_calls"] = Value::Bool(false);
+        }
     }
     let reasons = request.model_info.as_ref().is_some_and(|info| !info.reasoning_levels.is_empty());
     if reasons {
@@ -312,6 +316,7 @@ mod tests {
         let body = &server.received()[0].body;
         assert_eq!(body["store"], false);
         assert_eq!(body["tools"][0]["type"], "function");
+        assert_eq!(body["parallel_tool_calls"], false);
         // Everything goes back as it came to the same model.
         let message = Message::assistant(response.blocks);
         assert_eq!(input(std::slice::from_ref(&message), "openai:gpt-5-x", Auth::ApiKey)[0]["encrypted_content"], "x");

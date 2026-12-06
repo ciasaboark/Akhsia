@@ -147,24 +147,49 @@ fn assert_answered(history: &[Message]) {
 #[tokio::test]
 async fn read_tools_run_without_asking_and_edits_wait_for_approval() {
     let provider = ScriptedProvider::new([
-        Step::calls(&[("read", json!({})), ("edit", json!({}))]),
+        Step::calls(&[("read", json!({}))]),
         Step::calls(&[("edit", json!({}))]),
         Step::text("done"),
     ]);
-    let host = Fake::approving(&[Decision::Approved, Decision::Denied]);
+    let host = Fake::approving(&[Decision::Denied]);
     let (end, history) = run(&provider, &host, cancellation().1).await;
     assert_eq!(end, TurnEnd::Completed);
-    assert_eq!(*host.asked.lock().unwrap(), 2);
-    assert_eq!(*host.executed.lock().unwrap(), ["read", "edit"]);
-    assert_eq!(host.statuses(), [CallStatus::Succeeded, CallStatus::Succeeded, CallStatus::Denied]);
-    assert_eq!(*host.kinds.lock().unwrap(), [UsageKind::ReportEdit, UsageKind::ReportEdit, UsageKind::ReportEdit]);
+    assert_eq!(*host.asked.lock().unwrap(), 1);
+    assert_eq!(*host.executed.lock().unwrap(), ["read"]);
+    assert_eq!(host.statuses(), [CallStatus::Succeeded, CallStatus::Denied]);
     assert_answered(&history);
+}
+
+/// The model may ask for several calls in one response, but only the first is carried out: the others wait until it
+/// has heard the result, and they are not failures.
+#[tokio::test]
+async fn only_the_first_call_of_a_response_is_carried_out() {
+    let provider = ScriptedProvider::new([
+        Step::calls(&[("read", json!({})), ("edit", json!({})), ("read", json!({}))]),
+        Step::text("done"),
+    ]);
+    let host = Fake::default();
+    let (end, history) = run(&provider, &host, cancellation().1).await;
+    assert_eq!(end, TurnEnd::Completed);
+    assert_eq!(*host.asked.lock().unwrap(), 0, "the calls after the first are not even asked about");
+    assert_eq!(*host.executed.lock().unwrap(), ["read"]);
+    assert_eq!(host.statuses(), [CallStatus::Succeeded, CallStatus::Held, CallStatus::Held]);
+    assert_answered(&history);
+    let sent = &provider.requests()[1].messages;
+    let results = results(sent.last().unwrap());
+    assert_eq!(results.len(), 3);
+    assert!(!results[1].is_error && !results[2].is_error, "waiting is no error");
+    assert_eq!(results[1].content, ONE_CALL_AT_A_TIME);
+    assert_eq!(results[2].content, ONE_CALL_AT_A_TIME);
+    assert!(!results[0].content.contains("only one tool call"), "the first call's result is its own");
 }
 
 #[tokio::test]
 async fn disabled_unknown_and_unpreparable_calls_are_refused() {
     let provider = ScriptedProvider::new([
-        Step::calls(&[("rows", json!({})), ("shell", json!({})), ("edit", json!({"closed": true}))]),
+        Step::calls(&[("rows", json!({}))]),
+        Step::calls(&[("shell", json!({}))]),
+        Step::calls(&[("edit", json!({"closed": true}))]),
         Step::text("sorry"),
     ]);
     let host = Fake::approving(&[Decision::Approved]);
@@ -181,12 +206,12 @@ async fn disabled_unknown_and_unpreparable_calls_are_refused() {
 
 #[tokio::test]
 async fn call_limits_end_the_turn() {
-    let provider = ScriptedProvider::new([Step::calls(&[
-        ("read", json!({})),
-        ("read", json!({})),
-        ("read", json!({})),
-        ("read", json!({})),
-    ])]);
+    let provider = ScriptedProvider::new([
+        Step::calls(&[("read", json!({}))]),
+        Step::calls(&[("read", json!({}))]),
+        Step::calls(&[("read", json!({}))]),
+        Step::calls(&[("read", json!({}))]),
+    ]);
     let host = Fake::default();
     let (end, history) = run(&provider, &host, cancellation().1).await;
     assert!(matches!(end, TurnEnd::CallLimit(ref reason) if reason.contains("3 calls of read")));
@@ -237,7 +262,8 @@ async fn stopping_during_an_approval_runs_nothing() {
     });
     assert_eq!(end, TurnEnd::Cancelled);
     assert!(host.executed.lock().unwrap().is_empty());
-    assert_eq!(host.statuses(), [CallStatus::Cancelled; 2]);
+    // The call that was waiting is cancelled; the one after it in the same response was never its turn.
+    assert_eq!(host.statuses(), [CallStatus::Cancelled, CallStatus::Held]);
     assert_answered(&history);
 }
 
@@ -401,17 +427,17 @@ fn results(message: &Message) -> Vec<&ToolResult> {
 
 #[tokio::test]
 async fn a_message_cancels_the_request_on_screen_and_the_calls_after_it() {
-    let provider = ScriptedProvider::new([Step::calls(&[("edit", json!({})), ("read", json!({})), ("edit", json!({}))]), Step::text("understood")]);
+    let provider = ScriptedProvider::new([Step::calls(&[("edit", json!({}))]), Step::text("understood")]);
     let writer = Writer { on_approve: Mutex::new(Some("not that one")), ..Writer::default() };
     let (end, history) = steered(&provider, &writer).await;
     assert_eq!(end, TurnEnd::Completed);
     assert!(writer.host.executed.lock().unwrap().is_empty());
-    assert_eq!(writer.host.statuses(), [CallStatus::Superseded; 3]);
+    assert_eq!(writer.host.statuses(), [CallStatus::Superseded]);
     assert_answered(&history);
     let sent = &provider.requests()[1].messages;
     let last = sent.last().unwrap();
     let results = results(last);
-    assert_eq!(results.len(), 3);
+    assert_eq!(results.len(), 1);
     for result in results {
         assert!(!result.is_error, "a call set aside is no error");
         assert!(result.content.contains("not an error") && result.content.contains("submit the same call again"), "{}", result.content);
@@ -425,12 +451,12 @@ async fn a_message_cancels_the_request_on_screen_and_the_calls_after_it() {
 
 #[tokio::test]
 async fn a_running_call_finishes_and_the_next_does_not_start() {
-    let provider = ScriptedProvider::new([Step::calls(&[("read", json!({})), ("read", json!({}))]), Step::calls(&[("read", json!({}))]), Step::text("done")]);
+    let provider = ScriptedProvider::new([Step::calls(&[("read", json!({}))]), Step::calls(&[("read", json!({}))]), Step::text("done")]);
     let writer = Writer { on_execute: Mutex::new(Some("hold on")), ..Writer::default() };
     let (end, history) = steered(&provider, &writer).await;
     assert_eq!(end, TurnEnd::Completed);
-    // The call made after the message was read runs as usual.
-    assert_eq!(writer.host.statuses(), [CallStatus::Succeeded, CallStatus::Superseded, CallStatus::Succeeded]);
+    // The running call finishes, and the next request, made after the message was read, runs as usual.
+    assert_eq!(writer.host.statuses(), [CallStatus::Succeeded, CallStatus::Succeeded]);
     assert_answered(&history);
 }
 

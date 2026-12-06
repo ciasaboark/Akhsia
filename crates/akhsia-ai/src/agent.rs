@@ -47,6 +47,8 @@ pub enum CallStatus {
     Cancelled,
     /// Not carried out because the user wrote a message first. It may be asked for again.
     Superseded,
+    /// Not carried out because it came after another call in the same response. The model may make it on its own.
+    Held,
 }
 
 impl CallStatus {
@@ -59,6 +61,7 @@ impl CallStatus {
             Self::Expired => "expired",
             Self::Cancelled => "cancelled",
             Self::Superseded => "superseded",
+            Self::Held => "held",
         }
     }
 
@@ -71,6 +74,7 @@ impl CallStatus {
             Self::Expired => "Expired",
             Self::Cancelled => "Cancelled",
             Self::Superseded => "Cancelled by your message",
+            Self::Held => "Held back: one call at a time",
         }
     }
 }
@@ -288,6 +292,11 @@ const STEERED_AFTER_CANCELLING: &str = "The user sent this message while you wer
 cancelled so that you could read it first. That was not an error on your part: you may submit any of them again if they are \
 still appropriate.";
 
+/// The result given to the model for a call that came after another call in the same response.
+const ONE_CALL_AT_A_TIME: &str = "This tool call was not carried out, because only one tool call is made at a time and the \
+first call in your last response was run instead. This is not an error, and you did nothing wrong. Read the result of the \
+first call, then make this one again on its own if it is still needed.";
+
 /// The result given to the model for a call that was not carried out because the turn ended.
 const NOT_RUN: &str = "This tool call was not carried out because the response ended first.";
 
@@ -414,8 +423,14 @@ impl Turn<'_> {
             let mut stuck = None;
             // Calls made together are one attempt: the model has heard nothing between them.
             let mut counted = HashSet::new();
-            for call in &calls {
+            for (index, call) in calls.iter().enumerate() {
                 self.host.event(Event::ToolRequested(call.clone()));
+                // One call is carried out per response, so the model hears each result before it asks for another.
+                // The rest are not run, and are not counted as attempts or failures.
+                if index > 0 {
+                    results.push(self.finish(call, CallStatus::Held, ONE_CALL_AT_A_TIME).0);
+                    continue;
+                }
                 let mut over_limit = false;
                 // Once one call of a response is set aside, so are all that follow it.
                 let (mut block, status) = if self.cancelled.is_cancelled() {
@@ -540,7 +555,7 @@ impl Turn<'_> {
 
     fn finish(&self, call: &ToolCall, status: CallStatus, detail: &str) -> (Block, CallStatus) {
         self.host.event(Event::ToolFinished { call: call.clone(), status, detail: detail.to_owned() });
-        (result(call, detail, !matches!(status, CallStatus::Succeeded | CallStatus::Superseded)), status)
+        (result(call, detail, !matches!(status, CallStatus::Succeeded | CallStatus::Superseded | CallStatus::Held)), status)
     }
 
     fn supersede(&self, call: &ToolCall) -> (Block, CallStatus) {

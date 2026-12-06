@@ -128,6 +128,8 @@ fn body(request: &Request, origin: &str) -> Value {
     });
     if !tools.is_empty() {
         body["tools"] = Value::Array(tools);
+        // One tool call per response: the model hears the result before it asks for another.
+        body["tool_choice"] = json!({"type": "auto", "disable_parallel_tool_use": true});
     }
     // Only models that list effort levels are sent thinking settings; older ones would reject them.
     if info.is_some_and(|info| !info.reasoning_levels.is_empty()) {
@@ -341,6 +343,9 @@ mod tests {
         let response = provider.stream(request.clone(), &mut |event| seen.push(event)).await.unwrap();
         assert_eq!(response.stop, StopReason::ToolUse);
         assert_eq!(response.usage, Usage { input: 12, output: 40, cache_read: 3, cache_write: 0 });
+        // One tool call per response.
+        let sent = &server.received()[0].body;
+        assert_eq!(sent["tool_choice"]["disable_parallel_tool_use"], true);
         assert!(seen.contains(&StreamEvent::Text("Looking".into())));
         let call = Message::assistant(response.blocks.clone()).tool_calls().next().cloned().unwrap();
         assert_eq!(call.input, json!({"name": "Q1"}));
