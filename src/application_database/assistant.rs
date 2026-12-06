@@ -44,7 +44,7 @@ impl MigrationTrait for AssistantSchema {
     async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
         for sql in [
             "CREATE TABLE ai_connections (id TEXT PRIMARY KEY NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', base_url TEXT, account TEXT, default_model TEXT, default_reasoning TEXT, show_thinking INTEGER NOT NULL DEFAULT 0 CHECK(show_thinking IN (0,1)), daily_limit INTEGER, monthly_limit INTEGER, models_json TEXT NOT NULL DEFAULT '[]', created_at INTEGER NOT NULL)",
-            // Only Ollama may be set up more than once, and then under different names.
+            // Only Ollama and OpenAI Compatible may be set up more than once, and then under different names.
             "CREATE UNIQUE INDEX ai_connections_single ON ai_connections(kind) WHERE kind <> 'ollama'",
             "CREATE UNIQUE INDEX ai_connections_name ON ai_connections(lower(trim(name))) WHERE kind = 'ollama'",
             "CREATE TABLE ai_secrets (connection_id TEXT PRIMARY KEY NOT NULL REFERENCES ai_connections(id) ON DELETE CASCADE, api_key TEXT, access_token TEXT, refresh_token TEXT, expires_at INTEGER, client_id TEXT)",
@@ -90,6 +90,42 @@ impl MigrationTrait for AssistantChanges {
 
     async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
         manager.get_connection().execute_unprepared("DROP TABLE ai_changes").await.map(drop)
+    }
+}
+
+/// Several connections of the OpenAI Compatible kind may exist too, each under its own name.
+pub(super) struct AssistantKinds;
+
+impl MigrationName for AssistantKinds {
+    fn name(&self) -> &str {
+        "m20261206_000005_assistant_kinds"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for AssistantKinds {
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        for sql in [
+            "DROP INDEX ai_connections_single",
+            "DROP INDEX ai_connections_name",
+            "CREATE UNIQUE INDEX ai_connections_single ON ai_connections(kind) WHERE kind NOT IN ('ollama', 'openai_compatible')",
+            "CREATE UNIQUE INDEX ai_connections_name ON ai_connections(kind, lower(trim(name))) WHERE kind IN ('ollama', 'openai_compatible')",
+        ] {
+            manager.get_connection().execute_unprepared(sql).await?;
+        }
+        Ok(())
+    }
+
+    async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        for sql in [
+            "DROP INDEX ai_connections_single",
+            "DROP INDEX ai_connections_name",
+            "CREATE UNIQUE INDEX ai_connections_single ON ai_connections(kind) WHERE kind <> 'ollama'",
+            "CREATE UNIQUE INDEX ai_connections_name ON ai_connections(lower(trim(name))) WHERE kind = 'ollama'",
+        ] {
+            manager.get_connection().execute_unprepared(sql).await?;
+        }
+        Ok(())
     }
 }
 

@@ -16,11 +16,12 @@ pub enum ConnectionKind {
     OpenAiApiKey,
     OpenAiSignIn,
     Ollama,
+    OpenAiCompatible,
 }
 
 impl ConnectionKind {
     /// The order in which providers are offered.
-    pub const ALL: [Self; 4] = [Self::Claude, Self::OpenAiApiKey, Self::OpenAiSignIn, Self::Ollama];
+    pub const ALL: [Self; 5] = [Self::Claude, Self::OpenAiApiKey, Self::OpenAiSignIn, Self::Ollama, Self::OpenAiCompatible];
 
     pub fn id(self) -> &'static str {
         match self {
@@ -28,6 +29,7 @@ impl ConnectionKind {
             Self::OpenAiApiKey => "openai_api_key",
             Self::OpenAiSignIn => "openai_sign_in",
             Self::Ollama => "ollama",
+            Self::OpenAiCompatible => "openai_compatible",
         }
     }
 
@@ -41,6 +43,7 @@ impl ConnectionKind {
             Self::OpenAiApiKey => "OpenAI (API Key)",
             Self::OpenAiSignIn => "OpenAI (signin)",
             Self::Ollama => "Ollama",
+            Self::OpenAiCompatible => "OpenAI Compatible",
         }
     }
 
@@ -50,16 +53,22 @@ impl ConnectionKind {
             Self::OpenAiApiKey => "OpenAI's models, paid for with an API key.",
             Self::OpenAiSignIn => "OpenAI's models, using the allowance of your ChatGPT plan.",
             Self::Ollama => "Models served by Ollama, on this computer or another one you choose.",
+            Self::OpenAiCompatible => "A server that speaks the OpenAI chat API, such as a model server on your network.",
         }
     }
 
     /// Whether more than one connection of the kind may exist, each with its own name.
     pub fn allows_several(self) -> bool {
-        self == Self::Ollama
+        matches!(self, Self::Ollama | Self::OpenAiCompatible)
     }
 
     pub fn needs_api_key(self) -> bool {
         matches!(self, Self::Claude | Self::OpenAiApiKey)
+    }
+
+    /// Whether the server may be given an API token, which is optional: many local servers need none.
+    pub fn takes_optional_token(self) -> bool {
+        matches!(self, Self::Ollama | Self::OpenAiCompatible)
     }
 }
 
@@ -173,6 +182,25 @@ mod tests {
         assert!(Connection::new("5", ConnectionKind::Ollama, "Work").validate(std::slice::from_ref(&home)).is_ok());
         assert!(Connection::new("6", ConnectionKind::Ollama, "  ").validate(&[]).is_err());
         assert_eq!(home.title(), "Ollama (Home)");
+    }
+
+    #[test]
+    fn openai_compatible_servers_have_unique_names_and_addresses() {
+        let first = Connection { base_url: Some("http://10.0.0.5:8000/v1".into()), ..Connection::new("1", ConnectionKind::OpenAiCompatible, "Lab") };
+        assert_eq!(first.title(), "OpenAI Compatible (Lab)");
+        assert!(first.validate(&[]).is_ok());
+        // Another kind with the same name is a different connection.
+        let home = Connection { base_url: Some("http://127.0.0.1:11434".into()), ..Connection::new("2", ConnectionKind::Ollama, "Lab") };
+        assert!(home.validate(std::slice::from_ref(&first)).is_ok());
+        let same = Connection { base_url: Some("https://other.example/v1".into()), ..Connection::new("3", ConnectionKind::OpenAiCompatible, " lab ") };
+        assert!(same.validate(std::slice::from_ref(&first)).is_err());
+        // No address, or one that is not web.
+        assert!(Connection::new("4", ConnectionKind::OpenAiCompatible, "Other").validate(&[]).is_err());
+        let ftp = Connection { base_url: Some("ftp://x".into()), ..Connection::new("5", ConnectionKind::OpenAiCompatible, "Other") };
+        assert!(ftp.validate(&[]).is_err());
+        assert!(ConnectionKind::OpenAiCompatible.takes_optional_token() && ConnectionKind::Ollama.takes_optional_token());
+        assert!(!ConnectionKind::Claude.takes_optional_token());
+        assert_eq!(ConnectionKind::from_id("openai_compatible"), Some(ConnectionKind::OpenAiCompatible));
     }
 
     #[test]

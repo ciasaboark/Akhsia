@@ -10,6 +10,13 @@ The assistant is optional and **disabled by default**. The user's privacy comes 
 | OpenAI, API key | one | `OpenAI (API Key)` |
 | OpenAI, ChatGPT sign-in | one | `OpenAI (signin)`; may show the plan, e.g. "OpenAI (Pro account login)" |
 | Ollama | any number, unique names | `Ollama (<name>)` |
+| OpenAI Compatible | any number, unique names | `OpenAI Compatible (<name>)` |
+
+* Ollama and OpenAI Compatible take a server address and an **optional API token**, sent as a bearer token when set.
+  The OpenAI Compatible address is the base of an OpenAI chat API, such as `http://10.0.0.5:8000/v1`; it uses the
+  chat completions API (`/models`, `/chat/completions`), with tool calls one at a time.
+* A saved token is never shown. The edit window says "API token set. Enter a new value to overwrite the saved value."
+  Leaving the field blank keeps the token.
 
 * Configured in an **AI Assistant** section of Preferences. A separate window is acceptable for provider management.
   It is a two-tier list: configured providers on top, a divider, then available providers.
@@ -64,7 +71,7 @@ The assistant is optional and **disabled by default**. The user's privacy comes 
 * Same initial width each time; resizable; minimum width fits about 25 characters.
 * Opened by the sparkles icon in the window header, which is only there while the panel is not shown.
 * **Detaching:** the panel's header has a button that moves it into a window of its own, titled "Assistant", with its
-  own title bar. The title bar has an **Attach to Main Window** button, shown only while the main window is visible.
+  own title bar. The window draws its own title bar with the standard controls at the far right, and a **Re-dock to Main Window** button to their left, shown only while the main window is visible.
   Closing the panel's window closes the panel. A detached panel stays on screen when the main window is hidden (to the
   tray), and then it cannot be attached back. The conversation keeps going while the panel moves between the two places.
 * **Where it opens:** the sparkles button opens the panel where it was last shown, docked or detached, and that choice

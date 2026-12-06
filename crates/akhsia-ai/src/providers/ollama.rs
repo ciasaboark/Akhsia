@@ -5,6 +5,7 @@ use base64::Engine;
 use futures_util::future::join_all;
 use serde_json::{Value, json};
 
+use crate::connection::Secret;
 use crate::error::{ErrorKind, ProviderError};
 use crate::http::{self, Lines};
 use crate::model::{Block, ReasoningLevel, Role, StopReason, ToolCall, Usage};
@@ -16,22 +17,34 @@ const MAX_CONTEXT: u64 = 32_768;
 
 pub struct Ollama {
     url: String,
+    /// Sent as a bearer token when set: a server behind a proxy or a gateway may ask for one.
+    token: Secret,
 }
 
 impl Ollama {
-    pub fn new(url: &str) -> Self {
-        Self { url: super::base(Some(url), crate::connection::DEFAULT_OLLAMA_URL) }
+    pub fn new(url: &str, token: Secret) -> Self {
+        Self { url: super::base(Some(url), crate::connection::DEFAULT_OLLAMA_URL), token }
+    }
+
+    /// The token as it is redacted from anything that may be shown.
+    fn secrets(&self) -> Vec<&str> {
+        if self.token.is_empty() { Vec::new() } else { vec![self.token.expose()] }
+    }
+
+    fn authorized(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        if self.token.is_empty() { request } else { request.bearer_auth(self.token.expose()) }
     }
 
     fn post(&self, path: &str, body: &Value) -> Result<reqwest::RequestBuilder, ProviderError> {
-        Ok(http::client()?.post(format!("{}{path}", self.url)).header("content-type", "application/json").body(body.to_string()))
+        let request = http::client()?.post(format!("{}{path}", self.url)).header("content-type", "application/json").body(body.to_string());
+        Ok(self.authorized(request))
     }
 
     /// What a model can do. A model whose details cannot be read is still listed.
     async fn describe(&self, name: String) -> ModelInfo {
         let mut info = ModelInfo::named(name);
         let Ok(request) = self.post("/api/show", &json!({"model": info.id})) else { return info };
-        let Ok(details) = http::json(request, &[]).await else { return info };
+        let Ok(details) = http::json(request, &self.secrets()).await else { return info };
         if let Some(capabilities) = details["capabilities"].as_array() {
             let has = |wanted: &str| capabilities.iter().any(|capability| capability == wanted);
             info.supports_tools = Some(has("tools"));
@@ -115,7 +128,7 @@ impl Provider for Ollama {
     }
 
     async fn list_models(&self) -> Result<Vec<ModelInfo>, ProviderError> {
-        let list = http::json(http::client()?.get(format!("{}/api/tags", self.url)), &[]).await?;
+        let list = http::json(self.authorized(http::client()?.get(format!("{}/api/tags", self.url))), &self.secrets()).await?;
         let models = list["models"].as_array().ok_or_else(|| ProviderError::protocol("The model list is missing"))?;
         let names = models.iter().filter_map(|model| model["name"].as_str().map(str::to_owned));
         Ok(join_all(names.map(|name| self.describe(name))).await)
@@ -123,16 +136,17 @@ impl Provider for Ollama {
 
     async fn stream(&self, request: Request, events: &mut EventSink<'_>) -> Result<Response, ProviderError> {
         let call = self.post("/api/chat", &body(&request))?;
-        let mut lines = Lines::new(http::send(call, &[]).await?);
+        let secrets = self.secrets();
+        let mut lines = Lines::new(http::send(call, &secrets).await?);
         let (mut text, mut thinking, mut calls) = (String::new(), String::new(), Vec::new());
-        while let Some(line) = lines.next(&[]).await? {
+        while let Some(line) = lines.next(&secrets).await? {
             if line.trim().is_empty() {
                 continue;
             }
             let part: Value = serde_json::from_str(&line)
                 .map_err(|error| ProviderError::protocol(format!("A line is not valid JSON: {error}")))?;
             if let Some(error) = part["error"].as_str() {
-                return Err(ProviderError::new(ErrorKind::Rejected, error, &[]));
+                return Err(ProviderError::new(ErrorKind::Rejected, error, &secrets));
             }
             let message = &part["message"];
             if let Some(piece) = message["thinking"].as_str().filter(|piece| !piece.is_empty()) {
@@ -191,7 +205,7 @@ mod tests {
             Answer::ok(json!({"capabilities": ["completion", "tools", "thinking"], "model_info": {"x.context_length": 200_000}}).to_string()),
         ])
         .await;
-        let models = Ollama::new(&server.url).list_models().await.unwrap();
+        let models = Ollama::new(&server.url, Secret::default()).list_models().await.unwrap();
         assert_eq!(models[0].supports_tools, Some(true));
         assert_eq!(models[0].supports_images, Some(false));
         assert_eq!(models[0].context_window, Some(MAX_CONTEXT));
@@ -211,7 +225,7 @@ mod tests {
             Message { role: Role::User, blocks: vec![Block::ToolResult(ToolResult { call_id: "c".into(), name: "list_queries".into(), content: "none".into(), is_error: false, images: Vec::new() })] },
         ];
         let request = Request { model: "small".into(), system: "sys".into(), messages: history, tools: Vec::new(), reasoning: None, show_thinking: false, model_info: None };
-        let response = Ollama::new(&server.url).stream(request, &mut |_| {}).await.unwrap();
+        let response = Ollama::new(&server.url, Secret::default()).stream(request, &mut |_| {}).await.unwrap();
         assert_eq!(response.stop, StopReason::ToolUse);
         assert_eq!(response.usage.total(), 27);
         assert_eq!(Message::assistant(response.blocks).text(), "One moment");
@@ -220,11 +234,26 @@ mod tests {
         assert_eq!(sent[2]["role"], "tool");
     }
 
+    /// The token is sent as a bearer token when there is one, and not when there is none.
+    #[tokio::test]
+    async fn an_optional_token_is_sent_as_a_bearer_token() {
+        let server = FakeServer::start(vec![
+            Answer::ok(json!({"models": []}).to_string()),
+            Answer::ok(json!({"models": []}).to_string()),
+        ])
+        .await;
+        Ollama::new(&server.url, Secret::new("ollama-token")).list_models().await.unwrap();
+        Ollama::new(&server.url, Secret::default()).list_models().await.unwrap();
+        let sent = server.received();
+        assert!(sent[0].head.to_lowercase().contains("authorization: bearer ollama-token"), "{}", sent[0].head);
+        assert!(!sent[1].head.to_lowercase().contains("authorization"), "{}", sent[1].head);
+    }
+
     #[tokio::test]
     async fn a_server_that_is_not_there_is_unreachable() {
         // A port that was just free, with nothing listening.
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let error = Ollama::new(&format!("http://127.0.0.1:{port}")).list_models().await.unwrap_err();
+        let error = Ollama::new(&format!("http://127.0.0.1:{port}"), Secret::default()).list_models().await.unwrap_err();
         assert_eq!(error.kind, ErrorKind::Unreachable);
     }
 

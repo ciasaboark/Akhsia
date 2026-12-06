@@ -112,13 +112,25 @@ fn credentials_group(editing: &Rc<RefCell<Editing>>) -> adw::PreferencesGroup {
         (editing.base.kind, editing.draft.clone())
     };
     match kind {
-        ConnectionKind::Ollama => {
+        ConnectionKind::Ollama | ConnectionKind::OpenAiCompatible => {
             let name = adw::EntryRow::builder().title("Name").build();
             entry(&name, &draft.name, editing, |draft, text| draft.name = text);
             group.add(&name);
             let server = adw::EntryRow::builder().title("Server address").build();
             entry(&server, &draft.server, editing, |draft, text| draft.server = text);
             group.add(&server);
+            let token = adw::PasswordEntryRow::builder().title("API token (optional)").build();
+            entry(&token, &draft.api_key, editing, |draft, text| draft.api_key = text);
+            group.add(&token);
+            // The saved token is never shown: only whether there is one.
+            let saved = !editing.borrow().secrets.api_key.is_empty();
+            group.set_description(Some(if saved {
+                "API token set. Enter a new value to overwrite the saved value."
+            } else if kind == ConnectionKind::OpenAiCompatible {
+                "No API token is set. Leave this blank if the server does not need one. The address is where the API is, such as http://10.0.0.5:8000/v1."
+            } else {
+                "No API token is set. Leave this blank if the server does not need one."
+            }));
         }
         ConnectionKind::Claude | ConnectionKind::OpenAiApiKey => {
             let key = adw::PasswordEntryRow::builder().title("API key").build();
@@ -306,7 +318,7 @@ pub(super) fn show(parent: Option<&gtk::Window>, service: &AssistantService, con
             };
             let saved = built.and_then(|(connection, secrets)| {
                 // Secrets are written only when they were typed here.
-                let typed = (is_new || connection.kind.needs_api_key()).then_some(&secrets);
+                let typed = (is_new || connection.kind.needs_api_key() || connection.kind.takes_optional_token()).then_some(&secrets);
                 service.save_connection(&connection, typed)?;
                 service.set_models(&connection.id, &models)?;
                 Ok(connection.id)

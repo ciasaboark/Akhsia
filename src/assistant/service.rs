@@ -85,7 +85,8 @@ fn secret_of(kind: ConnectionKind, secrets: &StoredSecrets) -> Secret {
     match kind {
         ConnectionKind::Claude | ConnectionKind::OpenAiApiKey => secrets.api_key.clone(),
         ConnectionKind::OpenAiSignIn => secrets.access_token.clone(),
-        ConnectionKind::Ollama => Secret::default(),
+        // An optional token, which such a server may not need.
+        ConnectionKind::Ollama | ConnectionKind::OpenAiCompatible => secrets.api_key.clone(),
     }
 }
 

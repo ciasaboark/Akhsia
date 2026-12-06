@@ -277,7 +277,7 @@ impl MigratorTrait for Migrator {
     /// existing installation can actually need. A branch edits its own migration while it is in
     /// development; developers reset their local database when that happens.
     fn migrations() -> Vec<Box<dyn MigrationTrait>> {
-        vec![Box::new(InitialSchema), Box::new(TemplatesSchema), Box::new(assistant::AssistantSchema), Box::new(assistant::AssistantChanges)]
+        vec![Box::new(InitialSchema), Box::new(TemplatesSchema), Box::new(assistant::AssistantSchema), Box::new(assistant::AssistantChanges), Box::new(assistant::AssistantKinds)]
     }
 }
 
@@ -434,7 +434,7 @@ mod tests {
                     .await
                     .unwrap()
                     .len(),
-                4
+                5
             );
             database.close().await.unwrap();
             let reopened = ApplicationDatabase::open(&directory).await.unwrap();
@@ -504,7 +504,7 @@ mod tests {
             let database = ApplicationDatabase::open(&directory).await.unwrap();
             // An installation from before templates and the assistant has the first migration only, so the
             // later ones are pending.
-            Migrator::down(database.connection(), Some(3)).await.unwrap();
+            Migrator::down(database.connection(), Some(4)).await.unwrap();
             database.close().await.unwrap();
             // A backup location failure must prevent the upgrade entirely,
             // rather than changing schema and reporting the backup error later.

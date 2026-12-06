@@ -42,13 +42,22 @@ fn connections_keep_their_settings_and_secrets_go_with_them() {
             database.save_ai_connection(&Connection::new(id, ConnectionKind::Ollama, name), None, 3).await.unwrap();
         }
         assert!(database.save_ai_connection(&Connection::new("e", ConnectionKind::Ollama, "home"), None, 4).await.is_err());
+        // OpenAI Compatible servers may also be several, each under its own name, and apart from Ollama's names.
+        for (id, name) in [("f", "Lab"), ("g", "Cloud")] {
+            let server = Connection { base_url: Some("http://10.0.0.5:8000/v1".into()), ..Connection::new(id, ConnectionKind::OpenAiCompatible, name) };
+            database.save_ai_connection(&server, None, 4).await.unwrap();
+        }
+        let twin = Connection { base_url: Some("http://10.0.0.6/v1".into()), ..Connection::new("h", ConnectionKind::OpenAiCompatible, "lab") };
+        assert!(database.save_ai_connection(&twin, None, 4).await.is_err());
+        let ollama_lab = Connection::new("i", ConnectionKind::Ollama, "Lab");
+        database.save_ai_connection(&ollama_lab, None, 4).await.unwrap();
 
         // Saving again without secrets keeps them.
         claude.defaults.show_thinking = true;
         database.save_ai_connection(&claude, None, 5).await.unwrap();
         database.set_ai_models("a", &[ModelInfo::named("m")]).await.unwrap();
         let stored = database.ai_connections().await.unwrap();
-        assert_eq!(stored.len(), 3);
+        assert_eq!(stored.len(), 6);
         assert_eq!(stored[0].connection, claude);
         assert_eq!(stored[0].models[0].id, "m");
         assert_eq!(database.ai_secrets("a").await.unwrap(), secrets);

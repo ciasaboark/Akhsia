@@ -380,10 +380,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_ollama_stays_on_offer_once_set_up() {
+    fn only_ollama_and_openai_compatible_stay_on_offer_once_set_up() {
         let stored = |kind| StoredConnection { connection: Connection::new("a", kind, "x"), models: Vec::new() };
-        assert_eq!(available_kinds(&[]).len(), 4);
+        assert_eq!(available_kinds(&[]).len(), 5);
         let left = available_kinds(&[stored(ConnectionKind::Claude), stored(ConnectionKind::Ollama)]);
-        assert_eq!(left, vec![ConnectionKind::OpenAiApiKey, ConnectionKind::OpenAiSignIn, ConnectionKind::Ollama]);
+        assert_eq!(left, vec![ConnectionKind::OpenAiApiKey, ConnectionKind::OpenAiSignIn, ConnectionKind::Ollama, ConnectionKind::OpenAiCompatible]);
     }
 }

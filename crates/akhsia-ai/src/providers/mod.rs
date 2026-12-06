@@ -1,5 +1,6 @@
 //! The adapters. Each translates the neutral conversation to and from one wire format.
 
+pub mod chat_completions;
 pub mod claude;
 pub mod ollama;
 pub mod openai;
@@ -19,7 +20,9 @@ pub fn for_connection(connection: &Connection, secret: Secret) -> Box<dyn Provid
         }
         ConnectionKind::Ollama => Box::new(ollama::Ollama::new(
             connection.base_url.as_deref().unwrap_or(crate::connection::DEFAULT_OLLAMA_URL),
+            secret,
         )),
+        ConnectionKind::OpenAiCompatible => Box::new(chat_completions::ChatCompletions::new(connection.base_url.as_deref().unwrap_or_default(), secret)),
     }
 }
 

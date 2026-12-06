@@ -36,7 +36,8 @@ impl ConnectionDraft {
         Self {
             name: connection.name.clone(),
             server: connection.base_url.clone().unwrap_or_default(),
-            api_key: secrets.api_key.expose().to_owned(),
+            // A token that is kept is never shown: the field starts empty, and typing a value replaces it.
+            api_key: if connection.kind.needs_api_key() { secrets.api_key.expose().to_owned() } else { String::new() },
             model: connection.defaults.model.clone(),
             reasoning: connection.defaults.reasoning,
             show_thinking: connection.defaults.show_thinking,
@@ -49,7 +50,7 @@ impl ConnectionDraft {
     pub(super) fn build(&self, base: &Connection, secrets: &StoredSecrets) -> Result<(Connection, StoredSecrets), String> {
         let mut connection = base.clone();
         let mut secrets = secrets.clone();
-        if connection.kind == ConnectionKind::Ollama {
+        if connection.kind.allows_several() {
             connection.name = self.name.trim().to_owned();
             connection.base_url = Some(self.server.trim().trim_end_matches('/').to_owned());
         }
@@ -59,6 +60,12 @@ impl ConnectionDraft {
                 return Err("Enter an API key.".to_owned());
             }
             secrets.api_key = Secret::new(key);
+        } else if connection.kind.takes_optional_token() {
+            // Blank keeps the token already saved, so that it need not be typed again to change the server.
+            let token = self.api_key.trim();
+            if !token.is_empty() {
+                secrets.api_key = Secret::new(token);
+            }
         }
         connection.defaults.model = self.model.clone();
         connection.defaults.reasoning = self.reasoning;
@@ -78,6 +85,22 @@ mod tests {
         assert_eq!(parse_limit("1,000 000"), Ok(Some(1_000_000)));
         assert!(parse_limit("0").is_err());
         assert!(parse_limit("ten").is_err());
+    }
+
+    #[test]
+    fn a_saved_token_is_never_shown_and_blank_keeps_it() {
+        let base = Connection { base_url: Some("http://10.0.0.5:8000/v1".into()), ..Connection::new("a", ConnectionKind::OpenAiCompatible, "Lab") };
+        let saved = StoredSecrets { api_key: Secret::new("saved-token"), ..StoredSecrets::default() };
+        let mut draft = ConnectionDraft::of(&base, &saved);
+        assert!(draft.api_key.is_empty(), "the field starts empty, not with the token");
+        let (_, kept) = draft.build(&base, &saved).unwrap();
+        assert_eq!(kept.api_key.expose(), "saved-token", "blank keeps the token");
+        draft.api_key = " new-token ".into();
+        let (_, replaced) = draft.build(&base, &saved).unwrap();
+        assert_eq!(replaced.api_key.expose(), "new-token");
+        // A server without a token needs none.
+        let (_, none) = ConnectionDraft::of(&base, &StoredSecrets::default()).build(&base, &StoredSecrets::default()).unwrap();
+        assert!(none.api_key.is_empty());
     }
 
     #[test]

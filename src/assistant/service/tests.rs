@@ -61,6 +61,21 @@ fn listeners_hear_of_changes_until_they_are_dropped() {
 }
 
 #[test]
+fn an_optional_token_is_kept_for_ollama_and_openai_compatible_servers() {
+    with_service(scripted(), |service| {
+        let home = Connection::new("a", ConnectionKind::Ollama, "Home");
+        service.save_connection(&home, Some(&StoredSecrets { api_key: Secret::new("ollama-token"), ..StoredSecrets::default() })).unwrap();
+        let lab = Connection { base_url: Some("http://10.0.0.5:8000/v1".into()), ..Connection::new("b", ConnectionKind::OpenAiCompatible, "Lab") };
+        service.save_connection(&lab, None).unwrap();
+        assert_eq!(service.secrets("a").api_key.expose(), "ollama-token");
+        assert!(service.secrets("b").api_key.is_empty(), "no token was given");
+        // A later save without secrets leaves the token as it was.
+        service.save_connection(&home, None).unwrap();
+        assert_eq!(service.secrets("a").api_key.expose(), "ollama-token");
+    });
+}
+
+#[test]
 fn removing_the_preferred_connection_forgets_the_preference() {
     with_service(scripted(), |service| {
         service.save_connection(&Connection::new("a", ConnectionKind::Ollama, "Home"), None).unwrap();
