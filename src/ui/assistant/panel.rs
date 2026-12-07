@@ -395,17 +395,50 @@ fn offered(session: &ChatSession, call_id: &str) -> Extra {
     }
 }
 
+/// The parts of the panel's header that the dock shows or hides. While the panel is in its own window, the panel's
+/// header is hidden, and that window's title bar holds its own new conversation button.
+#[derive(Clone)]
+pub(super) struct Chrome {
+    pub(super) header: gtk::Box,
+    pub(super) separator: gtk::Separator,
+    /// Moves the panel into a window of its own. The dock connects it.
+    pub(super) detach: gtk::Button,
+    pub(super) new_conversation: gtk::Button,
+    /// The same action, in the title bar of the panel's own window.
+    pub(super) title_new_conversation: gtk::Button,
+}
+
+impl Chrome {
+    pub(super) fn new() -> Self {
+        let header = gtk::Box::builder().spacing(4).margin_top(6).margin_bottom(6).margin_start(12).margin_end(6).build();
+        header.append(&gtk::Image::builder().icon_name(crate::icons::AI_ICON_NAME).margin_end(4).accessible_role(gtk::AccessibleRole::Presentation).build());
+        header.append(&gtk::Label::builder().label("Assistant").xalign(0.0).hexpand(true).css_classes(["heading"]).build());
+        let detach = gtk::Button::builder()
+            .icon_name(DETACH_ICON)
+            .tooltip_text("Open in Its Own Window")
+            .css_classes(["flat"])
+            .build();
+        let new_conversation = new_conversation_button();
+        let title_new_conversation = new_conversation_button();
+        Self { header, separator: gtk::Separator::new(gtk::Orientation::Horizontal), detach, new_conversation, title_new_conversation }
+    }
+}
+
+fn new_conversation_button() -> gtk::Button {
+    gtk::Button::builder().icon_name("chat-message-new-symbolic").tooltip_text("New Conversation").css_classes(["flat"]).build()
+}
+
+/// The stock icon of the button that moves the panel into a window of its own.
+pub(super) const DETACH_ICON: &str = "window-new-symbolic";
+
 /// Builds the panel. `close` hides it; `open_settings` shows the assistant's section of Preferences.
-/// `detach` is the button that moves the panel into a window of its own; the dock decides when it is shown.
-pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc<dyn Fn()>, detach: gtk::Button) -> gtk::Widget {
+pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc<dyn Fn()>, chrome: &Chrome) -> gtk::Widget {
     super::style::install();
-    let header = gtk::Box::builder().spacing(4).margin_top(6).margin_bottom(6).margin_start(12).margin_end(6).build();
-    header.append(&gtk::Image::builder().icon_name(crate::icons::AI_ICON_NAME).margin_end(4).accessible_role(gtk::AccessibleRole::Presentation).build());
-    header.append(&gtk::Label::builder().label("Assistant").xalign(0.0).hexpand(true).css_classes(["heading"]).build());
-    let fresh = gtk::Button::builder().icon_name("chat-message-new-symbolic").tooltip_text("New Conversation").css_classes(["flat"]).build();
+    let header = &chrome.header;
+    let fresh = &chrome.new_conversation;
     let shut = gtk::Button::builder().icon_name("window-close-symbolic").tooltip_text("Close").css_classes(["flat"]).build();
-    header.append(&detach);
-    header.append(&fresh);
+    header.append(&chrome.detach);
+    header.append(fresh);
     header.append(&shut);
 
     let empty = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).valign(gtk::Align::Center).vexpand(true).build();
@@ -478,8 +511,8 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
     composer.append(&written);
 
     let column = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["background", "ai-panel"]).build();
-    column.append(&header);
-    column.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    column.append(header);
+    column.append(&chrome.separator);
     let gates = GateStrip::new(
         {
             let session = session.clone();
@@ -579,13 +612,19 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
         }
     });
 
-    fresh.connect_clicked({
+    // The header's button and the one in the window's title bar start a new conversation the same way.
+    let start_new: Rc<dyn Fn()> = {
         let (session, input) = (session.clone(), input.clone());
-        move |_| {
+        Rc::new(move || {
             session.new_conversation();
             input.grab_focus();
-        }
+        })
+    };
+    fresh.connect_clicked({
+        let start_new = start_new.clone();
+        move |_| start_new()
     });
+    chrome.title_new_conversation.connect_clicked(move |_| start_new());
     shut.connect_clicked(move |_| close());
     set_up.connect_clicked(move |_| open_settings());
     send.connect_clicked({
@@ -842,7 +881,7 @@ mod tests {
         use crate::assistant::session::gate_tests::{Fixture, retitle};
         adw::init().unwrap();
         let fixture = Fixture::on(glib::MainContext::default(), vec![retitle(1, "A"), retitle(1, "B"), retitle(2, "C"), retitle(2, "D"), retitle(2, "E")]);
-        let panel = build(fixture.session.clone(), Rc::new(|| {}), Rc::new(|| {}), gtk::Button::new());
+        let panel = build(fixture.session.clone(), Rc::new(|| {}), Rc::new(|| {}), &super::Chrome::new());
         let window = gtk::Window::new();
         window.set_child(Some(&panel));
         window.set_default_size(super::super::dock::OPEN_WIDTH, 760);
@@ -900,7 +939,7 @@ mod tests {
         use crate::assistant::session::gate_tests::{Fixture, retitle};
         adw::init().unwrap();
         let fixture = Fixture::on(glib::MainContext::default(), vec![retitle(1, "A")]);
-        let panel = build(fixture.session.clone(), Rc::new(|| {}), Rc::new(|| {}), gtk::Button::new());
+        let panel = build(fixture.session.clone(), Rc::new(|| {}), Rc::new(|| {}), &super::Chrome::new());
         let window = gtk::Window::new();
         window.set_child(Some(&panel));
         window.set_default_size(super::super::dock::OPEN_WIDTH, 760);
@@ -964,7 +1003,7 @@ mod tests {
         adw::init().unwrap();
         crate::icons::register();
         let fixture = Fixture::on(glib::MainContext::default(), vec![retitle(1, "A")]);
-        let panel = build(fixture.session.clone(), Rc::new(|| {}), Rc::new(|| {}), gtk::Button::new());
+        let panel = build(fixture.session.clone(), Rc::new(|| {}), Rc::new(|| {}), &super::Chrome::new());
         let window = gtk::Window::new();
         window.set_child(Some(&panel));
         window.set_default_size(super::super::dock::OPEN_WIDTH, 760);
@@ -1022,7 +1061,7 @@ mod tests {
         adw::init().unwrap();
         crate::icons::register();
         let fixture = Fixture::scripted(glib::MainContext::default(), vec![Step::Hang, Step::Hang]);
-        let panel = build(fixture.session.clone(), Rc::new(|| {}), Rc::new(|| {}), gtk::Button::new());
+        let panel = build(fixture.session.clone(), Rc::new(|| {}), Rc::new(|| {}), &super::Chrome::new());
         let window = gtk::Window::new();
         window.set_child(Some(&panel));
         window.set_default_size(super::super::dock::OPEN_WIDTH, 760);

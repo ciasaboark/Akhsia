@@ -20,8 +20,7 @@ use crate::assistant::toolbox::Toolbox;
 pub(super) const OPEN_WIDTH: i32 = 480;
 /// The size the panel's own window opens with.
 const DETACHED_SIZE: (i32, i32) = (OPEN_WIDTH, 760);
-/// Stock icons: a window of its own to detach into, and the sidebar to attach back to.
-const DETACH_ICON: &str = "window-new-symbolic";
+/// The stock icon of the button that moves the panel back beside the main window.
 const ATTACH_ICON: &str = "sidebar-show-right-symbolic";
 
 /// Where the panel was last shown, and how that is kept for the next start.
@@ -42,10 +41,13 @@ struct Dock {
     paned: gtk::Paned,
     /// The title bar button that opens the panel; it is hidden while the panel is shown.
     toggle: gtk::ToggleButton,
-    /// In the panel's header while it is docked: moves the panel into a window of its own.
-    detach_button: gtk::Button,
+    /// The parts of the panel's header. While the panel is docked they are in its header; while it is in its own window,
+    /// the panel's header is hidden and the window's title bar holds the new conversation button.
+    chrome: super::panel::Chrome,
     /// The panel's own window, made once and shown only while the panel is detached.
     detached: gtk::Window,
+    /// The title bar of the detached window.
+    own_header: gtk::HeaderBar,
     /// In the detached window's title bar: moves the panel back beside the main window.
     attach_button: gtk::Button,
     panel: RefCell<Option<gtk::Widget>>,
@@ -100,7 +102,11 @@ impl Dock {
     /// The controls that depend on where the panel is: the detach button only while it is docked, and the attach button
     /// only while the main window can take the panel back.
     fn update_controls(&self) {
-        self.detach_button.set_visible(self.placement.get() == AssistantPlacement::Docked);
+        let docked = self.placement.get() == AssistantPlacement::Docked;
+        let chrome = &self.chrome;
+        chrome.header.set_visible(docked);
+        chrome.separator.set_visible(docked);
+        chrome.detach.set_visible(docked);
         self.attach_button.set_visible(self.window.is_visible());
     }
 
@@ -119,7 +125,7 @@ impl Dock {
                 }
             })
         };
-        let panel = super::panel::build(session.clone(), close, self.open_settings.clone(), self.detach_button.clone());
+        let panel = super::panel::build(session.clone(), close, self.open_settings.clone(), &self.chrome);
         *self.session.borrow_mut() = Some(session);
         *self.panel.borrow_mut() = Some(panel);
     }
@@ -282,11 +288,7 @@ pub(crate) fn attach(
         .visible(false)
         .build();
     header.pack_end(&toggle);
-    let detach_button = gtk::Button::builder()
-        .icon_name(DETACH_ICON)
-        .tooltip_text("Open in Its Own Window")
-        .css_classes(["flat"])
-        .build();
+    let chrome = super::panel::Chrome::new();
     let attach_button = gtk::Button::builder()
         .icon_name(ATTACH_ICON)
         .tooltip_text("Re-dock to Main Window")
@@ -296,6 +298,7 @@ pub(crate) fn attach(
     let own_header = gtk::HeaderBar::new();
     own_header.set_show_title_buttons(true);
     own_header.pack_end(&attach_button);
+    own_header.pack_start(&chrome.title_new_conversation);
     let detached = gtk::Window::builder().title("Assistant").default_width(DETACHED_SIZE.0).default_height(DETACHED_SIZE.1).build();
     detached.set_titlebar(Some(&own_header));
     if let Some(application) = window.application() {
@@ -308,8 +311,9 @@ pub(crate) fn attach(
         window: window.clone(),
         paned: paned.clone(),
         toggle: toggle.clone(),
-        detach_button: detach_button.clone(),
+        chrome: chrome.clone(),
         detached: detached.clone(),
+        own_header: own_header.clone(),
         attach_button: attach_button.clone(),
         panel: RefCell::new(None),
         session: RefCell::new(None),
@@ -356,7 +360,7 @@ pub(crate) fn attach(
             }
         }
     });
-    detach_button.connect_clicked({
+    chrome.detach.connect_clicked({
         let dock = Rc::downgrade(&dock);
         move |_| {
             if let Some(dock) = dock.upgrade() {
@@ -549,6 +553,10 @@ mod tests {
         Docked { window, header, docked: docked.upcast(), remembered, toggle }
     }
 
+    fn by_tooltip_opt(root: &gtk::Widget, wanted: &str) -> Option<gtk::Button> {
+        find::<gtk::Button>(root, &|button| button.tooltip_text().is_some_and(|text| text == wanted))
+    }
+
     fn by_tooltip(root: &gtk::Widget, wanted: &str) -> gtk::Button {
         find::<gtk::Button>(root, &|button| button.tooltip_text().is_some_and(|text| text == wanted)).unwrap()
     }
@@ -587,6 +595,10 @@ mod tests {
         assert!(own != window, "the panel is in a window of its own");
         assert_eq!(own.title().as_deref(), Some("Assistant"));
         assert!(own.is_visible() && !detach.is_visible() && !toggle.is_visible(), "the title bar button waits until the panel is shut");
+        // In its own window the panel has no header of its own: the new conversation button is in the window's title bar.
+        let title_bar = own.titlebar().and_downcast::<gtk::HeaderBar>().unwrap();
+        assert!(by_tooltip(title_bar.upcast_ref(), "New Conversation").is_visible());
+        assert!(find::<gtk::Image>(own.upcast_ref(), &|image| image.icon_name().is_some_and(|name| name == crate::icons::AI_ICON_NAME)).is_some_and(|image| !image.is_visible()));
         assert!(window.is_visible(), "the main window stays");
 
         // The control to attach it back is in the window's own title bar, and it is only shown while the main window is.
@@ -606,6 +618,9 @@ mod tests {
         assert!(!own.is_visible(), "the window goes once the panel is back");
         assert_eq!(input.root().and_downcast::<gtk::Window>().unwrap(), window);
         assert!(detach.is_visible() && !toggle.is_visible() && toggle.is_active());
+        assert!(find::<gtk::Image>(docked.upcast_ref(), &|image| image.icon_name().is_some_and(|name| name == crate::icons::AI_ICON_NAME)).is_some_and(|image| image.is_visible()));
+        assert!(find::<gtk::HeaderBar>(docked.upcast_ref(), &|_| true).is_none(), "the panel's own header is back");
+        assert!(by_tooltip(&docked, "New Conversation").is_visible());
         window.destroy();
         own.destroy();
     }
