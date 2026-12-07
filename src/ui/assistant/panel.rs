@@ -48,7 +48,6 @@ struct Staged {
 }
 
 /// The style of the completion shown in the composer.
-const COMPLETION: &str = "ai-completion";
 
 const COMPOSER_MARGIN: i32 = 8;
 /// What a chooser's button takes besides the text: its padding, border and arrow.
@@ -163,6 +162,8 @@ struct Widgets {
     reasoning: gtk::DropDown,
     overflow: gtk::MenuButton,
     input: gtk::TextView,
+    /// The completion drawn over the composer at the cursor, hidden when there is none.
+    ghost: gtk::Label,
     send: gtk::Button,
     send_shown: gtk::Revealer,
     stop_shown: gtk::Revealer,
@@ -186,8 +187,8 @@ struct Panel {
     follow: Cell<bool>,
     /// The most urgent kind of message the user has not seen, which colours the control.
     unseen: Cell<Option<Unseen>>,
-    /// Set while the completion is being written or removed, so that the change does not complete again.
-    completing: Cell<bool>,
+    /// The completion drawn after the cursor, which Tab takes. It is drawn over the text, never written into it.
+    completion: RefCell<Option<String>>,
     /// The open reports, by id and title, as last asked for when a `@` was typed.
     reports: RefCell<Vec<(u64, String)>>,
     /// The images attached to the message being written.
@@ -424,7 +425,6 @@ impl Panel {
 
     /// Sends what is written: as a new message, or to the turn that is running.
     fn send_written(&self) {
-        self.clear_completion();
         let buffer = self.widgets.input.buffer();
         let text = self.typed_text();
         if let Some(command) = commands::parse(&text) {
@@ -563,76 +563,59 @@ impl Panel {
         }
     }
 
-    /// What is written in the composer, without any completion that is shown but not yet accepted.
+    /// What is written in the composer.
     fn typed_text(&self) -> String {
         let buffer = self.widgets.input.buffer();
-        let (start, end) = (buffer.start_iter(), buffer.end_iter());
-        match self.completion_range() {
-            Some((from, to)) => format!("{}{}", buffer.text(&start, &from, false), buffer.text(&to, &end, false)),
-            None => buffer.text(&start, &end, false).to_string(),
-        }
+        buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).to_string()
     }
 
-    /// Where the completion shown after the cursor is, if one is shown.
-    fn completion_range(&self) -> Option<(gtk::TextIter, gtk::TextIter)> {
-        let buffer = self.widgets.input.buffer();
-        let tag = buffer.tag_table().lookup(COMPLETION)?;
-        let mut start = buffer.start_iter();
-        while start.forward_to_tag_toggle(Some(&tag)) {
-            if start.starts_tag(Some(&tag)) {
-                let mut end = start;
-                end.forward_to_tag_toggle(Some(&tag));
-                return Some((start, end));
+    /// Works out the completion at the cursor and draws it there. It is offered only where the text before the cursor
+    /// completes a command or a report, and the text after the cursor is empty or starts with a space: a completion
+    /// is not drawn over a word.
+    fn refresh_completion(&self) {
+        let input = &self.widgets.input;
+        let buffer = input.buffer();
+        let cursor = buffer.iter_at_offset(buffer.cursor_position());
+        let after = buffer.text(&cursor, &buffer.end_iter(), false);
+        let suggestion = if after.is_empty() || after.starts_with(char::is_whitespace) {
+            let before = buffer.text(&buffer.start_iter(), &cursor, false);
+            completion::suggest(&before, &self.reports.borrow())
+        } else {
+            None
+        };
+        let placed = suggestion.as_ref().and_then(|_| self.place_ghost(&cursor));
+        match (suggestion, placed) {
+            (Some(rest), Some(())) => {
+                self.widgets.ghost.set_label(&rest);
+                self.widgets.ghost.set_visible(true);
+                *self.completion.borrow_mut() = Some(rest);
+            }
+            _ => {
+                self.widgets.ghost.set_visible(false);
+                *self.completion.borrow_mut() = None;
             }
         }
-        None
     }
 
-    /// The dimmed style of a completion: the text colour at reduced opacity.
-    fn completion_tag(&self) -> gtk::TextTag {
-        let buffer = self.widgets.input.buffer();
-        if let Some(tag) = buffer.tag_table().lookup(COMPLETION) {
-            return tag;
-        }
-        let colour = self.widgets.input.color();
-        let dimmed = gdk::RGBA::new(colour.red(), colour.green(), colour.blue(), 0.45);
-        buffer.create_tag(Some(COMPLETION), &[("foreground-rgba", &dimmed)]).expect("a named tag is created")
+    /// Moves the drawn completion to the cursor. None when the cursor has no place on screen yet.
+    fn place_ghost(&self, cursor: &gtk::TextIter) -> Option<()> {
+        let input = &self.widgets.input;
+        let overlay = self.widgets.ghost.parent()?;
+        let location = input.iter_location(cursor);
+        let (x, y) = input.buffer_to_window_coords(gtk::TextWindowType::Widget, location.x(), location.y());
+        let (x, y) = input.translate_coordinates(&overlay, f64::from(x), f64::from(y))?;
+        self.widgets.ghost.set_margin_start(x.round() as i32);
+        self.widgets.ghost.set_margin_top(y.round() as i32);
+        Some(())
     }
 
-    /// Removes the completion that is shown, if any.
-    fn clear_completion(&self) {
-        let Some((mut from, mut to)) = self.completion_range() else { return };
-        self.completing.set(true);
-        self.widgets.input.buffer().delete(&mut from, &mut to);
-        self.completing.set(false);
-    }
-
-    /// Shows the completion of what is typed before the cursor, when the cursor is at the end.
-    fn show_completion(&self) {
-        self.clear_completion();
-        let buffer = self.widgets.input.buffer();
-        let cursor = buffer.cursor_position();
-        if !buffer.iter_at_offset(cursor).is_end() {
-            return;
-        }
-        let before = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).to_string();
-        let Some(rest) = completion::suggest(&before, &self.reports.borrow()) else { return };
-        let tag = self.completion_tag();
-        self.completing.set(true);
-        let mut at = buffer.end_iter();
-        buffer.insert_with_tags(&mut at, &rest, &[&tag]);
-        buffer.place_cursor(&buffer.iter_at_offset(cursor));
-        self.completing.set(false);
-    }
-
-    /// Takes the completion that is shown, so that it is written as typed text. Returns whether there was one.
+    /// Writes the completion that is drawn, so that it is typed text. Returns whether there was one.
     fn accept_completion(&self) -> bool {
-        let Some((from, to)) = self.completion_range() else { return false };
+        let Some(rest) = self.completion.borrow_mut().take() else { return false };
         let buffer = self.widgets.input.buffer();
-        if let Some(tag) = buffer.tag_table().lookup(COMPLETION) {
-            buffer.remove_tag(&tag, &from, &to);
-        }
-        buffer.place_cursor(&to);
+        let mut end = buffer.end_iter();
+        buffer.insert(&mut end, &rest);
+        self.widgets.ghost.set_visible(false);
         self.update_send();
         true
     }
@@ -845,7 +828,12 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
     buttons.append(&stop_shown);
     buttons.append(&send_shown);
     let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    line.append(&writing);
+    // The completion is drawn over the text at the cursor. It is not text, so typing and deleting never touch it.
+    let ghost = gtk::Label::builder().xalign(0.0).halign(gtk::Align::Start).valign(gtk::Align::Start).can_target(false).can_focus(false).visible(false).css_classes(["dim-label", "ai-ghost"]).build();
+    let writing_area = gtk::Overlay::new();
+    writing_area.set_child(Some(&writing));
+    writing_area.add_overlay(&ghost);
+    line.append(&writing_area);
     line.append(&buttons);
     // Room for both from the start, so that nothing else moves when the second one appears.
     let both = 2 * (send.measure(gtk::Orientation::Vertical, -1).1);
@@ -923,9 +911,9 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
 
     let panel = Rc::new(Panel {
         session: session.clone(),
-        widgets: Widgets { gates, staged: staged.clone(), items, scrolled: scrolled.clone(), jump: jump.clone(), jump_button: jump_button.clone(), empty, set_up: set_up.clone(), progress, dots, status, connection, model: model.clone(), reasoning: reasoning.clone(), overflow, input: input.clone(), send: send.clone(), send_shown, stop_shown, hint, hint_shown, focus: focus.clone(), queued, queued_heading, queued_text },
+        widgets: Widgets { gates, staged: staged.clone(), items, scrolled: scrolled.clone(), jump: jump.clone(), jump_button: jump_button.clone(), empty, set_up: set_up.clone(), progress, dots, status, connection, model: model.clone(), reasoning: reasoning.clone(), overflow, input: input.clone(), ghost: ghost.clone(), send: send.clone(), send_shown, stop_shown, hint, hint_shown, focus: focus.clone(), queued, queued_heading, queued_text },
         views: RefCell::default(),
-        completing: Cell::new(false),
+        completion: RefCell::new(None),
         reports: RefCell::default(),
         staged: RefCell::default(),
         actions: RefCell::new(None),
@@ -1125,14 +1113,19 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
             }
         }
     });
+    input.buffer().connect_cursor_position_notify({
+        let panel = Rc::downgrade(&panel);
+        move |_| {
+            if let Some(panel) = panel.upgrade() {
+                panel.refresh_completion();
+            }
+        }
+    });
     input.buffer().connect_changed({
         let panel = Rc::downgrade(&panel);
         move |_| {
             let Some(panel) = panel.upgrade() else { return };
-            if panel.completing.get() {
-                return;
-            }
-            panel.show_completion();
+            panel.refresh_completion();
             panel.update_send();
             // A reference to a report completes from the reports open now, which are asked for as the `@` is typed.
             if panel.typed_text().contains('@') {
@@ -1142,7 +1135,7 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
                     let titles = titles.await;
                     if let Some(panel) = weak.upgrade() {
                         *panel.reports.borrow_mut() = titles;
-                        panel.show_completion();
+                        panel.refresh_completion();
                         panel.update_send();
                     }
                 });
@@ -1631,7 +1624,8 @@ mod tests {
 
         buffer.set_text("/");
         settle();
-        assert_eq!(text(&buffer), "/new", "the first command that matches is shown after the slash");
+        assert_eq!(text(&buffer), "/", "the completion is drawn, not written into the composer");
+        assert_eq!(ghost_text(&panel).as_deref(), Some("new"), "the first command that matches is shown after the slash");
         assert!(press(&input, gdk::Key::Tab), "Tab takes the completion");
         assert_eq!(text(&buffer), "/new");
         assert!(!press(&input, gdk::Key::Tab), "with nothing shown, Tab goes on as usual");
@@ -1647,6 +1641,73 @@ mod tests {
             Some(Item::Notice { text, .. }) => assert!(text.contains("/new") && text.contains("/help"), "the note lists the commands"),
             other => panic!("expected a notice, got {other:?}"),
         }
+    }
+
+    /// The completion drawn over the composer, if one is shown.
+    fn ghost_text(panel: &gtk::Widget) -> Option<String> {
+        shown::<gtk::Label>(panel).into_iter().find(|label| label.has_css_class("ai-ghost") && label.is_visible()).map(|label| label.label().to_string())
+    }
+
+    /// Deletes the character before the cursor, as Backspace does.
+    fn backspace(buffer: &gtk::TextBuffer) {
+        let mut end = buffer.iter_at_offset(buffer.cursor_position());
+        let mut start = end;
+        start.backward_char();
+        buffer.delete(&mut start, &mut end);
+    }
+
+    #[gtk::test]
+    fn a_mention_is_offered_only_where_it_completes_and_is_never_written_into_the_composer() {
+        use crate::assistant::session::gate_tests::{Fixture, retitle};
+        adw::init().unwrap();
+        crate::icons::register();
+        let fixture = Fixture::on(glib::MainContext::default(), vec![retitle(1, "Sales")]);
+        let panel = build(fixture.session.clone(), Rc::new(|| {}), Rc::new(|| {}), crate::ui::assistant::dock::AttachFolder::none(), &super::Chrome::new());
+        let window = gtk::Window::new();
+        window.set_child(Some(&panel));
+        window.set_default_size(super::super::dock::OPEN_WIDTH, 760);
+        window.present();
+        settle();
+        let input = shown::<gtk::TextView>(&panel).pop().unwrap();
+        let buffer = input.buffer();
+        let text = |buffer: &gtk::TextBuffer| buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).to_string();
+
+        buffer.insert_at_cursor("@");
+        settle();
+        assert_eq!(text(&buffer), "@", "the completion is not in the composer");
+        assert_eq!(ghost_text(&panel).as_deref(), Some("Sales"), "a @ offers the open report");
+
+        buffer.insert_at_cursor(" ");
+        settle();
+        assert_eq!(ghost_text(&panel), None, "a space ends the mention");
+
+        backspace(&buffer);
+        settle();
+        assert_eq!(ghost_text(&panel).as_deref(), Some("Sales"), "back at the end of the @, it is offered again");
+
+        backspace(&buffer);
+        settle();
+        assert_eq!(text(&buffer), "", "the composer is empty");
+        assert_eq!(ghost_text(&panel), None);
+        buffer.insert_at_cursor("@");
+        settle();
+        assert_eq!(ghost_text(&panel).as_deref(), Some("Sales"), "a new @ in an empty composer is offered");
+
+        buffer.insert_at_cursor(" ");
+        settle();
+        buffer.place_cursor(&buffer.iter_at_offset(1));
+        settle();
+        assert_eq!(ghost_text(&panel).as_deref(), Some("Sales"), "moving the cursor back to the end of the @ offers it again");
+
+        buffer.set_text("@Sa");
+        buffer.place_cursor(&buffer.iter_at_offset(2));
+        settle();
+        assert_eq!(ghost_text(&panel), None, "a completion is not drawn over a word");
+
+        buffer.set_text("@");
+        settle();
+        assert!(press(&input, gdk::Key::Tab), "Tab takes the completion");
+        assert_eq!(text(&buffer), "@Sales", "taking it writes it as typed text");
     }
 
     #[gtk::test]
