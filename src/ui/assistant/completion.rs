@@ -89,7 +89,7 @@ mod tests {
         assert_eq!(completions.replaces, 1);
         assert_eq!(completions.choices.len(), COMMANDS.len());
         assert_eq!(completions.choices[0].label, "/new");
-        assert_eq!(completions.choices[0].summary, "Start a new conversation");
+        assert_eq!(completions.choices[0].summary, "Start a new chat");
     }
 
     #[test]

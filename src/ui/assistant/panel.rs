@@ -49,6 +49,10 @@ struct Staged {
 
 /// The most choices listed under the composer at once; the rest scroll.
 const MAX_CHOICES_LISTED: i32 = 8;
+/// The space the frame and its padding take around the rows of the list.
+const FRAME_HEIGHT: i32 = 10;
+/// The space between the bottom of the list and the line it is listed above.
+const CHOICE_GAP: i32 = 6;
 
 const COMPOSER_MARGIN: i32 = 8;
 /// What a chooser's button takes besides the text: its padding, border and arrow.
@@ -167,8 +171,8 @@ struct Widgets {
     choice_box: gtk::Box,
     choice_list: gtk::ListBox,
     choice_scroll: gtk::ScrolledWindow,
-    /// The composer's overlay, over which the choices are drawn.
-    writing_area: gtk::Overlay,
+    /// The layer over the whole panel, over which the choices are drawn.
+    choice_layer: gtk::Overlay,
     send: gtk::Button,
     send_shown: gtk::Revealer,
     stop_shown: gtk::Revealer,
@@ -617,12 +621,29 @@ impl Panel {
         let input = &self.widgets.input;
         let location = input.iter_location(cursor);
         let (x, y) = input.buffer_to_window_coords(gtk::TextWindowType::Widget, location.x(), location.y());
-        if let Some((x, y)) = input.translate_coordinates(&self.widgets.writing_area, f64::from(x), f64::from(y)) {
-            let overlay = &self.widgets.writing_area;
-            self.widgets.choice_box.set_margin_start(x.round().max(0.0) as i32);
-            self.widgets.choice_box.set_margin_bottom((overlay.height() - y.round() as i32).max(0));
-        }
+        let layer = &self.widgets.choice_layer;
+        // Seven tenths of the panel's width, and never wider than the panel.
+        let width = ((layer.width() as f64) * 0.7).round().max(320.0).min(f64::from(layer.width())) as i32;
+        self.widgets.choice_box.set_size_request(width, -1);
         self.widgets.choice_box.set_visible(true);
+        if let Some((x, y)) = input.translate_coordinates(layer, f64::from(x), f64::from(y)) {
+            // The list's bottom edge sits at the top of the cursor's line. Where there is no room above, it goes below
+            // the line instead, so that the line being typed is never covered.
+            let height = self.choices_height();
+            let (top, line_height) = (y.round() as i32, location.height());
+            // A small gap keeps the list off the line's glyphs.
+            let above = top - height - CHOICE_GAP;
+            self.widgets.choice_box.set_margin_top(if above >= 0 { above } else { top + line_height });
+            self.widgets.choice_box.set_margin_start((x.round() as i32).clamp(0, (layer.width() - width).max(0)));
+        }
+    }
+
+    /// The height the list takes: its rows, up to eight of them, with the frame around them.
+    fn choices_height(&self) -> i32 {
+        let list = &self.widgets.choice_list;
+        let count = self.completion.borrow().as_ref().map_or(0, |completions| completions.choices.len()).min(MAX_CHOICES_LISTED as usize) as i32;
+        let row_height = list.row_at_index(0).map_or(0, |row| row.measure(gtk::Orientation::Vertical, -1).1);
+        count * row_height + FRAME_HEIGHT
     }
 
     fn hide_choices(&self) {
@@ -675,11 +696,21 @@ impl Panel {
 /// One choice as a row of the list: its name, and what it does when there is something to say.
 fn choice_row(choice: &completion::Choice) -> gtk::ListBoxRow {
     let line = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-    line.append(&gtk::Label::builder().label(&choice.label).xalign(0.0).css_classes(["ai-choice-name"]).build());
-    if !choice.summary.is_empty() {
-        line.append(&gtk::Label::builder().label(&choice.summary).xalign(0.0).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::End).css_classes(["dim-label"]).build());
+    line.set_hexpand(true);
+    line.set_margin_start(8);
+    line.set_margin_end(8);
+    line.set_margin_top(3);
+    line.set_margin_bottom(3);
+    if choice.summary.is_empty() {
+        // A report is listed by its title alone, which takes the whole row.
+        line.append(&gtk::Label::builder().label(&choice.label).xalign(0.0).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::End).css_classes(["ai-choice-name"]).build());
+    } else {
+        // Commands line up: the names share one column, and a summary too long for the rest is cut short, with the
+        // whole of it on hover.
+        line.append(&gtk::Label::builder().label(&choice.label).xalign(0.0).width_chars(12).css_classes(["ai-choice-name"]).build());
+        line.append(&gtk::Label::builder().label(&choice.summary).xalign(0.0).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::End).tooltip_text(&choice.summary).css_classes(["dim-label"]).build());
     }
-    gtk::ListBoxRow::builder().child(&line).css_classes(["ai-choice"]).build()
+    gtk::ListBoxRow::builder().child(&line).hexpand(true).css_classes(["ai-choice"]).build()
 }
 
 fn typing_dots() -> gtk::Box {
@@ -889,17 +920,19 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
     buttons.append(&stop_shown);
     buttons.append(&send_shown);
     let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    // The choices for what is typed are listed over the composer, above the cursor. They are drawn in the panel rather
-    // than in a popup, so they are shown and hidden with the text, and take no focus, so the text keeps the keys.
+    // The choices for what is typed are listed above the cursor's line, over the chat area where there is room. They
+    // are drawn in the panel rather than in a popup, so they are shown and hidden with the text, and take no focus, so
+    // the text keeps the keys.
     let choice_list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::Single).css_classes(["ai-choices"]).build();
     choice_list.set_can_focus(false);
-    let choice_scroll = gtk::ScrolledWindow::builder().child(&choice_list).propagate_natural_height(true).hscrollbar_policy(gtk::PolicyType::Never).min_content_width(320).build();
-    let choice_box = gtk::Box::builder().css_classes(["ai-choices-box"]).halign(gtk::Align::Start).valign(gtk::Align::End).visible(false).build();
+    choice_list.set_hexpand(true);
+    let choice_scroll = gtk::ScrolledWindow::builder().child(&choice_list).propagate_natural_height(true).hscrollbar_policy(gtk::PolicyType::Never).build();
+    let choice_box = gtk::Box::builder().css_classes(["ai-choices-box"]).halign(gtk::Align::Start).valign(gtk::Align::Start).visible(false).build();
     choice_box.append(&choice_scroll);
-    let writing_area = gtk::Overlay::new();
-    writing_area.set_child(Some(&writing));
-    writing_area.add_overlay(&choice_box);
-    line.append(&writing_area);
+    // The layer over the whole panel, where the choices are laid; its child is set once the panel is put together.
+    let choice_layer = gtk::Overlay::new();
+    choice_layer.add_overlay(&choice_box);
+    line.append(&writing);
     line.append(&buttons);
     // Room for both from the start, so that nothing else moves when the second one appears.
     let both = 2 * (send.measure(gtk::Orientation::Vertical, -1).1);
@@ -977,7 +1010,7 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
 
     let panel = Rc::new(Panel {
         session: session.clone(),
-        widgets: Widgets { gates, staged: staged.clone(), items, scrolled: scrolled.clone(), jump: jump.clone(), jump_button: jump_button.clone(), empty, set_up: set_up.clone(), progress, dots, status, connection, model: model.clone(), reasoning: reasoning.clone(), overflow, input: input.clone(), choice_box: choice_box.clone(), choice_list: choice_list.clone(), choice_scroll: choice_scroll.clone(), writing_area: writing_area.clone(), send: send.clone(), send_shown, stop_shown, hint, hint_shown, focus: focus.clone(), queued, queued_heading, queued_text },
+        widgets: Widgets { gates, staged: staged.clone(), items, scrolled: scrolled.clone(), jump: jump.clone(), jump_button: jump_button.clone(), empty, set_up: set_up.clone(), progress, dots, status, connection, model: model.clone(), reasoning: reasoning.clone(), overflow, input: input.clone(), choice_box: choice_box.clone(), choice_list: choice_list.clone(), choice_scroll: choice_scroll.clone(), choice_layer: choice_layer.clone(), send: send.clone(), send_shown, stop_shown, hint, hint_shown, focus: focus.clone(), queued, queued_heading, queued_text },
         views: RefCell::default(),
         completion: RefCell::new(None),
         completion_dismissed: Cell::new(false),
@@ -1140,6 +1173,17 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
         }
     });
     input.add_controller(keys);
+    // The choices go when the composer loses the keyboard, so that they are not left over another window.
+    let leaving = gtk::EventControllerFocus::new();
+    leaving.connect_leave({
+        let panel = Rc::downgrade(&panel);
+        move |_| {
+            if let Some(panel) = panel.upgrade() {
+                panel.hide_choices();
+            }
+        }
+    });
+    input.add_controller(leaving);
     attach.connect_clicked({
         let panel = Rc::downgrade(&panel);
         let remembered = attach_folder.remembered.clone();
@@ -1298,7 +1342,8 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
     panel.show_choices();
     panel.show_activity();
 
-    let bin = adw::BreakpointBin::builder().child(&column).width_request(MIN_WIDTH).height_request(240).build();
+    choice_layer.set_child(Some(&column));
+    let bin = adw::BreakpointBin::builder().child(&choice_layer).width_request(MIN_WIDTH).height_request(240).build();
     let narrow = |fits: i32, hidden: &[&gtk::DropDown]| {
         let width = f64::from(fits - 1);
         let breakpoint = adw::Breakpoint::new(adw::BreakpointCondition::new_length(

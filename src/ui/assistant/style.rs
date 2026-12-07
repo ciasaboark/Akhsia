@@ -41,6 +41,8 @@ menubutton.ai-chooser > button { min-width: 22px; padding-left: 3px; padding-rig
 .ai-chooser-text { font-size: 85%; }
 .ai-input { border-radius: 10px; border: 1px solid alpha(currentColor, 0.2); background-color: @view_bg_color; }
 .ai-input textview, .ai-input textview text { background: transparent; }
+.ai-choices-box { background-color: @theme_base_color; border: 1px solid alpha(currentColor, 0.14); border-radius: 6px; box-shadow: 0 6px 18px alpha(black, 0.22); padding: 2px; }
+.ai-choices row { border-radius: 4px; }
 .ai-approval { padding: 12px; }
 .ai-permissions { background-color: alpha(currentColor, 0.04); }
 .ai-gate { padding: 2px 4px 2px 12px; font-size: 85%; }
