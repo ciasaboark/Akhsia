@@ -49,6 +49,8 @@ pub(crate) struct FakeApp {
     pub(crate) followed: Vec<Link>,
     pub(crate) saved: Vec<u64>,
     pub(crate) ran: Vec<u64>,
+    /// How many times the runs the assistant started were cancelled.
+    pub(crate) runs_cancelled: usize,
     pub(crate) exported: Vec<u64>,
     pub(crate) jobs_on_connections: Vec<String>,
     pub(crate) saved_jobs: std::collections::BTreeMap<String, JobValue>,
@@ -98,6 +100,12 @@ impl AppAccess for FakeApp {
         self.ran.push(id);
         Box::pin(async { Ok(json!({ "succeeded": true })) })
     }
+
+    fn cancel_assistant_runs(&mut self) {
+        self.runs_cancelled += 1;
+    }
+
+    fn assistant_run_ended(&mut self, _: u64) {}
 
     fn export_report(&mut self, id: u64) -> Result<(), String> {
         self.exported.push(id);

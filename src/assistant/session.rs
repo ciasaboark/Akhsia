@@ -411,6 +411,7 @@ impl ChatSession {
             running.approval.take()
         });
         self.withdraw(waiting);
+        self.toolbox.stop_runs();
         self.close_all_gates("the response was stopped");
         self.take_back();
     }
@@ -443,6 +444,7 @@ impl ChatSession {
             running.approval.take()
         };
         self.withdraw(waiting);
+        self.toolbox.stop_runs();
         self.tell(Update::Steering);
         true
     }

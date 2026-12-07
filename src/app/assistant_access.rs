@@ -50,13 +50,13 @@ const RUN_CHECK: Duration = Duration::from_millis(300);
 fn watch_run(report_id: u64, input: relm4::Sender<AppInput>) -> Pending<Result<Value, String>> {
     let (reply, answer) = oneshot::channel();
     let reply = Arc::new(Mutex::new(Some(reply)));
+    // Followed until the run has ended, even when nothing waits for it any more, so that the app knows it is no longer
+    // one the assistant started.
     glib::timeout_add_local(RUN_CHECK, move || {
-        if reply.lock().unwrap_or_else(PoisonError::into_inner).as_ref().is_none_or(oneshot::Sender::is_closed) {
-            return glib::ControlFlow::Break;
-        }
         let reply = reply.clone();
         input.emit(AppInput::Assistant(AssistantErrand(Box::new(move |app| {
             let Some(outcome) = run_outcome(app.state(), report_id) else { return };
+            app.assistant_run_ended(report_id);
             if let Some(reply) = reply.lock().unwrap_or_else(PoisonError::into_inner).take() {
                 let _ = reply.send(outcome);
             }
@@ -161,7 +161,21 @@ impl AppAccess for MainWindow<'_> {
             return refused("This tool call was automatically rejected: the report is not known to only read. No query was run.");
         }
         self.model.start_report_execution(report_id, self.sender);
+        let ours = self.model.state.loaded_reports.iter().any(|report| report.id == report_id && report.active_execution_token.is_some());
+        if ours {
+            self.model.assistant_runs.insert(report_id);
+        }
         watch_run(report_id, self.sender.input_sender().clone())
+    }
+
+    fn cancel_assistant_runs(&mut self) {
+        for report_id in std::mem::take(&mut self.model.assistant_runs) {
+            self.model.cancel_report_execution(report_id);
+        }
+    }
+
+    fn assistant_run_ended(&mut self, report_id: u64) {
+        self.model.assistant_runs.remove(&report_id);
     }
 
     fn export_report(&mut self, report_id: u64) -> Result<(), String> {

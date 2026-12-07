@@ -615,7 +615,16 @@ impl Turn<'_> {
             return self.supersede(call);
         }
         self.host.event(Event::Activity(Activity::RunningTool(call.name.clone())));
-        match self.host.execute(call, prepared).await {
+        // A tool still running when the user stops the response is not waited for: the call is cancelled at once.
+        let execution = tokio::select! {
+            biased;
+            () = self.cancelled.wait() => None,
+            execution = self.host.execute(call, prepared) => Some(execution),
+        };
+        let Some(execution) = execution else {
+            return self.finish(call, CallStatus::Cancelled, "The user stopped the response.");
+        };
+        match execution {
             Execution::Done { mut content, mut images } => {
                 let blind = self.settings.model_info.as_ref().is_some_and(|model| model.supports_images == Some(false));
                 if blind && !images.is_empty() {

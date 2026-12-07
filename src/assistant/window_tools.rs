@@ -54,6 +54,10 @@ const STOPPED: &str = "The response was stopped before this ran, so nothing was 
 const GONE: &str = "The window is closing, so this could not be done.";
 
 impl Toolbox for WindowTools {
+    fn stop_runs(&self) {
+        (self.post)(Box::new(|app| app.cancel_assistant_runs()));
+    }
+
     fn registry(&self) -> Arc<Registry> {
         self.catalog.registry.clone()
     }

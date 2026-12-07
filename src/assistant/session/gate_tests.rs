@@ -331,6 +331,17 @@ fn a_request_that_arrives_while_a_message_waits_is_turned_away() {
 }
 
 #[test]
+fn stopping_cancels_the_report_runs_the_assistant_started() {
+    let fixture = Fixture::scripted(glib::MainContext::new(), vec![Step::text("Hello")]);
+    fixture.within(|session| {
+        assert!(session.send("Hi"));
+    });
+    fixture.rest();
+    fixture.within(|session| session.stop());
+    assert_eq!(fixture.app.borrow().runs_cancelled, 1, "stop asks the app to cancel the runs of the turn");
+}
+
+#[test]
 fn a_message_that_was_not_sent_is_handed_back() {
     type End = fn(&ChatSession);
     let ways: [End; 3] = [ChatSession::stop, ChatSession::take_back, ChatSession::new_conversation];

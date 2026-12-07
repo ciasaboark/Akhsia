@@ -268,6 +268,54 @@ async fn stopping_during_an_approval_runs_nothing() {
 }
 
 #[tokio::test]
+async fn stopping_a_tool_that_is_still_running_ends_the_turn_at_once() {
+    /// A tool that starts and never finishes.
+    struct Stuck(Fake);
+    #[async_trait]
+    impl Host for Stuck {
+        async fn budget(&self) -> Budget {
+            self.0.budget().await
+        }
+        async fn record_usage(&self, usage: Usage, kind: UsageKind) {
+            self.0.record_usage(usage, kind).await
+        }
+        async fn prepare(&self, call: &ToolCall) -> Result<Prepared, String> {
+            self.0.prepare(call).await
+        }
+        async fn approve(&self, call: &ToolCall, preview: &Preview) -> Decision {
+            self.0.approve(call, preview).await
+        }
+        async fn execute(&self, call: &ToolCall, _: Prepared) -> Execution {
+            self.0.executed.lock().unwrap().push(call.name.clone());
+            std::future::pending().await
+        }
+        fn event(&self, event: Event) {
+            self.0.event(event)
+        }
+    }
+
+    let (canceller, cancelled) = cancellation();
+    let provider = ScriptedProvider::new([Step::calls(&[("read", json!({}))]), Step::text("never reached")]);
+    let host = Stuck(Fake::default());
+    let (registry, switches, settings) = (registry(), ToolSwitches::default(), settings());
+    let mut history = vec![Message::user("hello")];
+    let turn = Turn { provider: &provider, registry: &registry, switches: &switches, host: &host, settings: &settings, cancelled, steering: Steering::default() };
+    let (end, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(turn.run(&mut history), async {
+            while host.0.executed.lock().unwrap().is_empty() {
+                tokio::task::yield_now().await;
+            }
+            canceller.cancel();
+        })
+    })
+    .await
+    .expect("the turn did not end when it was stopped");
+    assert_eq!(end, TurnEnd::Cancelled);
+    assert_eq!(host.0.statuses(), [CallStatus::Cancelled]);
+    assert_answered(&history);
+}
+
+#[tokio::test]
 async fn a_truncated_or_refused_response_runs_no_tools() {
     for (stop, expected) in [(StopReason::MaxTokens, TurnEnd::Truncated), (StopReason::Refused, TurnEnd::Refused)] {
         let Step::Reply(mut response) = Step::calls(&[("read", json!({}))]) else { unreachable!() };

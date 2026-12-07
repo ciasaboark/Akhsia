@@ -51,6 +51,9 @@ pub(crate) trait Toolbox {
     /// A new conversation begins.
     fn reset(&self) {}
 
+    /// The turn is stopped or interrupted: the report runs the assistant started are cancelled too.
+    fn stop_runs(&self) {}
+
     /// Follows a link into the app that the assistant gave and the user clicked.
     fn open_link(&self, target: &str);
 }

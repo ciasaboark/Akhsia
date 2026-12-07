@@ -307,6 +307,8 @@ pub(crate) struct AppModel {
     approved_execution_queries: HashMap<(u64, u64, usize), crate::query_execution::ApprovedQuery>,
     /// Revokes requests even after they have moved out of the pending payload map.
     query_cancellations: HashMap<u64, Vec<crate::query_execution::QueryCancellation>>,
+    /// Reports whose run the assistant started and that have not ended. Only these are cancelled when it is stopped.
+    assistant_runs: std::collections::BTreeSet<u64>,
     pending_execution_connection_order: HashMap<(u64, u64), VecDeque<String>>,
     pending_save_flow: Option<PendingSaveFlow>,
     /// Reports whose user agreed to save widgets from a newer version in this version's format.
@@ -2014,6 +2016,7 @@ impl SimpleComponent for AppModel {
             pending_execution_batches: HashMap::new(),
             approved_execution_queries: HashMap::new(),
             query_cancellations: HashMap::new(),
+            assistant_runs: std::collections::BTreeSet::new(),
             pending_execution_connection_order: HashMap::new(),
             pending_save_flow: None,
             newer_widget_save_confirmed: HashSet::new(),

@@ -88,6 +88,12 @@ pub(crate) trait AppAccess {
     /// Runs the queries of a report and says how it went, as [`run_outcome`] does.
     fn run_report(&mut self, report_id: u64) -> Pending<Result<Value, String>>;
 
+    /// Cancels the runs of reports that the assistant started and that have not ended, and leaves other runs alone.
+    fn cancel_assistant_runs(&mut self);
+
+    /// Notes that a run the assistant started has ended.
+    fn assistant_run_ended(&mut self, report_id: u64);
+
     /// Opens the export window of a report.
     fn export_report(&mut self, report_id: u64) -> Result<(), String>;
 
