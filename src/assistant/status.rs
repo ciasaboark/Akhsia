@@ -53,6 +53,7 @@ pub(crate) fn label(status: &Status, limits: &TokenLimits, used: TokenTotals) ->
             ErrorKind::RateLimited => "Rate Limited",
             ErrorKind::Rejected => "Request Rejected",
             ErrorKind::Protocol => "Unexpected Answer",
+            ErrorKind::ContextFull => "Context Full",
         },
         _ if limits.exhausted(used).is_some() => "Token Limit Reached",
         Status::Ready => "Ready",

@@ -55,12 +55,13 @@ pub fn strip_provider_data(messages: &mut Vec<Message>) {
     messages.retain(|message| !message.blocks.is_empty());
 }
 
-/// Where the kept turns begin, if there is anything before them.
-fn cut_point(messages: &[Message]) -> Option<usize> {
+/// Where the kept turns begin, if there is anything before them. Keeps `kept` turns, or fewer when that leaves
+/// nothing to remove.
+fn cut_point(messages: &[Message], kept: usize) -> Option<usize> {
     let prompts: Vec<usize> =
         (0..messages.len()).filter(|index| messages[*index].is_user_prompt()).collect();
     // Keep fewer turns rather than nothing to remove.
-    (1..=KEPT_TURNS)
+    (1..=kept)
         .rev()
         .filter_map(|kept| prompts.len().checked_sub(kept).map(|index| prompts[index]))
         .find(|cut| *cut > 0)
@@ -108,7 +109,41 @@ pub enum Compacted {
 /// Shortens the conversation. Returns `None` when there is nothing that can be removed. The tokens spent on a
 /// summary are returned too.
 pub async fn compact(provider: &dyn Provider, request: &Request, messages: &mut Vec<Message>) -> Option<(Compacted, Usage)> {
-    let cut = cut_point(messages)?;
+    compact_keeping(provider, request, messages, KEPT_TURNS).await
+}
+
+/// Shortens the conversation until it fits in `budget` tokens, with `overhead` for what is sent besides the messages.
+/// The latest turns are kept as far as they fit: first the usual number, then only the latest one. Returns `None` when
+/// the conversation cannot be made to fit by removing older turns. The tokens spent on summaries are returned too.
+pub async fn compact_to(
+    provider: &dyn Provider,
+    request: &Request,
+    messages: &mut Vec<Message>,
+    budget: u64,
+    overhead: u64,
+) -> Option<(Compacted, Usage)> {
+    let mut spent = Usage::default();
+    let mut outcome = None;
+    for kept in (1..=KEPT_TURNS).rev() {
+        if estimate(messages).saturating_add(overhead) <= budget {
+            break;
+        }
+        if let Some((step, usage)) = compact_keeping(provider, request, messages, kept).await {
+            spent.add(usage);
+            outcome = Some(step);
+        }
+    }
+    // Still too large after everything older than the latest turn is gone: the caller decides what to do next.
+    outcome.map(|outcome| (outcome, spent))
+}
+
+async fn compact_keeping(
+    provider: &dyn Provider,
+    request: &Request,
+    messages: &mut Vec<Message>,
+    kept: usize,
+) -> Option<(Compacted, Usage)> {
+    let cut = cut_point(messages, kept)?;
     let summary_request = Request {
         system: SUMMARY_PROMPT.to_owned(),
         messages: vec![Message::user(transcript(&messages[..cut]))],
@@ -177,6 +212,28 @@ mod tests {
         let (outcome, _) = compact(&provider, &request(), &mut messages).await.unwrap();
         assert_eq!(outcome, Compacted::Dropped);
         assert!(messages[0].text().contains(DROPPED_NOTE));
+    }
+
+    #[tokio::test]
+    async fn compaction_keeps_fewer_turns_until_the_budget_is_met() {
+        // Four turns of about 100 tokens each: keeping two of them is still over a budget of 150.
+        let long = |turn: usize| Message::user(format!("{turn} {}", "x".repeat(400)));
+        let mut messages: Vec<Message> = (0..4)
+            .flat_map(|turn| [long(turn), Message::assistant(vec![Block::Text { text: "ok".into() }])])
+            .collect();
+        let provider = ScriptedProvider::new([Step::text("older"), Step::text("older still")]);
+        let (outcome, _) = compact_to(&provider, &request(), &mut messages, 150, 0).await.unwrap();
+        assert_eq!(outcome, Compacted::Summarized);
+        assert_eq!(provider.requests().len(), 2, "one summary for each step");
+        assert!(estimate(&messages) <= 150, "fits now: {}", estimate(&messages));
+        assert!(messages[0].text().contains("older still"));
+    }
+
+    #[tokio::test]
+    async fn compaction_to_a_budget_stops_when_nothing_older_is_left() {
+        let provider = ScriptedProvider::new([Step::text("nothing")]);
+        let mut messages = turns(1);
+        assert!(compact_to(&provider, &request(), &mut messages, 1, 0).await.is_none());
     }
 
     #[tokio::test]

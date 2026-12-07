@@ -157,6 +157,8 @@ struct Running {
 struct State {
     /// Counts requests for approval, as the id of a call does not tell one from another.
     requests: u64,
+    /// How many tokens a model can read, where a server refused a request for being larger, by connection and model.
+    learned_windows: std::collections::HashMap<(String, String), u64>,
     /// Whether the user has the chat in front of them. Without that, nothing is asked of the app for the assistant.
     shown: bool,
     /// Tells the records of one conversation from those of another.
@@ -236,6 +238,7 @@ impl ChatSession {
             service,
             toolbox,
             state: Rc::new(RefCell::new(State {
+                learned_windows: std::collections::HashMap::new(),
                 shown: false,
                 requests: 0,
                 conversation: uuid::Uuid::new_v4().to_string(),
@@ -610,6 +613,7 @@ impl ChatSession {
         let job = Job {
             stored: stored.clone(),
             selection,
+            learned_windows: self.state.borrow().learned_windows.clone(),
             system: format!("{SYSTEM}\nToday is {}.", today().format("%A %-d %B %Y")),
             calls: preferences.calls,
         };
@@ -1178,6 +1182,12 @@ impl ChatSession {
 
     fn event(&self, event: Event) {
         match event {
+            Event::ContextLimit { model, limit } => {
+                let mut state = self.state.borrow_mut();
+                if let Some(connection) = state.selection.connection.clone() {
+                    state.learned_windows.insert((connection, model), limit);
+                }
+            }
             Event::Activity(activity) => {
                 // A new request starts new blocks.
                 if activity == Activity::Thinking {
@@ -1296,6 +1306,8 @@ impl ChatSession {
 struct Job {
     stored: StoredConnection,
     selection: Selection,
+    /// The sizes that servers have refused requests at, as of the start of the turn.
+    learned_windows: std::collections::HashMap<(String, String), u64>,
     system: String,
     calls: akhsia_ai::limits::CallLimits,
 }
@@ -1311,8 +1323,13 @@ impl Job {
             .selection
             .model_id(&stored)
             .ok_or_else(|| ProviderError::new(akhsia_ai::error::ErrorKind::Rejected, "The provider offers no models.", &[]))?;
+        // A server that refused a request for its size is believed over what it said before.
+        let mut model_info = self.selection.model_info(&stored).cloned();
+        if let Some(limit) = self.learned_windows.get(&(stored.connection.id.clone(), model.clone())) {
+            model_info.get_or_insert_with(|| akhsia_ai::provider::ModelInfo::named(model.clone())).context_window = Some(*limit);
+        }
         Ok(TurnSettings {
-            model_info: self.selection.model_info(&stored).cloned(),
+            model_info,
             model,
             system: self.system.clone(),
             reasoning: self.selection.reasoning,

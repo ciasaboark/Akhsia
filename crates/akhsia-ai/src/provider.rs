@@ -84,4 +84,10 @@ pub trait Provider: Send + Sync {
 
     /// Sends one request and returns the whole response, reporting its parts as they arrive.
     async fn stream(&self, request: Request, events: &mut EventSink<'_>) -> Result<Response, ProviderError>;
+
+    /// How many tokens the model can read, as the server says, or `None` when it does not say. Servers differ in
+    /// where they report it, so providers may ask more than one place.
+    async fn context_window(&self, _model: &str) -> Option<u64> {
+        None
+    }
 }

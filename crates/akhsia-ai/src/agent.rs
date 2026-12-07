@@ -12,6 +12,7 @@ use serde_json::Value;
 use tokio::sync::watch;
 
 use crate::compaction::{self, Compacted};
+use crate::error::ErrorKind;
 use crate::error::ProviderError;
 use crate::limits::{self, CallLimits, TokenLimits, TokenTotals};
 use crate::model::{Block, Message, ReasoningLevel, Role, StopReason, ToolCall, ToolResult, Usage};
@@ -193,7 +194,12 @@ pub enum Event {
     Compacted(Compacted),
     /// The message the user wrote during the turn is on its way to the model.
     Steered(String),
+    /// A model's server refused a request for being larger than it can read, and said how large it can read.
+    ContextLimit { model: String, limit: u64 },
 }
+
+/// How many times a turn shortens its conversation and asks again after a request was refused for being too large.
+const OVERFLOW_RETRIES: u32 = 3;
 
 /// The state of a connection's token allowance.
 #[derive(Clone, Debug)]
@@ -332,6 +338,9 @@ impl Turn<'_> {
         let mut attempts: HashMap<String, u32> = HashMap::new();
         // Whether calls were set aside that the model has yet to be told the reason for.
         let mut set_aside = false;
+        // How much the model can read: what the turn was given, or else what the provider says.
+        let mut window = self.window().await;
+        let mut overflows = 0;
         loop {
             if self.cancelled.is_cancelled() {
                 return TurnEnd::Cancelled;
@@ -340,11 +349,12 @@ impl Turn<'_> {
                 return TurnEnd::TokensExhausted(message);
             }
             let mut request = self.request(Vec::new());
-            self.shorten(&request, history).await;
+            self.shorten(&request, history, window).await;
             if let Some(text) = self.steering.take() {
                 self.steer(history, text, std::mem::take(&mut set_aside));
             }
             request.messages = history.clone();
+            let overhead = overhead(&request);
 
             self.host.event(Event::Activity(Activity::Thinking));
             let mut partial = String::new();
@@ -367,7 +377,7 @@ impl Turn<'_> {
                 tokio::select! {
                     biased;
                     () = self.cancelled.wait() => None,
-                    response = self.provider.stream(request, &mut sink) => Some(response),
+                    response = self.provider.stream(request.clone(), &mut sink) => Some(response),
                 }
             };
             let response = match response {
@@ -376,6 +386,29 @@ impl Turn<'_> {
                 None => {
                     self.keep_partial(history, partial);
                     return TurnEnd::Cancelled;
+                }
+                // Too large for the model is not an answer to the user: the conversation is shortened, and asked again.
+                Some(Err(error)) if error.kind == ErrorKind::ContextFull && overflows < OVERFLOW_RETRIES => {
+                    overflows += 1;
+                    if let Some(limit) = error.context_limit {
+                        window = Some(limit);
+                        self.host.event(Event::ContextLimit { model: self.settings.model.clone(), limit });
+                    }
+                    // Down to about half of what the model can read, which leaves room for the answer and what follows.
+                    let budget = window.map_or_else(|| compaction::estimate(history) / 2, |window| window / 2);
+                    self.host.event(Event::Activity(Activity::Summarizing));
+                    let compacted = tokio::select! {
+                        biased;
+                        () = self.cancelled.wait() => return TurnEnd::Cancelled,
+                        compacted = compaction::compact_to(self.provider, &request, history, budget, overhead) => compacted,
+                    };
+                    let Some((outcome, usage)) = compacted else {
+                        return TurnEnd::Failed(error);
+                    };
+                    compaction::strip_provider_data(history);
+                    self.record(usage, UsageKind::Compaction).await;
+                    self.host.event(Event::Compacted(outcome));
+                    continue;
                 }
                 Some(Err(error)) => {
                     self.keep_partial(history, partial);
@@ -523,12 +556,17 @@ impl Turn<'_> {
         }
     }
 
+    /// How much the model can read: what the turn was given, or else what the provider says, if anything.
+    async fn window(&self) -> Option<u64> {
+        match self.settings.model_info.as_ref().and_then(|info| info.context_window) {
+            Some(window) => Some(window),
+            None => self.provider.context_window(&self.settings.model).await,
+        }
+    }
+
     /// Compacts the history when it is close to what the model can read.
-    async fn shorten(&self, request: &Request, history: &mut Vec<Message>) {
-        let overhead = (request.system.len() as u64
-            + request.tools.iter().map(|tool| (tool.description.len() + tool.input_schema.to_string().len()) as u64).sum::<u64>())
-            / 4;
-        let window = self.settings.model_info.as_ref().and_then(|info| info.context_window);
+    async fn shorten(&self, request: &Request, history: &mut Vec<Message>, window: Option<u64>) {
+        let overhead = overhead(request);
         if !compaction::is_due(history, overhead, window) {
             return;
         }
@@ -639,6 +677,13 @@ impl Turn<'_> {
             Execution::Superseded => self.supersede(call),
         }
     }
+}
+
+/// The tokens that the system prompt and the tool descriptions take, which are sent with every request.
+fn overhead(request: &Request) -> u64 {
+    (request.system.len() as u64
+        + request.tools.iter().map(|tool| (tool.description.len() + tool.input_schema.to_string().len()) as u64).sum::<u64>())
+        / 4
 }
 
 #[cfg(test)]

@@ -4,6 +4,7 @@ use serde_json::json;
 
 use super::*;
 use crate::steering::Steering;
+use crate::error::ErrorKind;
 use crate::scripted::{ScriptedProvider, Step};
 use crate::tools::{Access, Area};
 
@@ -313,6 +314,42 @@ async fn stopping_a_tool_that_is_still_running_ends_the_turn_at_once() {
     assert_eq!(end, TurnEnd::Cancelled);
     assert_eq!(host.0.statuses(), [CallStatus::Cancelled]);
     assert_answered(&history);
+}
+
+#[tokio::test]
+async fn a_request_refused_for_its_size_is_shortened_and_asked_again_without_an_error() {
+    // The first request is too large for the model, which can read 1000 tokens. The summary and the retry follow.
+    let too_large = ProviderError::context_full("HTTP 400: too big", Some(1000), &[]);
+    let provider = ScriptedProvider::new([Step::Fail(too_large), Step::text("they asked things"), Step::text("Done")]);
+    let host = Fake::default();
+    let (registry, switches, settings) = (registry(), ToolSwitches::default(), settings());
+    let mut history: Vec<Message> = (0..4)
+        .flat_map(|turn| [Message::user(format!("question {turn} {}", "x".repeat(800))), Message::assistant(vec![Block::Text { text: format!("answer {turn}") }])])
+        .collect();
+    let end = Turn { provider: &provider, registry: &registry, switches: &switches, host: &host, settings: &settings, cancelled: cancellation().1, steering: Steering::default() }
+        .run(&mut history)
+        .await;
+    assert_eq!(end, TurnEnd::Completed);
+    assert_eq!(provider.requests().len(), 3, "refused, summarized, asked again");
+    let events = host.events.lock().unwrap();
+    assert!(events.iter().any(|event| matches!(event, Event::ContextLimit { model, limit: 1000 } if model == "m")), "the size is learned");
+    assert!(events.iter().any(|event| matches!(event, Event::Compacted(_))));
+    assert!(!events.iter().any(|event| matches!(event, Event::Warning(_))), "nothing is shown to the user as an error");
+    assert_answered(&history);
+}
+
+#[tokio::test]
+async fn a_request_that_stays_too_large_after_shortening_is_an_error_in_the_end() {
+    // Nothing older than the latest turn can be removed, so the refusal is the answer the user gets.
+    let too_large = || ProviderError::context_full("HTTP 400: too big", Some(1000), &[]);
+    let provider = ScriptedProvider::new([Step::Fail(too_large()), Step::Fail(too_large()), Step::Fail(too_large()), Step::Fail(too_large())]);
+    let host = Fake::default();
+    let (registry, switches, settings) = (registry(), ToolSwitches::default(), settings());
+    let mut history = vec![Message::user("only question")];
+    let end = Turn { provider: &provider, registry: &registry, switches: &switches, host: &host, settings: &settings, cancelled: cancellation().1, steering: Steering::default() }
+        .run(&mut history)
+        .await;
+    assert!(matches!(end, TurnEnd::Failed(ref error) if error.kind == ErrorKind::ContextFull), "{end:?}");
 }
 
 #[tokio::test]

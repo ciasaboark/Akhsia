@@ -28,9 +28,42 @@ impl ChatCompletions {
         if self.token.is_empty() { Vec::new() } else { vec![self.token.expose()] }
     }
 
+    /// A GET that answers with JSON, or `None` when the server does not give that.
+    async fn get_json(&self, url: &str) -> Option<Value> {
+        let secrets = self.secrets();
+        let request = http::client().ok()?.get(url);
+        let request = if self.token.is_empty() { request } else { request.bearer_auth(self.token.expose()) };
+        http::json(request, &secrets).await.ok()
+    }
+
     fn request(&self, method: reqwest::Method, path: &str) -> Result<reqwest::RequestBuilder, ProviderError> {
         let request = http::client()?.request(method, format!("{}{path}", self.url)).header("content-type", "application/json");
         Ok(if self.token.is_empty() { request } else { request.bearer_auth(self.token.expose()) })
+    }
+}
+
+/// The entry for `model` in a list of models: a bare list, a `data` list, or an object keyed by the model's name.
+fn entry_for<'a>(list: &'a Value, model: &str) -> Option<&'a Value> {
+    let entries = list.as_array().or_else(|| list["data"].as_array());
+    entries
+        .and_then(|entries| entries.iter().find(|entry| entry["id"].as_str() == Some(model) || entry["name"].as_str() == Some(model)))
+        .or_else(|| list.get(model))
+}
+
+/// The keys servers use for the size of the context a model reads, in the order they are preferred. The training
+/// context is left out: a model may read less than it was trained on, when the server is set up that way.
+const SIZE_KEYS: [&str; 7] =
+    ["loaded_context_length", "n_ctx", "context_size", "context_window", "max_context_length", "max_model_len", "context_length"];
+
+/// The context size named in an entry, wherever in it the server puts it.
+fn size_in(value: &Value) -> Option<u64> {
+    match value {
+        Value::Object(map) => SIZE_KEYS
+            .iter()
+            .find_map(|key| map.get(*key).and_then(Value::as_u64))
+            .or_else(|| map.values().find_map(size_in)),
+        Value::Array(items) => items.iter().find_map(size_in),
+        _ => None,
     }
 }
 
@@ -115,6 +148,39 @@ impl Provider for ChatCompletions {
         Ok(models.iter().filter_map(|model| model["id"].as_str()).map(ModelInfo::named).collect())
     }
 
+    /// Asks the places servers report the size in, in turn, and takes the first answer for the model. Each place is
+    /// one that a known server offers, so a server that offers none answers `None`, as does one that fails to say.
+    async fn context_window(&self, model: &str) -> Option<u64> {
+        let base = self.url.as_str();
+        // The servers' own addresses sit beside the API's, which is usually at a `/v1` path.
+        let root = base.strip_suffix("/v1").unwrap_or(base);
+        // LocalAI: the capabilities of each model, which include the context it reads.
+        if let Some(list) = self.get_json(&format!("{base}/models/capabilities")).await
+            && let Some(size) = entry_for(&list, model).and_then(size_in)
+        {
+            return Some(size);
+        }
+        // llama.cpp's server: its own settings, for the model it is running.
+        if let Some(props) = self.get_json(&format!("{root}/props")).await
+            && let Some(size) = props["default_generation_settings"]["n_ctx"].as_u64().or_else(|| props["n_ctx"].as_u64())
+        {
+            return Some(size);
+        }
+        // vLLM and other servers that give the length in the standard model list.
+        if let Some(list) = self.get_json(&format!("{base}/models")).await
+            && let Some(size) = entry_for(&list, model).and_then(size_in)
+        {
+            return Some(size);
+        }
+        // LM Studio: its own listing, which says how much each loaded model reads.
+        if let Some(list) = self.get_json(&format!("{root}/api/v0/models")).await
+            && let Some(size) = entry_for(&list, model).and_then(size_in)
+        {
+            return Some(size);
+        }
+        None
+    }
+
     async fn stream(&self, request: Request, events: &mut EventSink<'_>) -> Result<Response, ProviderError> {
         let secrets = self.secrets();
         let call = self.request(reqwest::Method::POST, "/chat/completions")?.body(body(&request).to_string());
@@ -125,6 +191,10 @@ impl Provider for ChatCompletions {
         let mut used = Usage::default();
         while let Some(part) = answer.next_event(&secrets).await? {
             if let Some(error) = part["error"]["message"].as_str().or_else(|| part["error"].as_str()) {
+                // Some servers report a request that is too large as an event in the stream, not as a failed request.
+                if let Some(limit) = crate::error::context_overflow(error) {
+                    return Err(ProviderError::context_full(error, limit, &secrets));
+                }
                 return Err(ProviderError::new(ErrorKind::Rejected, error, &secrets));
             }
             if part["usage"].is_object() {
@@ -290,5 +360,105 @@ mod tests {
         assert_eq!(messages[2]["tool_calls"][0]["id"], "c1");
         assert_eq!(messages[2]["tool_calls"][0]["function"]["arguments"], "{}");
         assert_eq!(messages[3], json!({"role": "tool", "tool_call_id": "c1", "content": "none"}));
+    }
+}
+
+#[cfg(test)]
+mod context_tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::provider::{Provider, Request};
+    use crate::providers::fake_server::{Answer, FakeServer};
+
+    fn request() -> Request {
+        Request {
+            model: "lab-model".into(),
+            system: String::new(),
+            messages: vec![crate::model::Message::user("hi")],
+            tools: Vec::new(),
+            reasoning: None,
+            show_thinking: false,
+            model_info: None,
+        }
+    }
+
+    fn missing() -> Answer {
+        Answer { status: 404, body: String::new() }
+    }
+
+    #[tokio::test]
+    async fn a_refused_request_for_its_size_is_context_full_with_the_size_named() {
+        let server = FakeServer::start(vec![Answer {
+            status: 400,
+            body: json!({"error": {"code": 400, "message": "request (32849 tokens) exceeds the available context size (32768 tokens), try increasing it", "type": "exceed_context_size_error"}}).to_string(),
+        }])
+        .await;
+        let error = ChatCompletions::new(&format!("{}/v1", server.url), Secret::default())
+            .stream(request(), &mut |_| {})
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind, ErrorKind::ContextFull);
+        assert_eq!(error.context_limit, Some(32768));
+    }
+
+    #[tokio::test]
+    async fn a_too_large_request_reported_in_the_stream_is_context_full_too() {
+        let server = FakeServer::start(vec![Answer::events(&[json!({"error": {"message": "This model's maximum context length is 8192 tokens. However, you requested 9000 tokens."}})])]).await;
+        let error = ChatCompletions::new(&format!("{}/v1", server.url), Secret::default())
+            .stream(request(), &mut |_| {})
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind, ErrorKind::ContextFull);
+        assert_eq!(error.context_limit, Some(8192));
+    }
+
+    #[tokio::test]
+    async fn a_llama_cpp_server_says_its_size_on_props() {
+        let server = FakeServer::start(vec![missing(), Answer::ok(json!({"default_generation_settings": {"n_ctx": 32768}}).to_string())]).await;
+        let window = ChatCompletions::new(&format!("{}/v1", server.url), Secret::default()).context_window("lab-model").await;
+        assert_eq!(window, Some(32768));
+        assert!(server.received()[1].head.starts_with("GET /props "), "{}", server.received()[1].head);
+    }
+
+    #[tokio::test]
+    async fn a_localai_server_says_its_size_in_the_capabilities_of_each_model() {
+        let server = FakeServer::start(vec![Answer::ok(json!({"data": [{"id": "lab-model", "context_size": 16384}, {"id": "other", "context_size": 2048}]}).to_string())]).await;
+        let window = ChatCompletions::new(&format!("{}/v1", server.url), Secret::default()).context_window("lab-model").await;
+        assert_eq!(window, Some(16384));
+        assert!(server.received()[0].head.starts_with("GET /v1/models/capabilities "), "{}", server.received()[0].head);
+    }
+
+    #[tokio::test]
+    async fn a_server_with_the_length_in_its_model_list_says_it_there() {
+        let server = FakeServer::start(vec![missing(), missing(), Answer::ok(json!({"data": [{"id": "lab-model", "max_model_len": 8192}]}).to_string())]).await;
+        let window = ChatCompletions::new(&format!("{}/v1", server.url), Secret::default()).context_window("lab-model").await;
+        assert_eq!(window, Some(8192));
+    }
+
+    #[tokio::test]
+    async fn lm_studio_says_the_size_it_has_loaded_before_the_largest_it_allows() {
+        let server = FakeServer::start(vec![
+            missing(),
+            missing(),
+            missing(),
+            Answer::ok(json!([{"id": "lab-model", "max_context_length": 131072, "loaded_context_length": 4096}]).to_string()),
+        ])
+        .await;
+        let window = ChatCompletions::new(&format!("{}/v1", server.url), Secret::default()).context_window("lab-model").await;
+        assert_eq!(window, Some(4096));
+    }
+
+    #[tokio::test]
+    async fn a_server_that_says_nothing_gives_no_window_and_the_training_length_is_not_taken() {
+        let server = FakeServer::start(vec![
+            missing(),
+            missing(),
+            Answer::ok(json!({"data": [{"id": "lab-model", "n_ctx_train": 131072}]}).to_string()),
+            missing(),
+        ])
+        .await;
+        let window = ChatCompletions::new(&format!("{}/v1", server.url), Secret::default()).context_window("lab-model").await;
+        assert_eq!(window, None);
     }
 }

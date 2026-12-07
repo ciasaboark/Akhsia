@@ -76,7 +76,13 @@ pub(crate) async fn send(request: RequestBuilder, secrets: &[&str]) -> Result<Re
         }
     }
     body.truncate(MAX_ERROR_BYTES);
-    let detail = format!("HTTP {}: {}", status.as_u16(), error_detail(&String::from_utf8_lossy(&body)));
+    let text = String::from_utf8_lossy(&body).into_owned();
+    let detail = format!("HTTP {}: {}", status.as_u16(), error_detail(&text));
+    if status.is_client_error()
+        && let Some(limit) = crate::error::context_overflow(&text)
+    {
+        return Err(ProviderError::context_full(detail, limit, secrets));
+    }
     Err(ProviderError::new(ProviderError::kind_of_status(status.as_u16()), detail, secrets))
 }
 
