@@ -103,7 +103,7 @@ pub(super) fn tools() -> Vec<Tool> {
                 let report = context.report(input.report_id)?;
                 let layout = layout_of(report)?;
                 let queries: Vec<uuid::Uuid> = report.report.queries_for_storage().iter().map(|query| query.query_uuid).collect();
-                let mut problems = validate_page_layout_with_references(layout, &report.report.assets, &queries);
+                let mut problems = validate_page_layout_with_references(layout, &report.report.assets, &report.report.attachments, &queries);
                 problems.extend(validate_report_for_save(&report.report.page_layout, &report.report.attachments));
                 let problems: Vec<Value> = problems.into_iter().map(|problem| json!({ "field": problem.field, "problem": problem.message })).collect();
                 Ok(json!({ "valid": problems.is_empty(), "problems": problems }))

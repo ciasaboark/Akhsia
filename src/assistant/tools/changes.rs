@@ -34,6 +34,8 @@ pub(crate) enum Target {
     Prompt { run: String, report_id: u64, name: String, position: usize },
     /// One page set with its widgets.
     PageSet { run: String, report_id: u64, page_set_id: String, position: usize },
+    /// One picture that a report keeps as an attachment, named by its hash.
+    ReportImage { run: String, report_id: u64, hash: String },
     /// One setting of the app.
     Setting { key: String },
     /// One saved template. An empty id is a template not made yet.
@@ -95,6 +97,10 @@ impl Target {
 
     pub(crate) fn page_set(report_id: u64, page_set_id: &str, position: usize) -> Self {
         Self::PageSet { run: this_run().to_owned(), report_id, page_set_id: page_set_id.to_owned(), position }
+    }
+
+    pub(crate) fn report_image(report_id: u64, hash: &str) -> Self {
+        Self::ReportImage { run: this_run().to_owned(), report_id, hash: hash.to_owned() }
     }
 }
 
@@ -274,6 +280,9 @@ pub(crate) fn read(app: &dyn AppAccess, target: &Target) -> Result<Option<Value>
             .as_ref()
             .and_then(|layout| PageSetValue::of(layout, page_set_id))
             .map(serde_json::to_value),
+        Target::ReportImage { run, report_id, hash } => {
+            open_report(app, run, *report_id)?.report.attachments.attachments.get(hash).map(serde_json::to_value)
+        }
         // A recorded change may name a setting this build does not offer.
         Target::Setting { key } => super::setting_keys::find(key)
             .and_then(|setting| crate::app_settings::preference_json(&app.state().settings, setting.key))
@@ -459,6 +468,21 @@ fn write(app: &mut dyn AppAccess, target: Target, value: Option<&Value>) -> Resu
             open_report(app, run, *report_id)?;
             let mut value: Option<PageSetValue> = value.map(parsed).transpose()?;
             app.edit_report(*report_id, &mut |report| write_page_set(report, page_set_id, *position, value.take()))?;
+        }
+        Target::ReportImage { run, report_id, hash } => {
+            open_report(app, run, *report_id)?;
+            let value: Option<crate::state::ReportAttachmentV1> = value.map(parsed).transpose()?;
+            app.edit_report(*report_id, &mut |report| {
+                match &value {
+                    Some(attachment) => {
+                        report.report.attachments.attachments.insert(hash.clone(), attachment.clone());
+                    }
+                    None => {
+                        report.report.attachments.attachments.remove(hash);
+                    }
+                }
+                report.mark_model_dirty();
+            })?;
         }
         Target::Setting { key } => {
             super::setting_keys::find(key).ok_or("There is no such setting.")?;

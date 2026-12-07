@@ -191,6 +191,11 @@ impl AppAccess for MainWindow<'_> {
         Ok(())
     }
 
+    fn chat_image(&self, id: &str) -> Result<(crate::assistant::chat_images::ChatImage, Vec<u8>), String> {
+        let images = crate::assistant::chat_images::ChatImages::new(crate::assistant::chat_images::ChatImages::default_directory()?);
+        Ok((images.info(id)?, images.png(id)?))
+    }
+
     fn set_setting(&mut self, key: &str, value: &Value) -> Result<(), String> {
         let (_, change) = crate::app_settings::with_preference_json(&self.model.state.settings, key, value)?;
         self.model.change_preference(key, change)

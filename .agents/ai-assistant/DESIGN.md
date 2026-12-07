@@ -172,6 +172,21 @@ The assistant is optional and **disabled by default**. The user's privacy comes 
   as data.
 * AI code sends no analytics. While the assistant is enabled, crash reports carry no error or panic message text.
 
+## 7a. Images attached to the chat
+
+The user attaches images with the `+` button beside the provider chooser, or by pasting a picture with Ctrl+V. Only
+pictures are accepted; they are decoded and kept as PNG, at most 8 MB each and four to a message.
+
+- Each picture is kept in `chat-images` under the app's data folder, with a small record. Ids are UUIDs, checked before
+  any path is made from them, because the model supplies them.
+- A picture is deleted after 24 hours (`RETENTION_MS`), or when the conversation it was attached to starts over.
+- The user sees the file name. The model is given the id and the size, and looks at the picture with
+  `view_attached_image`, whose result carries the PNG like any picture a tool returns. This is not gated, because the
+  user attached the picture to this conversation.
+- `use_attached_image` copies the picture into the report as an embedded attachment, keyed by its content hash. It is
+  planned and approved like the other page layout edits (the page layout gate), and taking the change back removes the
+  attachment. A picture is never linked to a file. `add_widgets` then places an `image_frame` that uses that hash.
+
 ## 8. Token limits
 
 Daily and monthly limits per connection, calendar periods in local time, blank = unlimited. Warnings in the chat at

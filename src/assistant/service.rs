@@ -58,6 +58,8 @@ pub(crate) struct AssistantService {
     providers: ProviderFactory,
     endpoints: Endpoints,
     shared: Rc<Shared>,
+    /// The images the user has attached to the chat.
+    images: super::chat_images::ChatImages,
     /// Keeps a runtime this service created for itself alive (tests).
     _owned_runtime: Option<Arc<Runtime>>,
 }
@@ -105,7 +107,8 @@ pub(crate) fn today() -> chrono::NaiveDate {
 
 impl AssistantService {
     pub(crate) fn new(database: SharedDatabase, runtime: Handle) -> Self {
-        Self { database, runtime, providers: Arc::new(for_connection), endpoints: Endpoints::default(), shared: Rc::default(), _owned_runtime: None }
+        let folder = super::chat_images::ChatImages::default_directory().unwrap_or_else(|_| std::env::temp_dir().join("akhsia-chat-images"));
+        Self { database, runtime, providers: Arc::new(for_connection), endpoints: Endpoints::default(), shared: Rc::default(), images: super::chat_images::ChatImages::new(folder), _owned_runtime: None }
     }
 
     /// A service with a database of its own in `directory`, whose connections are served by `providers`.
@@ -121,12 +124,18 @@ impl AssistantService {
             providers,
             endpoints: Endpoints::default(),
             shared: Rc::default(),
+            images: super::chat_images::ChatImages::new(directory.join("chat-images")),
             _owned_runtime: Some(runtime),
         }
     }
 
     pub(crate) fn database(&self) -> SharedDatabase {
         self.database.clone()
+    }
+
+    /// The images the user has attached to the chat.
+    pub(crate) fn images(&self) -> &super::chat_images::ChatImages {
+        &self.images
     }
 
     pub(crate) fn runtime(&self) -> &Handle {
@@ -347,6 +356,7 @@ impl AssistantService {
     }
 
     fn prune(&self) {
+        self.images.purge_before(now_millis() - super::chat_images::RETENTION_MS);
         if self.block(async { self.database.lock().await.prune_ai(now_millis(), today()).await }).is_err() {
             log::warn!("Old assistant records could not be removed.");
         }

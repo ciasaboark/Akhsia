@@ -23,6 +23,7 @@ use relm4::gtk::glib;
 use relm4::tokio::sync::{mpsc, oneshot};
 
 use super::selection::Selection;
+use super::chat_images::{ChatImage, model_text, shown_text};
 use super::service::{AssistantService, now_millis, today};
 use super::toolbox::Toolbox;
 use super::tools;
@@ -389,10 +390,12 @@ impl ChatSession {
         }
     }
 
-    /// Empties the conversation, stopping what is running. The choices stay.
+    /// Empties the conversation, stopping what is running. The choices stay. The images attached to the old one are deleted.
     pub(crate) fn new_conversation(&self) {
         self.stop();
         self.close_all_gates("a new conversation was started");
+        let ended = self.state.borrow().conversation.clone();
+        self.service.images().purge_conversation(&ended);
         {
             let mut state = self.state.borrow_mut();
             state.generation += 1;
@@ -644,6 +647,21 @@ impl ChatSession {
 
     /// Writes to the running turn. The message waits until the turn can take it, and meanwhile nothing more of what
     /// the model has asked for is started: a request on screen is withdrawn. Returns whether it was taken.
+    /// Adds a message with images to the running turn, as [`ChatSession::steer`] does.
+    pub(crate) fn steer_with(&self, text: &str, images: &[ChatImage]) -> bool {
+        self.steer(&model_text(text.trim(), images))
+    }
+
+    /// Writes a note in the chat that is not from the assistant or the user, such as a warning.
+    pub(crate) fn warning(&self, text: impl Into<String>) {
+        self.notice(NoticeKind::Warning, text);
+    }
+
+    /// The id of the conversation being written.
+    pub(crate) fn conversation_id(&self) -> String {
+        self.state.borrow().conversation.clone()
+    }
+
     pub(crate) fn steer(&self, text: &str) -> bool {
         let text = text.trim();
         if text.is_empty() || !self.service.preferences().enabled {
@@ -687,8 +705,19 @@ impl ChatSession {
 
     /// Sends a message and runs the turn it starts. Returns whether it was sent.
     pub(crate) fn send(&self, text: &str) -> bool {
+        self.send_with(text, &[])
+    }
+
+    /// Keeps an image the user attached to the chat, in this conversation. Returns what was kept.
+    pub(crate) fn add_image(&self, name: &str, png: &[u8], width: u32, height: u32) -> Result<ChatImage, String> {
+        let conversation = self.state.borrow().conversation.clone();
+        self.service.images().add(&conversation, name, png, width, height, now_millis())
+    }
+
+    /// Sends a message with the images the user attached to it, and runs the turn it starts. Returns whether it was sent.
+    pub(crate) fn send_with(&self, text: &str, images: &[ChatImage]) -> bool {
         let text = text.trim();
-        if text.is_empty() || self.is_running() || self.state.borrow().compacting || !self.state.borrow().shown {
+        if (text.is_empty() && images.is_empty()) || self.is_running() || self.state.borrow().compacting || !self.state.borrow().shown {
             return false;
         }
         let preferences = self.service.preferences();
@@ -736,9 +765,9 @@ impl ChatSession {
             });
             state.generation
         };
-        let shown = text.to_owned();
-        self.show(|transcript| transcript.push(Item::User(shown)));
-        self.audit("user", "", "", text);
+        let shown = shown_text(text, images);
+        self.show(|transcript| transcript.push(Item::User(shown.clone())));
+        self.audit("user", "", "", &shown);
         self.tell(Update::Activity);
         let last = (stored.connection.id.clone(), selection.model.clone());
         if self
@@ -768,7 +797,7 @@ impl ChatSession {
         let switches = preferences.tools;
         let access = self.service.access();
         let context = self.toolbox.app_context();
-        let (session, text, runtime) = (self.clone(), text.to_owned(), self.service.runtime().clone());
+        let (session, text, runtime) = (self.clone(), model_text(text, images), self.service.runtime().clone());
         let turn = move |mut history: Vec<Message>| async move {
             let end = match access.provider(job.stored.connection.clone()).await {
                 Ok(provider) => match job.settings(provider.as_ref()).await {

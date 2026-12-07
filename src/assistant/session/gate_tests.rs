@@ -342,6 +342,28 @@ fn stopping_cancels_the_report_runs_the_assistant_started() {
 }
 
 #[test]
+fn an_attached_image_is_named_to_the_user_given_to_the_model_by_id_and_deleted_with_its_conversation() {
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\nbytes";
+    let fixture = Fixture::scripted(glib::MainContext::new(), vec![Step::text("Hello")]);
+    let image = fixture.within(|session| session.add_image("logo.png", PNG, 2, 3)).unwrap();
+    fixture.within(|session| assert!(session.send_with("look at this", std::slice::from_ref(&image))));
+    fixture.rest();
+    let shown: Vec<String> = fixture.within(|session| {
+        (0..session.item_count())
+            .filter_map(|index| match session.item(index) {
+                Some(Item::User(text)) => Some(text),
+                _ => None,
+            })
+            .collect()
+    });
+    assert_eq!(shown, vec![String::from("look at this\n[image: logo.png]")], "the user sees the name, not the id");
+    assert_eq!(fixture.session.service().images().png(&image.id).unwrap(), PNG, "the picture can be looked at while the conversation lasts");
+
+    fixture.within(|session| session.new_conversation());
+    assert!(fixture.session.service().images().png(&image.id).is_err(), "a new conversation deletes the pictures of the old one");
+}
+
+#[test]
 fn a_message_that_was_not_sent_is_handed_back() {
     type End = fn(&ChatSession);
     let ways: [End; 3] = [ChatSession::stop, ChatSession::take_back, ChatSession::new_conversation];

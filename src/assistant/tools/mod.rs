@@ -16,6 +16,7 @@ use crate::state::template::AktFileV1;
 use crate::state::{AppState, ConnectionProfile, OpenReportState, ReportDefinition};
 
 mod app_info;
+mod attached_images;
 pub(crate) mod changes;
 mod connections;
 mod context;
@@ -96,6 +97,9 @@ pub(crate) trait AppAccess {
 
     /// Opens the export window of a report.
     fn export_report(&mut self, report_id: u64) -> Result<(), String>;
+
+    /// An image the user attached to the chat, which is kept for a while: its details and its PNG.
+    fn chat_image(&self, id: &str) -> Result<(crate::assistant::chat_images::ChatImage, Vec<u8>), String>;
 
     /// Changes one setting, given as it is written in the preferences file.
     fn set_setting(&mut self, key: &str, value: &Value) -> Result<(), String>;
@@ -479,6 +483,7 @@ pub(crate) fn all() -> Vec<Tool> {
     tools.extend(prompts::tools());
     tools.extend(pages::tools());
     tools.extend(page_edits::tools());
+    tools.extend(attached_images::tools());
     tools.extend(data::tools());
     tools.extend(run::tools());
     tools.extend(settings::tools());

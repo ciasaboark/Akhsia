@@ -56,6 +56,7 @@ pub(crate) struct FakeApp {
     pub(crate) saved_jobs: std::collections::BTreeMap<String, JobValue>,
     pub(crate) queued: Vec<String>,
     pub(crate) files: std::collections::BTreeMap<String, AktFileV1>,
+    pub(crate) chat_images: std::collections::BTreeMap<String, (crate::assistant::chat_images::ChatImage, Vec<u8>)>,
 }
 
 impl FakeApp {
@@ -110,6 +111,10 @@ impl AppAccess for FakeApp {
     fn export_report(&mut self, id: u64) -> Result<(), String> {
         self.exported.push(id);
         Ok(())
+    }
+
+    fn chat_image(&self, id: &str) -> Result<(crate::assistant::chat_images::ChatImage, Vec<u8>), String> {
+        self.chat_images.get(id).cloned().ok_or_else(|| String::from("There is no such image in this conversation."))
     }
 
     fn set_setting(&mut self, key: &str, value: &Value) -> Result<(), String> {

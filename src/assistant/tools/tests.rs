@@ -753,7 +753,7 @@ fn every_tool_of_the_design_exists() {
         get_result_columns inspect_redacted_page summarize_results read_results inspect_rendered_page run_report export_report \
         list_connections get_connection browse_database_schema test_connection create_connection edit_connection delete_connection \
         list_templates get_template create_template edit_template delete_template list_jobs get_job create_job edit_job delete_job run_job \
-        list_setting_keys link_to_setting link_to_ai_tool link_to_screen get_settings edit_settings";
+        list_setting_keys link_to_setting link_to_ai_tool link_to_screen get_settings edit_settings view_attached_image use_attached_image";
     let catalog = catalog();
     let mut there: Vec<String> = catalog.registry.specs().iter().map(|spec| spec.name.to_string()).collect();
     let mut wanted: Vec<String> = design.split_whitespace().map(str::to_owned).collect();
@@ -764,7 +764,7 @@ fn every_tool_of_the_design_exists() {
 
 /// Which gate each tool that asks may go through. A new tool fails this until someone decides, and until then it is
 /// asked about every time.
-const GATED: [(&str, Option<Gate>); 36] = [
+const GATED: [(&str, Option<Gate>); 37] = [
     ("add_widgets", Some(Gate::PageLayout)),
     ("browse_database_schema", None),
     ("create_connection", None),
@@ -801,6 +801,7 @@ const GATED: [(&str, Option<Gate>); 36] = [
     ("save_report", None),
     ("summarize_results", Some(Gate::ViewData)),
     ("test_connection", Some(Gate::TestConnection)),
+    ("use_attached_image", Some(Gate::PageLayout)),
 ];
 
 /// A bench with a connection, a template and a job, and arguments that name things that exist.
@@ -968,3 +969,44 @@ fn the_request_to_browse_names_the_tables_asked_for() {
     assert!(bench.prepare("browse_database_schema", &json!({"name": "Server"})).unwrap().preview.is_some());
 }
 
+
+/// Puts an image in the chat's store, as if the user had attached it, and returns its id.
+fn attach(bench: &mut Bench, name: &str) -> String {
+    let id = uuid::Uuid::new_v4().to_string();
+    let image = crate::assistant::chat_images::ChatImage { id: id.clone(), conversation: String::from("c1"), name: name.to_owned(), width: 2, height: 3, created_ms: 0 };
+    bench.app.chat_images.insert(id.clone(), (image, b"\x89PNG\r\n\x1a\nbytes".to_vec()));
+    id
+}
+
+#[test]
+fn an_attached_image_is_shown_to_the_assistant_and_put_into_a_page_set_as_an_embedded_picture() {
+    let mut bench = Bench::new();
+    let id = attach(&mut bench, "logo.png");
+    let set = bench.run("list_page_sets", json!({"report_id": 1})).unwrap()["page_sets"][0]["page_set_id"].as_str().unwrap().to_owned();
+
+    let Execution::Done { content, images } = bench.execute("view_attached_image", &json!({"attachment_id": id}), &Value::Null).execution else { panic!() };
+    assert!(images[0].starts_with(b"\x89PNG") && content.contains("logo.png"), "{content}");
+
+    let imported = bench.approved("use_attached_image", json!({"report_id": 1, "attachment_id": id}));
+    let Execution::Done { content, .. } = imported.execution.clone() else { panic!() };
+    let hash = serde_json::from_str::<Value>(&content).unwrap()["attachment_hash"].as_str().unwrap().to_owned();
+    let changes = changed(imported);
+    let attachments = &bench.app.state.loaded_reports[0].report.attachments.attachments;
+    assert!(attachments.get(&hash).is_some_and(|attachment| attachment.data_base64.len() > 0 && attachment.mime_type == "image/png"));
+
+    let frame = json!({"x": {"value": 36, "unit": "pt"}, "y": {"value": 400, "unit": "pt"}, "width": {"value": 200, "unit": "pt"}, "height": {"value": 60, "unit": "pt"}});
+    let config = json!({"source": {"source_type": "embedded", "attachment_hash": hash}, "fit_mode": "contain", "opacity_percent": 100, "background_color": "#ffffff"});
+    changed(bench.approved("add_widgets", json!({"report_id": 1, "page_set_id": set, "widgets": [{"type": "image_frame", "frame": frame, "config": config}]})));
+    assert!(bench.app.state.loaded_reports[0].report.page_layout.is_some());
+
+    reverted(&mut bench, &changes);
+    assert!(!bench.app.state.loaded_reports[0].report.attachments.attachments.contains_key(&hash), "taking the import back removes the picture");
+}
+
+#[test]
+fn an_image_that_is_not_in_the_chat_is_refused() {
+    let mut bench = Bench::new();
+    assert!(bench.run("view_attached_image", json!({"attachment_id": "../application.sqlite"})).is_err());
+    assert!(bench.run("view_attached_image", json!({"attachment_id": uuid::Uuid::new_v4().to_string()})).is_err());
+    assert!(bench.prepare("use_attached_image", &json!({"report_id": 1, "attachment_id": "missing"})).is_err());
+}

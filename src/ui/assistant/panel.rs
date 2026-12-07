@@ -13,6 +13,7 @@ use super::completion;
 use super::items::{Actions, ItemView};
 use super::approval_card::Extra;
 use super::gate_strip::GateStrip;
+use crate::assistant::chat_images::{self, ChatImage};
 use crate::assistant::commands;
 use crate::assistant::gates::{NEW_REPORT_GATES, Offer};
 use crate::application_database::assistant::StoredConnection;
@@ -36,6 +37,15 @@ const SENDING: &str = "Sending as soon as the current step ends";
 
 const CANCEL_HINT: &str = "Esc to cancel";
 const SEND_NOW_HINT: &str = "Esc to send queued messages now";
+
+/// The size of a picture attached to the message being written, in pixels.
+const STAGED_SIZE: i32 = 48;
+
+/// An image attached to the message being written, and its picture.
+struct Staged {
+    image: ChatImage,
+    picture: gdk::Texture,
+}
 
 /// The style of the completion shown in the composer.
 const COMPLETION: &str = "ai-completion";
@@ -95,6 +105,8 @@ fn chooser(tooltip: &str, chars: i32) -> gtk::DropDown {
 /// The provider, model and reasoning level choosers, and the menu beside them.
 struct ChooserRow {
     row: gtk::Box,
+    /// Attaches an image to the message being written.
+    attach: gtk::Button,
     connection: gtk::DropDown,
     model: gtk::DropDown,
     reasoning: gtk::DropDown,
@@ -111,14 +123,17 @@ fn chooser_row() -> ChooserRow {
     connection.set_hexpand(true);
     model.set_hexpand(true);
     let overflow = gtk::MenuButton::builder().icon_name("view-more-symbolic").tooltip_text("More").css_classes(["flat", "ai-chooser"]).build();
+    let attach = gtk::Button::builder().icon_name("list-add-symbolic").tooltip_text("Attach an image").css_classes(["flat", "ai-chooser"]).build();
     let row = gtk::Box::new(gtk::Orientation::Horizontal, CHOOSER_SPACING);
+    row.append(&attach);
     row.append(&connection);
     row.append(&model);
     row.append(&reasoning);
     row.append(&overflow);
-    let all = [&connection, &model, &reasoning].iter().map(|drop| drop.width_request() + CHOOSER_SPACING).sum::<i32>() + OVERFLOW_WIDTH + 2 * COMPOSER_MARGIN;
+    let attach_width = attach.measure(gtk::Orientation::Horizontal, -1).1;
+    let all = [&connection, &model, &reasoning].iter().map(|drop| drop.width_request() + CHOOSER_SPACING).sum::<i32>() + OVERFLOW_WIDTH + attach_width + CHOOSER_SPACING + 2 * COMPOSER_MARGIN;
     let without_reasoning = all - reasoning.width_request() - CHOOSER_SPACING;
-    ChooserRow { row, connection, model, reasoning, overflow, all, without_reasoning }
+    ChooserRow { row, attach, connection, model, reasoning, overflow, all, without_reasoning }
 }
 
 /// What the choosers list, in their order.
@@ -131,6 +146,8 @@ struct Choices {
 
 struct Widgets {
     gates: GateStrip,
+    /// The images attached to the message being written, above the text.
+    staged: gtk::Box,
     items: gtk::Box,
     scrolled: gtk::ScrolledWindow,
     /// The control at the bottom of the conversation, shown while messages the user has not seen are below the view.
@@ -173,6 +190,8 @@ struct Panel {
     completing: Cell<bool>,
     /// The open reports, by id and title, as last asked for when a `@` was typed.
     reports: RefCell<Vec<(u64, String)>>,
+    /// The images attached to the message being written.
+    staged: RefCell<Vec<Staged>>,
     model_action: gio::SimpleAction,
     reasoning_action: gio::SimpleAction,
     thinking_action: gio::SimpleAction,
@@ -218,6 +237,8 @@ impl Panel {
         match update {
             Update::Transcript(change) => self.show_item(*change),
             Update::Cleared => {
+                self.staged.borrow_mut().clear();
+                self.empty_staged_row();
                 self.views.borrow_mut().clear();
                 while let Some(child) = self.widgets.items.first_child() {
                     self.widgets.items.remove(&child);
@@ -316,7 +337,7 @@ impl Panel {
 
     fn update_send(&self) {
         let buffer = self.widgets.input.buffer();
-        let written = !buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).trim().is_empty();
+        let written = !buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).trim().is_empty() || !self.staged.borrow().is_empty();
         let ready = !self.choices.borrow().connections.is_empty();
         self.widgets.send.set_sensitive(written && ready);
         // While a turn runs, Stop takes the place of Send, which joins it once something is written.
@@ -411,11 +432,95 @@ impl Panel {
             self.run_command(command);
             return;
         }
+        let images: Vec<ChatImage> = self.staged.borrow().iter().map(|staged| staged.image.clone()).collect();
         let text = commands::resolve_mentions(&text, &self.reports.borrow());
-        let sent = if self.session.is_running() { self.session.steer(&text) } else { self.session.send(&text) };
+        let sent = if self.session.is_running() { self.session.steer_with(&text, &images) } else { self.session.send_with(&text, &images) };
         if sent {
             buffer.set_text("");
+            self.staged.borrow_mut().clear();
+            self.empty_staged_row();
         }
+    }
+
+    /// Takes the images off the message being written, and empties their row.
+    fn empty_staged_row(&self) {
+        self.widgets.staged.set_visible(false);
+        while let Some(child) = self.widgets.staged.first_child() {
+            self.widgets.staged.remove(&child);
+        }
+    }
+
+    /// Adds a picture to the message being written, once it is kept in the chat's store.
+    fn stage(self: &Rc<Self>, texture: gdk::Texture, name: &str) {
+        if self.staged.borrow().len() >= chat_images::MAX_PER_MESSAGE {
+            self.session.warning(format!("A message can carry up to {} images.", chat_images::MAX_PER_MESSAGE));
+            return;
+        }
+        let png = texture.save_to_png_bytes().to_vec();
+        let (width, height) = (texture.width().max(0) as u32, texture.height().max(0) as u32);
+        match self.session.add_image(name, &png, width, height) {
+            Ok(image) => {
+                self.staged.borrow_mut().push(Staged { image, picture: texture });
+                self.show_staged();
+                self.update_send();
+            }
+            Err(reason) => self.session.warning(reason),
+        }
+    }
+
+    /// Takes one picture off the message being written.
+    fn unstage(self: &Rc<Self>, id: &str) {
+        self.staged.borrow_mut().retain(|staged| staged.image.id != id);
+        self.show_staged();
+        self.update_send();
+    }
+
+    /// Shows the pictures of the message being written, each with a control that takes it off.
+    fn show_staged(self: &Rc<Self>) {
+        self.empty_staged_row();
+        let staged = self.staged.borrow();
+        for item in staged.iter() {
+            let frame = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            let picture = gtk::Picture::for_paintable(&item.picture);
+            picture.set_content_fit(gtk::ContentFit::Cover);
+            picture.set_size_request(STAGED_SIZE, STAGED_SIZE);
+            let label = gtk::Label::builder().label(&item.image.name).ellipsize(pango::EllipsizeMode::End).max_width_chars(16).build();
+            let remove = gtk::Button::builder()
+                .icon_name("window-close-symbolic")
+                .tooltip_text("Take this image off the message")
+                .css_classes(["flat", "circular"])
+                .valign(gtk::Align::Center)
+                .build();
+            let id = item.image.id.clone();
+            let weak = Rc::downgrade(self);
+            remove.connect_clicked(move |_| {
+                if let Some(panel) = weak.upgrade() {
+                    panel.unstage(&id);
+                }
+            });
+            frame.append(&picture);
+            frame.append(&label);
+            frame.append(&remove);
+            self.widgets.staged.append(&frame);
+        }
+        self.widgets.staged.set_visible(!staged.is_empty());
+    }
+
+    /// Attaches a picture from the clipboard, when the clipboard holds one. Returns whether it did.
+    fn staged_clipboard_picture(self: &Rc<Self>) -> bool {
+        let clipboard = self.widgets.input.clipboard();
+        if !clipboard.formats().contains_type(gdk::Texture::static_type()) {
+            return false;
+        }
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            if let Ok(Some(texture)) = clipboard.read_texture_future().await
+                && let Some(panel) = weak.upgrade()
+            {
+                panel.stage(texture, "pasted image.png");
+            }
+        });
+        true
     }
 
     /// Carries out a command of the composer, in place of sending it.
@@ -677,7 +782,7 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
     let viewport = gtk::Viewport::builder().child(&conversation).scroll_to_focus(false).build();
     let scrolled = gtk::ScrolledWindow::builder().child(&viewport).vexpand(true).hscrollbar_policy(gtk::PolicyType::Never).build();
 
-    let ChooserRow { row: choosers, connection, model, reasoning, overflow, all, without_reasoning } = chooser_row();
+    let ChooserRow { row: choosers, attach, connection, model, reasoning, overflow, all, without_reasoning } = chooser_row();
 
     let input = gtk::TextView::builder().wrap_mode(gtk::WrapMode::WordChar).top_margin(8).bottom_margin(8).left_margin(8).right_margin(8).accepts_tab(false).build();
     input.update_property(&[gtk::accessible::Property::Label("Message to the assistant")]);
@@ -721,7 +826,12 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
     queued.append(&heading);
     queued.append(&queued_scroll);
     let composer = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).margin_top(8).margin_bottom(8).margin_start(COMPOSER_MARGIN).margin_end(COMPOSER_MARGIN).build();
+    let staged = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    staged.set_visible(false);
+    staged.set_margin_start(COMPOSER_MARGIN);
+    staged.set_margin_end(COMPOSER_MARGIN);
     composer.append(&choosers);
+    composer.append(&staged);
     composer.append(&written);
 
     let column = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["background", "ai-panel"]).build();
@@ -767,10 +877,11 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
 
     let panel = Rc::new(Panel {
         session: session.clone(),
-        widgets: Widgets { gates, items, scrolled: scrolled.clone(), jump: jump.clone(), jump_button: jump_button.clone(), empty, set_up: set_up.clone(), progress, dots, status, connection, model: model.clone(), reasoning: reasoning.clone(), overflow, input: input.clone(), send: send.clone(), send_shown, stop_shown, hint, hint_shown, focus: focus.clone(), queued, queued_heading, queued_text },
+        widgets: Widgets { gates, staged: staged.clone(), items, scrolled: scrolled.clone(), jump: jump.clone(), jump_button: jump_button.clone(), empty, set_up: set_up.clone(), progress, dots, status, connection, model: model.clone(), reasoning: reasoning.clone(), overflow, input: input.clone(), send: send.clone(), send_shown, stop_shown, hint, hint_shown, focus: focus.clone(), queued, queued_heading, queued_text },
         views: RefCell::default(),
         completing: Cell::new(false),
         reports: RefCell::default(),
+        staged: RefCell::default(),
         actions: RefCell::new(None),
         choices: RefCell::default(),
         refreshing: Cell::new(false),
@@ -891,6 +1002,14 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
                 }
                 return glib::Propagation::Stop;
             }
+            // Ctrl+V takes a picture from the clipboard; text is pasted as usual.
+            if key == gdk::Key::v
+                && modifiers.contains(gdk::ModifierType::CONTROL_MASK)
+                && let Some(panel) = panel.upgrade()
+                && panel.staged_clipboard_picture()
+            {
+                return glib::Propagation::Stop;
+            }
             // Tab takes a completion that is shown; with none, it moves on as usual.
             if key == gdk::Key::Tab
                 && let Some(panel) = panel.upgrade()
@@ -909,6 +1028,37 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
         }
     });
     input.add_controller(keys);
+    attach.connect_clicked({
+        let panel = Rc::downgrade(&panel);
+        move |button| {
+            let Some(panel) = panel.upgrade() else { return };
+            let filter = gtk::FileFilter::new();
+            filter.set_name(Some("Images"));
+            filter.add_pixbuf_formats();
+            let filters = gio::ListStore::new::<gtk::FileFilter>();
+            filters.append(&filter);
+            let dialog = gtk::FileDialog::builder().title("Attach an image").modal(true).build();
+            dialog.set_filters(Some(&filters));
+            let window = button.root().and_downcast::<gtk::Window>();
+            let weak = Rc::downgrade(&panel);
+            dialog.open(window.as_ref(), gio::Cancellable::NONE, move |chosen| {
+                let Ok(file) = chosen else { return };
+                let Some(panel) = weak.upgrade() else { return };
+                let name = file.basename().map(|path| path.display().to_string()).unwrap_or_else(|| String::from("image.png"));
+                let bytes = match file.load_bytes(gio::Cancellable::NONE) {
+                    Ok((bytes, _)) => bytes,
+                    Err(_) => return panel.session.warning("The image could not be read."),
+                };
+                if bytes.len() > chat_images::MAX_SOURCE_BYTES {
+                    return panel.session.warning("The image is too large to attach.");
+                }
+                match gdk::Texture::from_bytes(&bytes) {
+                    Ok(texture) => panel.stage(texture, &name),
+                    Err(_) => panel.session.warning("That file is not a picture that can be attached."),
+                }
+            });
+        }
+    });
     focus.connect_contains_focus_notify({
         let panel = Rc::downgrade(&panel);
         move |_| {
@@ -1439,6 +1589,42 @@ mod tests {
             Some(Item::Notice { text, .. }) => assert!(text.contains("/new") && text.contains("/help"), "the note lists the commands"),
             other => panic!("expected a notice, got {other:?}"),
         }
+    }
+
+    #[gtk::test]
+    fn a_picture_on_the_clipboard_is_attached_with_ctrl_v_and_can_be_taken_off() {
+        use crate::assistant::session::gate_tests::{Fixture, retitle};
+        adw::init().unwrap();
+        crate::icons::register();
+        let fixture = Fixture::on(glib::MainContext::default(), vec![retitle(1, "A")]);
+        let panel = build(fixture.session.clone(), Rc::new(|| {}), Rc::new(|| {}), &super::Chrome::new());
+        let window = gtk::Window::new();
+        window.set_child(Some(&panel));
+        window.set_default_size(super::super::dock::OPEN_WIDTH, 760);
+        window.present();
+        settle();
+        let input = shown::<gtk::TextView>(&panel).pop().unwrap();
+        let texture = gdk::MemoryTexture::new(2, 2, gdk::MemoryFormat::R8g8b8a8, &glib::Bytes::from_owned(vec![255u8; 16]), 8);
+        input.clipboard().set_texture(&texture);
+        settle();
+        let controllers = input.observe_controllers();
+        let stopped = (0..controllers.n_items())
+            .filter_map(|index| controllers.item(index).and_downcast::<gtk::EventControllerKey>())
+            .filter(|keys| keys.propagation_phase() == gtk::PropagationPhase::Capture)
+            .any(|keys| keys.emit_by_name::<bool>("key-pressed", &[&gtk::glib::translate::IntoGlib::into_glib(gdk::Key::v), &0u32, &gdk::ModifierType::CONTROL_MASK]));
+        assert!(stopped, "Ctrl+V takes the picture");
+        for _ in 0..50 {
+            settle();
+            if !shown::<gtk::Picture>(&panel).is_empty() {
+                break;
+            }
+        }
+        let pictures = shown::<gtk::Picture>(&panel);
+        assert_eq!(pictures.len(), 1, "the picture is shown above the text");
+        let remove = shown::<gtk::Button>(&panel).into_iter().find(|button| button.tooltip_text().is_some_and(|text| text == "Take this image off the message")).unwrap();
+        remove.emit_clicked();
+        settle();
+        assert!(shown::<gtk::Picture>(&panel).is_empty(), "taking it off removes it");
     }
 
     #[gtk::test]

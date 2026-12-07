@@ -42,7 +42,7 @@ pub(super) fn shown(value: &Value) -> String {
 /// What is wrong with a layout, counted, so that a change can be judged by what it adds.
 fn problems(report: &OpenReportState, layout: &PageLayoutV1) -> BTreeMap<(String, String), usize> {
     let queries: Vec<uuid::Uuid> = report.report.queries_for_storage().iter().map(|query| query.query_uuid).collect();
-    let mut found = validate_page_layout_with_references(layout, &report.report.assets, &queries);
+    let mut found = validate_page_layout_with_references(layout, &report.report.assets, &report.report.attachments, &queries);
     found.extend(validate_report_for_save(&Some(layout.clone()), &report.report.attachments));
     let mut counted = BTreeMap::new();
     for problem in found {

@@ -100,7 +100,9 @@ pub(crate) fn offer(app: &dyn AppAccess, tool: &str, input: &Value) -> Offer {
     let report = || input["report_id"].as_u64().map(|id| vec![Thing::Report(id)]);
     let text = |key: &str| input[key].as_str().map(str::to_owned);
     let wanted: Option<(Gate, Vec<Thing>)> = match tool {
-        "create_page_set" | "edit_page_set" | "add_widgets" | "edit_widgets" | "delete_widgets" => report().map(|things| (Gate::PageLayout, things)),
+        "create_page_set" | "edit_page_set" | "add_widgets" | "edit_widgets" | "delete_widgets" | "use_attached_image" => {
+            report().map(|things| (Gate::PageLayout, things))
+        }
         "edit_report" | "create_prompt" | "edit_prompt" | "delete_prompt" | "delete_query" | "delete_page_set" => {
             report().map(|things| (Gate::ReportEdits, things))
         }
