@@ -345,7 +345,7 @@ fn stopping_cancels_the_report_runs_the_assistant_started() {
 fn an_attached_image_is_named_to_the_user_given_to_the_model_by_id_and_deleted_with_its_conversation() {
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\nbytes";
     let fixture = Fixture::scripted(glib::MainContext::new(), vec![Step::text("Hello")]);
-    let image = fixture.within(|session| session.add_image("logo.png", PNG, 2, 3)).unwrap();
+    let image = fixture.within(|session| session.add_image("logo.png", "original", PNG, 2, 3)).unwrap();
     fixture.within(|session| assert!(session.send_with("look at this", std::slice::from_ref(&image))));
     fixture.rest();
     let shown: Vec<String> = fixture.within(|session| {

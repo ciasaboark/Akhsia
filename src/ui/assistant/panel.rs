@@ -451,14 +451,16 @@ impl Panel {
     }
 
     /// Adds a picture to the message being written, once it is kept in the chat's store.
-    fn stage(self: &Rc<Self>, texture: gdk::Texture, name: &str) {
+    /// `source` is the hash of the file the picture came from; a picture with no file is its own source.
+    fn stage(self: &Rc<Self>, texture: gdk::Texture, name: &str, source: Option<String>) {
         if self.staged.borrow().len() >= chat_images::MAX_PER_MESSAGE {
             self.session.warning(format!("A message can carry up to {} images.", chat_images::MAX_PER_MESSAGE));
             return;
         }
         let png = texture.save_to_png_bytes().to_vec();
         let (width, height) = (texture.width().max(0) as u32, texture.height().max(0) as u32);
-        match self.session.add_image(name, &png, width, height) {
+        let source = source.unwrap_or_else(|| crate::image_support::image_source_hash(&png));
+        match self.session.add_image(name, &source, &png, width, height) {
             Ok(image) => {
                 self.staged.borrow_mut().push(Staged { image, picture: texture });
                 self.show_staged();
@@ -517,7 +519,7 @@ impl Panel {
             if let Ok(Some(texture)) = clipboard.read_texture_future().await
                 && let Some(panel) = weak.upgrade()
             {
-                panel.stage(texture, "pasted image.png");
+                panel.stage(texture, "pasted image.png", None);
             }
         });
         true
@@ -1053,7 +1055,7 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
                     return panel.session.warning("The image is too large to attach.");
                 }
                 match gdk::Texture::from_bytes(&bytes) {
-                    Ok(texture) => panel.stage(texture, &name),
+                    Ok(texture) => panel.stage(texture, &name, Some(crate::image_support::image_source_hash(&bytes))),
                     Err(_) => panel.session.warning("That file is not a picture that can be attached."),
                 }
             });

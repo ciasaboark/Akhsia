@@ -20,6 +20,79 @@ pub(crate) const PRESET_MEDIUM: f64 = LETTER_PAGE_WIDTH_POINTS / 4.0;
 pub(crate) const PRESET_LARGE: f64 = LETTER_PAGE_WIDTH_POINTS / 2.0;
 pub(crate) const PRESET_XLARGE: f64 = LETTER_PAGE_WIDTH_POINTS;
 
+/// The most pixels a copy may have in total: a 4K frame, 3840 by 2160. Either side may be as long as that allows.
+pub(crate) const MAX_COPY_PIXELS: u64 = 3840 * 2160;
+/// The most a stored copy may be, once it is encoded.
+pub(crate) const MAX_COPY_BYTES: usize = 20 * 1024 * 1024;
+
+/// The format a copy of a picture is stored in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CopyFormat {
+    /// The PNG exactly as the user attached it.
+    AsIs,
+    WebpLossless,
+    /// Lossy WebP at a quality from 1 to 100.
+    WebpLossy(u8),
+}
+
+/// A copy of a picture, as a report would store it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct RenderedCopy {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) mime_type: &'static str,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+}
+
+/// Makes the copy of a PNG that a report would hold: the PNG as it is, or re-encoded as WebP, at its own size or resized
+/// to `size`. A copy kept as it is cannot be resized.
+pub(crate) fn render_copy(png: &[u8], format: CopyFormat, size: Option<(u32, u32)>) -> Result<RenderedCopy, String> {
+    if !png.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Err(String::from("Only PNG pictures can be copied from the chat."));
+    }
+    let decoded = decode_image_bytes(png, "image/png", None)?;
+    let (width, height) = size.unwrap_or((decoded.width, decoded.height));
+    if width == 0 || height == 0 {
+        return Err(String::from("A picture needs a width and a height of at least 1 pixel."));
+    }
+    if u64::from(width) * u64::from(height) > MAX_COPY_PIXELS {
+        return Err(format!(
+            "{width}x{height} is {} pixels, more than the 3840x2160 (8,294,400 pixels) a picture may have.",
+            u64::from(width) * u64::from(height)
+        ));
+    }
+    let resized = (width, height) != (decoded.width, decoded.height);
+    let rendered = match format {
+        CopyFormat::AsIs => {
+            if resized {
+                return Err(String::from("A picture kept as it is cannot be resized. Choose a WebP format to resize it."));
+            }
+            RenderedCopy { bytes: png.to_vec(), mime_type: "image/png", width, height }
+        }
+        CopyFormat::WebpLossless | CopyFormat::WebpLossy(_) => {
+            let rgba = if resized {
+                let source = RgbaImage::from_raw(decoded.width, decoded.height, decoded.rgba)
+                    .ok_or_else(|| String::from("The picture's pixels could not be read."))?;
+                image::DynamicImage::ImageRgba8(source)
+                    .resize_exact(width, height, image::imageops::FilterType::Lanczos3)
+                    .to_rgba8()
+                    .into_raw()
+            } else {
+                decoded.rgba
+            };
+            let quality = match format {
+                CopyFormat::WebpLossy(quality) => Some(quality),
+                _ => None,
+            };
+            RenderedCopy { bytes: encode_webp(&rgba, width, height, quality)?, mime_type: WEBP_MIME_TYPE, width, height }
+        }
+    };
+    if rendered.bytes.len() > MAX_COPY_BYTES {
+        return Err(String::from("The picture would be larger than 20 MB once encoded. Make it smaller or use a lossy format."));
+    }
+    Ok(rendered)
+}
+
 /// The key an embedded copy is stored under: the hash of the original file and the size the copy has. The format and
 /// quality are not part of it, so a copy at the same size replaces the one a report already holds, and a copy at another
 /// size is a separate copy.
@@ -598,6 +671,44 @@ pub(crate) fn svg_has_external_references(bytes: &[u8]) -> Result<bool, String> 
 
 #[cfg(test)]
 mod tests {
+    fn test_png(width: u32, height: u32) -> Vec<u8> {
+        let image = image::RgbaImage::from_pixel(width, height, image::Rgba([200, 30, 30, 255]));
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(image).write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        bytes.into_inner()
+    }
+
+    #[test]
+    fn a_copy_kept_as_it_is_is_the_png_unchanged() {
+        let png = test_png(40, 30);
+        let copy = render_copy(&png, CopyFormat::AsIs, None).unwrap();
+        assert_eq!((copy.bytes.as_slice(), copy.mime_type, copy.width, copy.height), (png.as_slice(), "image/png", 40, 30));
+        assert!(render_copy(&png, CopyFormat::AsIs, Some((20, 15))).is_err(), "a copy kept as it is is not resized");
+    }
+
+    #[test]
+    fn a_copy_re_encoded_as_webp_has_the_size_asked_for() {
+        let png = test_png(40, 30);
+        let lossless = render_copy(&png, CopyFormat::WebpLossless, Some((80, 60))).unwrap();
+        assert_eq!((lossless.mime_type, lossless.width, lossless.height), (WEBP_MIME_TYPE, 80, 60));
+        let decoded = decode_image_bytes(&lossless.bytes, WEBP_MIME_TYPE, None).unwrap();
+        assert_eq!((decoded.width, decoded.height), (80, 60));
+        let lossy = render_copy(&png, CopyFormat::WebpLossy(DEFAULT_LOSSY_QUALITY), None).unwrap();
+        assert_eq!((lossy.width, lossy.height), (40, 30));
+        assert!(webp_is_lossy(&lossy.bytes) && !webp_is_lossy(&lossless.bytes));
+    }
+
+    #[test]
+    fn a_copy_may_not_have_more_than_4k_pixels_or_be_something_other_than_a_png() {
+        let png = test_png(4, 4);
+        assert!(render_copy(&png, CopyFormat::WebpLossless, Some((3840, 2160))).is_ok());
+        assert!(render_copy(&png, CopyFormat::WebpLossless, Some((3841, 2160))).is_err());
+        assert!(render_copy(&png, CopyFormat::WebpLossless, Some((10_000, 800))).is_ok(), "a wide shape is fine while its total is within 4K");
+        assert!(render_copy(&png, CopyFormat::WebpLossless, Some((10_000, 900))).is_err(), "but not when the total is over 4K");
+        assert!(render_copy(&png, CopyFormat::WebpLossless, Some((0, 10))).is_err());
+        assert!(render_copy(b"GIF89a", CopyFormat::AsIs, None).is_err());
+    }
+
     #[test]
     fn an_embedded_copy_is_identified_by_its_original_file_and_its_size() {
         let original = image_source_hash(b"original bytes");

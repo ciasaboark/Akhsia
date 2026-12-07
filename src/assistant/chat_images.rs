@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 
 /// How long an attached image is kept: a day.
 pub(crate) const RETENTION_MS: i64 = 24 * 60 * 60 * 1000;
-/// The most that one image may be, once it is a PNG.
-pub(crate) const MAX_BYTES: usize = 8 * 1024 * 1024;
+/// The most that one image may be, once it is a PNG. The same limit as a copy stored in a report.
+pub(crate) const MAX_BYTES: usize = crate::image_support::MAX_COPY_BYTES;
 /// The most images that one message may carry.
 pub(crate) const MAX_PER_MESSAGE: usize = 4;
 /// The most that a file may be when it is picked, before it is decoded.
@@ -26,6 +26,9 @@ pub(crate) struct ChatImage {
     pub(crate) conversation: String,
     /// The file name it had, or a name given when it was pasted.
     pub(crate) name: String,
+    /// The hash of the file it came from, before it was made into a PNG. A pasted picture has no file, so its PNG is the source.
+    #[serde(default)]
+    pub(crate) source_file_hash: String,
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(crate) created_ms: i64,
@@ -48,7 +51,7 @@ impl ChatImages {
     }
 
     /// Keeps a PNG attached to `conversation`, and returns what was kept. The image's name is only its last part.
-    pub(crate) fn add(&self, conversation: &str, name: &str, png: &[u8], width: u32, height: u32, now_ms: i64) -> Result<ChatImage, String> {
+    pub(crate) fn add(&self, conversation: &str, name: &str, source_file_hash: &str, png: &[u8], width: u32, height: u32, now_ms: i64) -> Result<ChatImage, String> {
         if png.len() > MAX_BYTES {
             return Err(String::from("The image is too large to attach."));
         }
@@ -57,6 +60,7 @@ impl ChatImages {
             id: uuid::Uuid::new_v4().to_string(),
             conversation: conversation.to_owned(),
             name: short_name(name),
+            source_file_hash: source_file_hash.to_owned(),
             width,
             height,
             created_ms: now_ms,
@@ -158,7 +162,7 @@ pub(crate) fn model_text(text: &str, images: &[ChatImage]) -> String {
     if !message.is_empty() {
         message.push_str("\n\n");
     }
-    message.push_str("The user attached these images. Look at one with view_attached_image, and put one into a report with use_attached_image:\n");
+    message.push_str("The user attached these images. Look at one with view_attached_image, and put one into a report with add_attached_image:\n");
     for image in images {
         message.push_str(&format!("- \"{}\" (attachment_id {}, {}x{})\n", image.name, image.id, image.width, image.height));
     }
@@ -198,7 +202,7 @@ mod tests {
     fn an_added_image_can_be_read_back_with_its_name_and_size() {
         let folder = Folder::new("read");
         let images = ChatImages::new(folder.0.clone());
-        let added = images.add("c1", "logo.png", PNG, 120, 40, 1_000).unwrap();
+        let added = images.add("c1", "logo.png", "source", PNG, 120, 40, 1_000).unwrap();
         assert_eq!((added.name.as_str(), added.width, added.height), ("logo.png", 120, 40));
         assert_eq!(images.info(&added.id).unwrap(), added);
         assert_eq!(images.png(&added.id).unwrap(), PNG);
@@ -208,14 +212,14 @@ mod tests {
     fn a_name_is_only_its_last_part() {
         let folder = Folder::new("names");
         let images = ChatImages::new(folder.0.clone());
-        let added = images.add("c1", "../../etc/passwd", PNG, 1, 1, 0).unwrap();
+        let added = images.add("c1", "../../etc/passwd", "source", PNG, 1, 1, 0).unwrap();
         assert_eq!(added.name, "passwd");
-        assert_eq!(images.add("c1", "   ", PNG, 1, 1, 0).unwrap().name, "image.png");
+        assert_eq!(images.add("c1", "   ", "source", PNG, 1, 1, 0).unwrap().name, "image.png");
     }
 
     #[test]
     fn the_message_names_the_images_for_the_user_and_gives_their_ids_to_the_model() {
-        let image = ChatImage { id: "3f0c1a2e-0000-4000-8000-000000000001".into(), conversation: "c".into(), name: "logo.png".into(), width: 120, height: 40, created_ms: 0 };
+        let image = ChatImage { id: "3f0c1a2e-0000-4000-8000-000000000001".into(), conversation: "c".into(), name: "logo.png".into(), source_file_hash: "source".into(), width: 120, height: 40, created_ms: 0 };
         assert_eq!(shown_text("use it", std::slice::from_ref(&image)), "use it\n[image: logo.png]");
         let model = model_text("use it", std::slice::from_ref(&image));
         assert!(model.starts_with("use it\n\nThe user attached") && model.contains("attachment_id 3f0c1a2e-0000-4000-8000-000000000001, 120x40"));
@@ -238,15 +242,15 @@ mod tests {
         let folder = Folder::new("large");
         let images = ChatImages::new(folder.0.clone());
         let big = vec![0u8; MAX_BYTES + 1];
-        assert!(images.add("c1", "big.png", &big, 1, 1, 0).is_err());
+        assert!(images.add("c1", "big.png", "source", &big, 1, 1, 0).is_err());
     }
 
     #[test]
     fn images_older_than_the_retention_are_deleted_and_newer_ones_are_kept() {
         let folder = Folder::new("retention");
         let images = ChatImages::new(folder.0.clone());
-        let old = images.add("c1", "old.png", PNG, 1, 1, 0).unwrap();
-        let new = images.add("c1", "new.png", PNG, 1, 1, RETENTION_MS).unwrap();
+        let old = images.add("c1", "old.png", "source", PNG, 1, 1, 0).unwrap();
+        let new = images.add("c1", "new.png", "source", PNG, 1, 1, RETENTION_MS).unwrap();
         assert_eq!(images.purge_before(RETENTION_MS), 1);
         assert!(images.info(&old.id).is_err() && images.png(&old.id).is_err());
         assert!(images.info(&new.id).is_ok());
@@ -256,8 +260,8 @@ mod tests {
     fn ending_a_conversation_deletes_its_images_only() {
         let folder = Folder::new("conversation");
         let images = ChatImages::new(folder.0.clone());
-        let ended = images.add("old", "a.png", PNG, 1, 1, 0).unwrap();
-        let kept = images.add("new", "b.png", PNG, 1, 1, 0).unwrap();
+        let ended = images.add("old", "a.png", "source", PNG, 1, 1, 0).unwrap();
+        let kept = images.add("new", "b.png", "source", PNG, 1, 1, 0).unwrap();
         assert_eq!(images.purge_conversation("old"), 1);
         assert!(images.png(&ended.id).is_err());
         assert!(images.png(&kept.id).is_ok());
@@ -267,7 +271,7 @@ mod tests {
     fn a_picture_without_its_record_is_removed_when_purging() {
         let folder = Folder::new("orphan");
         let images = ChatImages::new(folder.0.clone());
-        let added = images.add("c1", "a.png", PNG, 1, 1, 0).unwrap();
+        let added = images.add("c1", "a.png", "source", PNG, 1, 1, 0).unwrap();
         std::fs::remove_file(folder.0.join(format!("{}.json", added.id))).unwrap();
         images.purge_before(0);
         assert!(!folder.0.join(format!("{}.png", added.id)).exists());

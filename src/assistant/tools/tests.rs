@@ -753,7 +753,7 @@ fn every_tool_of_the_design_exists() {
         get_result_columns inspect_redacted_page summarize_results read_results inspect_rendered_page run_report export_report \
         list_connections get_connection browse_database_schema test_connection create_connection edit_connection delete_connection \
         list_templates get_template create_template edit_template delete_template list_jobs get_job create_job edit_job delete_job run_job \
-        list_setting_keys link_to_setting link_to_ai_tool link_to_screen get_settings edit_settings view_attached_image use_attached_image";
+        list_setting_keys link_to_setting link_to_ai_tool link_to_screen get_settings edit_settings view_attached_image add_attached_image list_attached_images remove_attached_image test_add_attached_image";
     let catalog = catalog();
     let mut there: Vec<String> = catalog.registry.specs().iter().map(|spec| spec.name.to_string()).collect();
     let mut wanted: Vec<String> = design.split_whitespace().map(str::to_owned).collect();
@@ -764,7 +764,8 @@ fn every_tool_of_the_design_exists() {
 
 /// Which gate each tool that asks may go through. A new tool fails this until someone decides, and until then it is
 /// asked about every time.
-const GATED: [(&str, Option<Gate>); 37] = [
+const GATED: [(&str, Option<Gate>); 38] = [
+    ("add_attached_image", Some(Gate::PageLayout)),
     ("add_widgets", Some(Gate::PageLayout)),
     ("browse_database_schema", None),
     ("create_connection", None),
@@ -796,12 +797,12 @@ const GATED: [(&str, Option<Gate>); 37] = [
     ("get_settings", Some(Gate::ReadSettings)),
     ("inspect_rendered_page", Some(Gate::ViewData)),
     ("read_results", Some(Gate::ViewData)),
+    ("remove_attached_image", Some(Gate::PageLayout)),
     ("run_job", None),
     ("run_report", Some(Gate::RunReport)),
     ("save_report", None),
     ("summarize_results", Some(Gate::ViewData)),
     ("test_connection", Some(Gate::TestConnection)),
-    ("use_attached_image", Some(Gate::PageLayout)),
 ];
 
 /// A bench with a connection, a template and a job, and arguments that name things that exist.
@@ -973,9 +974,17 @@ fn the_request_to_browse_names_the_tables_asked_for() {
 /// Puts an image in the chat's store, as if the user had attached it, and returns its id.
 fn attach(bench: &mut Bench, name: &str) -> String {
     let id = uuid::Uuid::new_v4().to_string();
-    let image = crate::assistant::chat_images::ChatImage { id: id.clone(), conversation: String::from("c1"), name: name.to_owned(), width: 2, height: 3, created_ms: 0 };
-    bench.app.chat_images.insert(id.clone(), (image, b"\x89PNG\r\n\x1a\nbytes".to_vec()));
+    let image = crate::assistant::chat_images::ChatImage { id: id.clone(), conversation: String::from("c1"), name: name.to_owned(), source_file_hash: String::from("original"), width: 2, height: 3, created_ms: 0 };
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(2, 3, image::Rgba([10, 120, 200, 255]))).write_to(&mut png, image::ImageFormat::Png).unwrap();
+    bench.app.chat_images.insert(id.clone(), (image, png.into_inner()));
     id
+}
+
+/// The attachment hash and the widget ids that a successful call reported.
+fn reported(executed: &Executed) -> Value {
+    let Execution::Done { content, .. } = &executed.execution else { panic!("{:?}", executed.execution) };
+    serde_json::from_str(content).unwrap()
 }
 
 #[test]
@@ -987,20 +996,104 @@ fn an_attached_image_is_shown_to_the_assistant_and_put_into_a_page_set_as_an_emb
     let Execution::Done { content, images } = bench.execute("view_attached_image", &json!({"attachment_id": id}), &Value::Null).execution else { panic!() };
     assert!(images[0].starts_with(b"\x89PNG") && content.contains("logo.png"), "{content}");
 
-    let imported = bench.approved("use_attached_image", json!({"report_id": 1, "attachment_id": id}));
-    let Execution::Done { content, .. } = imported.execution.clone() else { panic!() };
-    let hash = serde_json::from_str::<Value>(&content).unwrap()["attachment_hash"].as_str().unwrap().to_owned();
-    let changes = changed(imported);
-    let attachments = &bench.app.state.loaded_reports[0].report.attachments.attachments;
-    assert!(attachments.get(&hash).is_some_and(|attachment| attachment.data_base64.len() > 0 && attachment.mime_type == "image/png"));
+    let added = bench.approved("add_attached_image", json!({"report_id": 1, "attachment_id": id, "format": "webp_lossless", "width": 4, "height": 6}));
+    let hash = reported(&added)["attachment_hash"].as_str().unwrap().to_owned();
+    let changes = changed(added);
+    let attachment = &bench.app.state.loaded_reports[0].report.attachments.attachments[&hash];
+    assert_eq!((attachment.mime_type.as_str(), attachment.width, attachment.height), ("image/webp", Some(4), Some(6)));
+    assert_eq!(attachment.source_file_hash.as_deref(), Some("original"), "the original file is recorded");
 
     let frame = json!({"x": {"value": 36, "unit": "pt"}, "y": {"value": 400, "unit": "pt"}, "width": {"value": 200, "unit": "pt"}, "height": {"value": 60, "unit": "pt"}});
     let config = json!({"source": {"source_type": "embedded", "attachment_hash": hash}, "fit_mode": "contain", "opacity_percent": 100, "background_color": "#ffffff"});
     changed(bench.approved("add_widgets", json!({"report_id": 1, "page_set_id": set, "widgets": [{"type": "image_frame", "frame": frame, "config": config}]})));
-    assert!(bench.app.state.loaded_reports[0].report.page_layout.is_some());
 
     reverted(&mut bench, &changes);
-    assert!(!bench.app.state.loaded_reports[0].report.attachments.attachments.contains_key(&hash), "taking the import back removes the picture");
+    assert!(!bench.app.state.loaded_reports[0].report.attachments.attachments.contains_key(&hash), "taking the addition back removes the picture");
+}
+
+#[test]
+fn the_same_copy_is_refused_as_unchanged_and_another_size_is_kept_alongside() {
+    let mut bench = Bench::new();
+    let id = attach(&mut bench, "logo.png");
+    let first = bench.approved("add_attached_image", json!({"report_id": 1, "attachment_id": id, "format": "as_is"}));
+    let first_hash = reported(&first)["attachment_hash"].as_str().unwrap().to_owned();
+    changed(first);
+    let again = bench.prepare("add_attached_image", &json!({"report_id": 1, "attachment_id": id, "format": "as_is"}));
+    assert!(again.unwrap_err().contains("Nothing was changed"), "an identical copy is not added again");
+    let smaller = bench.approved("add_attached_image", json!({"report_id": 1, "attachment_id": id, "format": "webp_lossless", "width": 1, "height": 1}));
+    assert!(!reported(&smaller)["replaced"].as_bool().unwrap());
+    changed(smaller);
+    let attachments = &bench.app.state.loaded_reports[0].report.attachments.attachments;
+    assert!(attachments.contains_key(&first_hash) && attachments.len() == 2, "a copy at another size is kept alongside");
+}
+
+#[test]
+fn a_copy_at_the_same_size_replaces_the_one_there_and_says_so() {
+    let mut bench = Bench::new();
+    let id = attach(&mut bench, "logo.png");
+    let first = bench.approved("add_attached_image", json!({"report_id": 1, "attachment_id": id, "format": "as_is"}));
+    let hash = reported(&first)["attachment_hash"].as_str().unwrap().to_owned();
+    changed(first);
+    let prepared = bench.prepare("add_attached_image", &json!({"report_id": 1, "attachment_id": id, "format": "webp_lossy", "quality": 60})).unwrap();
+    let preview = format!("{:?}", prepared.preview);
+    assert!(preview.contains("replaces"), "the approval says what is replaced: {preview}");
+    let replaced = bench.approved("add_attached_image", json!({"report_id": 1, "attachment_id": id, "format": "webp_lossy", "quality": 60}));
+    assert_eq!(reported(&replaced)["attachment_hash"].as_str().unwrap(), hash, "the same size keeps the same key");
+    assert!(reported(&replaced)["replaced"].as_bool().unwrap());
+    changed(replaced);
+    assert_eq!(bench.app.state.loaded_reports[0].report.attachments.attachments[&hash].mime_type, "image/webp");
+}
+
+#[test]
+fn a_picture_that_a_widget_uses_is_not_removed_until_the_widget_is_gone() {
+    let mut bench = Bench::new();
+    let id = attach(&mut bench, "logo.png");
+    let set = bench.run("list_page_sets", json!({"report_id": 1})).unwrap()["page_sets"][0]["page_set_id"].as_str().unwrap().to_owned();
+    let added = bench.approved("add_attached_image", json!({"report_id": 1, "attachment_id": id, "format": "as_is"}));
+    let hash = reported(&added)["attachment_hash"].as_str().unwrap().to_owned();
+    changed(added);
+    let frame = json!({"x": {"value": 36, "unit": "pt"}, "y": {"value": 400, "unit": "pt"}, "width": {"value": 200, "unit": "pt"}, "height": {"value": 60, "unit": "pt"}});
+    let config = json!({"source": {"source_type": "embedded", "attachment_hash": hash}, "fit_mode": "contain", "opacity_percent": 100, "background_color": "#ffffff"});
+    let placed = bench.approved("add_widgets", json!({"report_id": 1, "page_set_id": set, "widgets": [{"type": "image_frame", "frame": frame, "config": config}]}));
+    let widget = reported(&placed)["added_widget_ids"][0].as_str().unwrap().to_owned();
+    changed(placed);
+
+    let refused = bench.prepare("remove_attached_image", &json!({"report_id": 1, "attachment_hash": hash})).unwrap_err();
+    assert!(refused.contains(&widget) && refused.contains("was refused") && refused.contains("not denied by the user"), "{refused}");
+    assert!(refused.contains("Abandon"), "the remedies are given");
+
+    changed(bench.approved("delete_widgets", json!({"report_id": 1, "page_set_id": set, "widget_ids": [widget]})));
+    changed(bench.approved("remove_attached_image", json!({"report_id": 1, "attachment_hash": hash})));
+    assert!(!bench.app.state.loaded_reports[0].report.attachments.attachments.contains_key(&hash));
+}
+
+#[test]
+fn listing_pictures_shows_embedded_copies_and_their_uses_without_changing_anything() {
+    let mut bench = Bench::new();
+    let id = attach(&mut bench, "logo.png");
+    let added = bench.approved("add_attached_image", json!({"report_id": 1, "attachment_id": id, "format": "as_is"}));
+    let hash = reported(&added)["attachment_hash"].as_str().unwrap().to_owned();
+    changed(added);
+    let listed = bench.run("list_attached_images", json!({"report_id": 1})).unwrap();
+    let picture = &listed["pictures"][0];
+    assert_eq!((picture["source"].as_str(), picture["attachment_hash"].as_str()), (Some("embedded"), Some(hash.as_str())));
+    assert_eq!((picture["width"].as_u64(), picture["source_file_known"].as_bool()), (Some(2), Some(true)));
+    assert_eq!(picture["used_by"], json!([]), "nothing uses it yet");
+}
+
+#[test]
+fn a_copy_is_sized_on_request_and_its_size_is_checked_without_adding_it() {
+    let mut bench = Bench::new();
+    let id = attach(&mut bench, "logo.png");
+    let sized = bench.run("test_add_attached_image", json!({"attachment_id": id, "format": "webp_lossy", "width": 4})).unwrap();
+    assert_eq!((sized["width"].as_u64(), sized["height"].as_u64()), (Some(4), Some(6)), "one side alone keeps the aspect ratio");
+    assert_eq!(sized["before_bytes"].as_u64(), Some(bench.app.chat_images[&id].1.len() as u64));
+    assert!(bench.app.state.loaded_reports[0].report.attachments.attachments.is_empty(), "nothing is added by testing");
+    assert!(bench.run("test_add_attached_image", json!({"attachment_id": id, "format": "as_is", "width": 4})).is_err());
+    assert!(bench.run("test_add_attached_image", json!({"attachment_id": id, "format": "webp_lossless", "quality": 90})).is_err(), "a quality is only for lossy");
+    assert!(bench.run("test_add_attached_image", json!({"attachment_id": id, "format": "webp_lossy", "quality": 0})).is_err());
+    assert!(bench.run("test_add_attached_image", json!({"attachment_id": id, "format": "gif"})).is_err());
+    assert!(bench.run("test_add_attached_image", json!({"attachment_id": id, "format": "webp_lossless", "width": 4000, "height": 2200})).is_err(), "more than 4K pixels");
 }
 
 #[test]
@@ -1008,5 +1101,5 @@ fn an_image_that_is_not_in_the_chat_is_refused() {
     let mut bench = Bench::new();
     assert!(bench.run("view_attached_image", json!({"attachment_id": "../application.sqlite"})).is_err());
     assert!(bench.run("view_attached_image", json!({"attachment_id": uuid::Uuid::new_v4().to_string()})).is_err());
-    assert!(bench.prepare("use_attached_image", &json!({"report_id": 1, "attachment_id": "missing"})).is_err());
+    assert!(bench.prepare("add_attached_image", &json!({"report_id": 1, "attachment_id": "missing", "format": "as_is"})).is_err());
 }

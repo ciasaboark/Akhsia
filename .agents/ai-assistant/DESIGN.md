@@ -183,9 +183,17 @@ pictures are accepted; they are decoded and kept as PNG, at most 8 MB each and f
 - The user sees the file name. The model is given the id and the size, and looks at the picture with
   `view_attached_image`, whose result carries the PNG like any picture a tool returns. This is not gated, because the
   user attached the picture to this conversation.
-- `use_attached_image` copies the picture into the report as an embedded attachment, keyed by its content hash. It is
-  planned and approved like the other page layout edits (the page layout gate), and taking the change back removes the
-  attachment. A picture is never linked to a file. `add_widgets` then places an `image_frame` that uses that hash.
+- `add_attached_image` puts a copy of an attached picture into the report, as the PNG as it is, lossless WebP, or lossy
+  WebP (quality 80 unless asked). The copy may be resized, and the total may not exceed 3840x2160 pixels. A copy is
+  identified by the original file's hash and its width and height, so adding one at a size the report already has
+  replaces that copy, and an identical copy is refused as unchanged. It is planned and approved like the other page
+  layout edits (the page layout gate).
+- `remove_attached_image` removes an embedded picture. It is refused, before any approval, while a widget uses the
+  picture; the refusal lists the widgets and the three remedies, and says it was not denied by the user.
+- `list_attached_images` lists the report's embedded pictures, with their hash, type, size, and widgets that use them,
+  and the linked files its image frames point to (without a size, since linked files are not read).
+- `test_add_attached_image` reports the sizes a copy would have, without changing anything.
+- Linked pictures are never compared with embedded copies.
 
 ## 8. Token limits
 

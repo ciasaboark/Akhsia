@@ -709,9 +709,9 @@ impl ChatSession {
     }
 
     /// Keeps an image the user attached to the chat, in this conversation. Returns what was kept.
-    pub(crate) fn add_image(&self, name: &str, png: &[u8], width: u32, height: u32) -> Result<ChatImage, String> {
+    pub(crate) fn add_image(&self, name: &str, source_file_hash: &str, png: &[u8], width: u32, height: u32) -> Result<ChatImage, String> {
         let conversation = self.state.borrow().conversation.clone();
-        self.service.images().add(&conversation, name, png, width, height, now_millis())
+        self.service.images().add(&conversation, name, source_file_hash, png, width, height, now_millis())
     }
 
     /// Sends a message with the images the user attached to it, and runs the turn it starts. Returns whether it was sent.
