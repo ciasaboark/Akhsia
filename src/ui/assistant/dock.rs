@@ -31,10 +31,28 @@ pub(crate) struct PanelPlacement {
     pub(crate) remember: Rc<dyn Fn(AssistantPlacement)>,
 }
 
+/// The folder the chat's + button last attached a file from, and how a new one is kept for the next start.
+#[derive(Clone)]
+pub(crate) struct AttachFolder {
+    /// The folder the picker starts in, or none to start from the home folder.
+    pub(crate) remembered: Rc<RefCell<Option<String>>>,
+    /// Called with each file the user attaches from, so that its folder is saved.
+    pub(crate) remember: Rc<dyn Fn(std::path::PathBuf)>,
+}
+
+impl AttachFolder {
+    /// A folder that is not remembered: the picker starts in the home folder, and a choice is not kept.
+    #[cfg(test)]
+    pub(crate) fn none() -> Self {
+        Self { remembered: Rc::default(), remember: Rc::new(|_| {}) }
+    }
+}
+
 struct Dock {
     service: AssistantService,
     toolbox: Rc<dyn Toolbox>,
     open_settings: Rc<dyn Fn()>,
+    attach_folder: AttachFolder,
     /// The main window.
     window: gtk::ApplicationWindow,
     /// The contents of the main window, with the docked panel beside them.
@@ -125,7 +143,7 @@ impl Dock {
                 }
             })
         };
-        let panel = super::panel::build(session.clone(), close, self.open_settings.clone(), &self.chrome);
+        let panel = super::panel::build(session.clone(), close, self.open_settings.clone(), self.attach_folder.clone(), &self.chrome);
         *self.session.borrow_mut() = Some(session);
         *self.panel.borrow_mut() = Some(panel);
     }
@@ -271,6 +289,7 @@ pub(crate) fn attach(
     content: &impl IsA<gtk::Widget>,
     widened: Rc<Cell<i32>>,
     open_settings: Rc<dyn Fn()>,
+    attach_folder: AttachFolder,
     placement: PanelPlacement,
 ) -> gtk::Widget {
     content.set_hexpand(true);
@@ -308,6 +327,7 @@ pub(crate) fn attach(
         service: service.clone(),
         toolbox,
         open_settings,
+        attach_folder,
         window: window.clone(),
         paned: paned.clone(),
         toggle: toggle.clone(),
@@ -436,7 +456,7 @@ mod tests {
         window.set_titlebar(Some(&header));
         let service = fixture.session.service().clone();
         let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        let docked = attach(&service, fixture.toolbox(), &window, &header, &content, Rc::default(), Rc::new(|| {}), PanelPlacement { initial: AssistantPlacement::Docked, remember: Rc::new(|_| {}) });
+        let docked = attach(&service, fixture.toolbox(), &window, &header, &content, Rc::default(), Rc::new(|| {}), AttachFolder::none(), PanelPlacement { initial: AssistantPlacement::Docked, remember: Rc::new(|_| {}) });
         window.set_child(Some(&docked));
         window.present();
         settle();
@@ -477,7 +497,7 @@ mod tests {
         window.set_titlebar(Some(&header));
         let service = fixture.session.service().clone();
         let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        let docked = attach(&service, fixture.toolbox(), &window, &header, &content, Rc::default(), Rc::new(|| {}), PanelPlacement { initial: AssistantPlacement::Docked, remember: Rc::new(|_| {}) });
+        let docked = attach(&service, fixture.toolbox(), &window, &header, &content, Rc::default(), Rc::new(|| {}), AttachFolder::none(), PanelPlacement { initial: AssistantPlacement::Docked, remember: Rc::new(|_| {}) });
         window.set_child(Some(&docked));
         window.present();
         settle();
@@ -545,7 +565,7 @@ mod tests {
                 Rc::new(move |placement| remembered.borrow_mut().push(placement))
             },
         };
-        let docked = attach(&service, fixture.toolbox(), &window, &header, &content, Rc::default(), Rc::new(|| {}), placement);
+        let docked = attach(&service, fixture.toolbox(), &window, &header, &content, Rc::default(), Rc::new(|| {}), AttachFolder::none(), placement);
         window.set_child(Some(&docked));
         window.present();
         settle();

@@ -464,6 +464,10 @@ pub(crate) struct FileSettings {
     pub(crate) last_import_report_dir: Option<String>,
     /// Last folder used by File -> Export.
     pub(crate) last_export_dir: Option<String>,
+    /// Last folder the chat's + button opened to add an image from. Kept apart from the other folders, so that the
+    /// assistant's picker starts where the user last attached a file.
+    #[serde(default)]
+    pub(crate) last_assistant_attach_dir: Option<String>,
 }
 
 impl Default for FileSettings {
@@ -473,6 +477,7 @@ impl Default for FileSettings {
             last_save_report_dir: None,
             last_import_report_dir: None,
             last_export_dir: None,
+            last_assistant_attach_dir: None,
         }
     }
 }
@@ -890,6 +895,9 @@ fn get_preference_value(settings: &AppSettings, key: &str) -> Option<PreferenceV
         "files.last_import_report_dir" => Some(PreferenceValue::OptionalString(
             settings.files.last_import_report_dir.clone(),
         )),
+        "files.last_assistant_attach_dir" => Some(PreferenceValue::OptionalString(
+            settings.files.last_assistant_attach_dir.clone(),
+        )),
         "files.last_export_dir" => Some(PreferenceValue::OptionalString(
             settings.files.last_export_dir.clone(),
         )),
@@ -1047,6 +1055,10 @@ fn apply_preference_value(
             settings.files.last_import_report_dir = value;
             Ok(())
         }
+        ("files.last_assistant_attach_dir", PreferenceValue::OptionalString(value)) => {
+            settings.files.last_assistant_attach_dir = value;
+            Ok(())
+        }
         ("files.last_export_dir", PreferenceValue::OptionalString(value)) => {
             settings.files.last_export_dir = value;
             Ok(())
@@ -1060,6 +1072,14 @@ pub(crate) fn resolve_export_dialog_initial_dir(saved_export_dir: Option<&str>) 
     saved_export_dir
         .and_then(|path| valid_absolute_directory_path(Path::new(path)))
         .or_else(|| glib::user_special_dir(UserDirectory::Documents))
+        .or_else(user_home_dir)
+}
+
+/// The folder the chat's + button starts in: the folder last attached from when it still exists, otherwise the user's
+/// home folder.
+pub(crate) fn resolve_assistant_attach_dir(saved_attach_dir: Option<&str>) -> Option<PathBuf> {
+    saved_attach_dir
+        .and_then(|path| valid_absolute_directory_path(Path::new(path)))
         .or_else(user_home_dir)
 }
 
@@ -1118,6 +1138,7 @@ fn is_known_preference_key(key: &str) -> bool {
             | "files.last_save_report_dir"
             | "files.last_import_report_dir"
             | "files.last_export_dir"
+            | "files.last_assistant_attach_dir"
     )
 }
 
@@ -1418,7 +1439,7 @@ mod tests {
         AppSettings, ColorPickerTab, ColorSettings, ColorSpaceSetting, ExportDialogSettings,
         ExportFormat, ExportPanelSettings, ExportSettingValue, NullDisplayMode, PreferenceStore,
         PreferenceValue, SavedColor, TableMinimapMode, TextStyleConfig,
-        resolve_export_dialog_initial_dir,
+        resolve_assistant_attach_dir, resolve_export_dialog_initial_dir,
     };
     use std::fs;
     use std::path::Path;
@@ -2000,5 +2021,15 @@ mod tests {
         assert_eq!(store.settings().reports.default_author.name, "Jane");
         assert_eq!(store.settings().formats.null_display, NullDisplayMode::Blank);
         assert_eq!(store.settings().formats.numbers, crate::formatting::NumberFormat::default());
+    }
+
+    /// The + button starts where the user last attached from, and from home when that folder has gone.
+    #[test]
+    fn the_chat_attach_folder_is_remembered_and_falls_back_to_home() {
+        let existing = std::env::temp_dir();
+        assert_eq!(resolve_assistant_attach_dir(Some(existing.to_str().unwrap())), Some(existing));
+        let gone = std::env::temp_dir().join(format!("akhsia-gone-{}", uuid::Uuid::new_v4()));
+        assert_eq!(resolve_assistant_attach_dir(Some(gone.to_str().unwrap())), super::user_home_dir());
+        assert_eq!(resolve_assistant_attach_dir(None), super::user_home_dir());
     }
 }

@@ -9,7 +9,7 @@ a failure could leave a gate open, or let the assistant do what was never approv
 
 * A setting, off by default. Switching it off removes every gate at once.
 * With it on, a request that could use a gate has a box "Allow for the next <n> minutes" above Deny and Allow, also in
-  the full view. It is ticked at startup; the next such request starts as the user last left it.
+  the full view. A change to the report says "Allow editing this report for the next <n> minutes" wherever it is asked. It is ticked at startup; the next such request starts as the user last left it.
 * Requests that are always asked never have the box.
 * Gates show as tags at the top of the chat with the time left, a draining background and a close button.
 * Gates, tools and times: see `docs/ai-assistant.md`, agreed with the user.

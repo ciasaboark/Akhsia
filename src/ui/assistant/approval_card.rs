@@ -610,7 +610,7 @@ mod tests {
 
         fn extra(&self) -> Extra {
             let ticked = self.ticked.clone();
-            Extra::Remember { label: "Allow for the next 10 minutes".into(), minutes: 10, covers: "Changes to Sales".into(), ticked: self.ticked.get(), changed: Rc::new(move |now| ticked.set(now)) }
+            Extra::Remember { label: "Allow editing this report for the next 10 minutes".into(), minutes: 10, covers: "Changes to Sales".into(), ticked: self.ticked.get(), changed: Rc::new(move |now| ticked.set(now)) }
         }
 
         fn card(&self, state: &ApprovalState, extra: &Extra) -> gtk::Box {
@@ -637,7 +637,7 @@ mod tests {
         let offering = Offering::new();
         let card = offering.card(&ApprovalState::Pending, &offering.extra());
         let tick = ticking(&card).unwrap();
-        assert!(tick.is_active() && tick.label().unwrap() == "Allow for the next 10 minutes");
+        assert!(tick.is_active() && tick.label().unwrap() == "Allow editing this report for the next 10 minutes");
         button(&card, "Allow Query Edit").unwrap().emit_clicked();
         assert_eq!(offering.last(), Some(Reply::AllowAndRemember));
         tick.set_active(false);

@@ -65,10 +65,12 @@ impl Gate {
         }
     }
 
-    /// The words of the box that lets calls of this gate through for a while.
+    /// The words of the box that lets calls of this gate through for a while. Every permission to change the report says
+    /// the same thing, whichever prompt it is asked in.
     pub(crate) fn ticked_text(self) -> String {
         match self {
             Self::ViewData => "Allow the agent to view data returned by the queries".to_owned(),
+            Self::PageLayout | Self::ReportEdits | Self::QueryEdits => format!("Allow editing this report for the next {} minutes", self.minutes()),
             _ => format!("Allow for the next {} minutes", self.minutes()),
         }
     }
@@ -425,6 +427,8 @@ mod tests {
         assert_eq!(Gate::ViewData.minutes(), 2);
         assert_eq!(Gate::ViewData.lasts(), Duration::from_secs(120));
         assert_eq!(Gate::ViewData.ticked_text(), "Allow the agent to view data returned by the queries");
-        assert_eq!(Gate::ReportEdits.ticked_text(), "Allow for the next 5 minutes");
+        assert_eq!(Gate::ReportEdits.ticked_text(), "Allow editing this report for the next 5 minutes");
+        assert_eq!(Gate::PageLayout.ticked_text(), "Allow editing this report for the next 10 minutes");
+        assert_eq!(Gate::QueryEdits.ticked_text(), Gate::PageLayout.ticked_text().replace("10", "3"));
     }
 }

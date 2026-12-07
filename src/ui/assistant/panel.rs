@@ -39,7 +39,7 @@ const CANCEL_HINT: &str = "Esc to cancel";
 const SEND_NOW_HINT: &str = "Esc to send queued messages now";
 
 /// The size of a picture attached to the message being written, in pixels.
-const STAGED_SIZE: i32 = 48;
+const STAGED_SIZE: i32 = 32;
 
 /// An image attached to the message being written, and its picture.
 struct Staged {
@@ -482,9 +482,16 @@ impl Panel {
         self.empty_staged_row();
         let staged = self.staged.borrow();
         for item in staged.iter() {
+            // A small chip: a thumbnail, the name, and a button to take it off. The picture is kept to its chip size.
             let frame = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            frame.add_css_class("card");
+            frame.set_halign(gtk::Align::Start);
+            frame.set_margin_top(2);
+            frame.set_margin_bottom(2);
             let picture = gtk::Picture::for_paintable(&item.picture);
             picture.set_content_fit(gtk::ContentFit::Cover);
+            picture.set_can_shrink(true);
+            picture.set_halign(gtk::Align::Start);
             picture.set_size_request(STAGED_SIZE, STAGED_SIZE);
             let label = gtk::Label::builder().label(&item.image.name).ellipsize(pango::EllipsizeMode::End).max_width_chars(16).build();
             let remove = gtk::Button::builder()
@@ -752,8 +759,45 @@ fn new_conversation_button() -> gtk::Button {
 /// The stock icon of the button that moves the panel into a window of its own.
 pub(super) const DETACH_ICON: &str = "window-new-symbolic";
 
+/// A file picked for the chat, read and checked: its name, and either the picture with the hash of its file, or why it
+/// cannot be added.
+struct PickedFile {
+    name: String,
+    verdict: Result<(gdk::Texture, String), chat_images::Refusal>,
+}
+
+impl PickedFile {
+    fn read(file: &gio::File) -> Self {
+        let name = file.basename().map(|path| path.display().to_string()).unwrap_or_else(|| String::from("image.png"));
+        let verdict = Self::check(file, &name);
+        Self { name, verdict }
+    }
+
+    fn check(file: &gio::File, name: &str) -> Result<(gdk::Texture, String), chat_images::Refusal> {
+        let lowered = name.to_ascii_lowercase();
+        if lowered.ends_with(".svg") || lowered.ends_with(".svgz") {
+            return Err(chat_images::Refusal::NotAnImage);
+        }
+        let (bytes, _) = file.load_bytes(gio::Cancellable::NONE).map_err(|_| chat_images::Refusal::Unreadable)?;
+        if bytes.len() > chat_images::MAX_SOURCE_BYTES {
+            return Err(chat_images::Refusal::TooLarge);
+        }
+        let texture = gdk::Texture::from_bytes(&bytes).map_err(|_| chat_images::Refusal::NotAnImage)?;
+        Ok((texture, crate::image_support::image_source_hash(&bytes)))
+    }
+}
+
+/// Tells the user, in one alert, which picked files could not be added and why.
+fn show_refusals(parent: Option<&gtk::Window>, refused: &[(String, chat_images::Refusal)]) {
+    let dialog = adw::AlertDialog::new(Some("Some Files Were Not Added"), Some(&chat_images::refusal_notice(refused)));
+    dialog.add_response("ok", "OK");
+    dialog.set_default_response(Some("ok"));
+    dialog.set_close_response("ok");
+    dialog.present(parent);
+}
+
 /// Builds the panel. `close` hides it; `open_settings` shows the assistant's section of Preferences.
-pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc<dyn Fn()>, chrome: &Chrome) -> gtk::Widget {
+pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc<dyn Fn()>, attach_folder: super::dock::AttachFolder, chrome: &Chrome) -> gtk::Widget {
     super::style::install();
     let header = &chrome.header;
     let fresh = &chrome.new_conversation;
@@ -1032,6 +1076,8 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
     input.add_controller(keys);
     attach.connect_clicked({
         let panel = Rc::downgrade(&panel);
+        let remembered = attach_folder.remembered.clone();
+        let remember = attach_folder.remember.clone();
         move |button| {
             let Some(panel) = panel.upgrade() else { return };
             let filter = gtk::FileFilter::new();
@@ -1041,22 +1087,32 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
             filters.append(&filter);
             let dialog = gtk::FileDialog::builder().title("Attach an image").modal(true).build();
             dialog.set_filters(Some(&filters));
+            // Starts in the folder last attached from, or in the home folder when that has gone.
+            let start = crate::app_settings::resolve_assistant_attach_dir(remembered.borrow().as_deref());
+            if let Some(start) = start {
+                dialog.set_initial_folder(Some(&gio::File::for_path(start)));
+            }
             let window = button.root().and_downcast::<gtk::Window>();
             let weak = Rc::downgrade(&panel);
-            dialog.open(window.as_ref(), gio::Cancellable::NONE, move |chosen| {
-                let Ok(file) = chosen else { return };
-                let Some(panel) = weak.upgrade() else { return };
-                let name = file.basename().map(|path| path.display().to_string()).unwrap_or_else(|| String::from("image.png"));
-                let bytes = match file.load_bytes(gio::Cancellable::NONE) {
-                    Ok((bytes, _)) => bytes,
-                    Err(_) => return panel.session.warning("The image could not be read."),
-                };
-                if bytes.len() > chat_images::MAX_SOURCE_BYTES {
-                    return panel.session.warning("The image is too large to attach.");
+            let remember = remember.clone();
+            let alert_parent = window.clone();
+            dialog.open_multiple(window.as_ref(), gio::Cancellable::NONE, move |chosen| {
+                let Ok(files) = chosen else { return };
+                let files: Vec<gio::File> = (0..files.n_items()).filter_map(|index| files.item(index).and_downcast::<gio::File>()).collect();
+                if let Some(path) = files.first().and_then(|file| file.path()) {
+                    remember(path);
                 }
-                match gdk::Texture::from_bytes(&bytes) {
-                    Ok(texture) => panel.stage(texture, &name, Some(crate::image_support::image_source_hash(&bytes))),
-                    Err(_) => panel.session.warning("That file is not a picture that can be attached."),
+                let Some(panel) = weak.upgrade() else { return };
+                let picked: Vec<PickedFile> = files.iter().map(PickedFile::read).collect();
+                let names: Vec<(String, Result<(), chat_images::Refusal>)> = picked.iter().map(|file| (file.name.clone(), file.verdict.as_ref().map(|_| ()).map_err(|refusal| *refusal))).collect();
+                let choice = chat_images::choose_attachments(&names, panel.staged.borrow().len());
+                for index in &choice.accepted {
+                    if let Ok((texture, source)) = &picked[*index].verdict {
+                        panel.stage(texture.clone(), &picked[*index].name, Some(source.clone()));
+                    }
+                }
+                if !choice.refused.is_empty() {
+                    show_refusals(alert_parent.as_ref(), &choice.refused);
                 }
             });
         }
@@ -1276,7 +1332,7 @@ mod tests {
 
     /// The boxes for remembering that can be seen, leaving out the "show thinking" kind of the rest of the panel.
     fn boxes(root: &gtk::Widget) -> Vec<gtk::CheckButton> {
-        shown::<gtk::CheckButton>(root).into_iter().filter(|tick| tick.label().is_some_and(|label| label.starts_with("Allow for the next"))).collect()
+        shown::<gtk::CheckButton>(root).into_iter().filter(|tick| tick.label().is_some_and(|label| label.starts_with("Allow for the next") || label.starts_with("Allow editing this report"))).collect()
     }
 
     fn tags(root: &gtk::Widget) -> Vec<String> {
@@ -1311,7 +1367,7 @@ mod tests {
         steps.push(Step::text("Done"));
         steps.push(Step::text(long));
         let fixture = Fixture::scripted(glib::MainContext::default(), steps);
-        let panel = build(fixture.session.clone(), Rc::new(|| {}), Rc::new(|| {}), &super::Chrome::new());
+        let panel = build(fixture.session.clone(), Rc::new(|| {}), Rc::new(|| {}), crate::ui::assistant::dock::AttachFolder::none(), &super::Chrome::new());
         let window = gtk::Window::new();
         window.set_child(Some(&panel));
         window.set_default_size(super::super::dock::OPEN_WIDTH, 300);
@@ -1377,7 +1433,7 @@ mod tests {
         steps.push(Step::calls(&[(tool, input)]));
         steps.extend(after);
         let fixture = Fixture::scripted(glib::MainContext::default(), steps);
-        let panel = build(fixture.session.clone(), Rc::new(|| {}), Rc::new(|| {}), &super::Chrome::new());
+        let panel = build(fixture.session.clone(), Rc::new(|| {}), Rc::new(|| {}), crate::ui::assistant::dock::AttachFolder::none(), &super::Chrome::new());
         let window = gtk::Window::new();
         window.set_child(Some(&panel));
         window.set_default_size(super::super::dock::OPEN_WIDTH, 300);
@@ -1441,7 +1497,7 @@ mod tests {
         use crate::assistant::session::gate_tests::{Fixture, retitle};
         adw::init().unwrap();
         let fixture = Fixture::on(glib::MainContext::default(), vec![retitle(1, "A"), retitle(1, "B"), retitle(2, "C"), retitle(2, "D"), retitle(2, "E")]);
-        let panel = build(fixture.session.clone(), Rc::new(|| {}), Rc::new(|| {}), &super::Chrome::new());
+        let panel = build(fixture.session.clone(), Rc::new(|| {}), Rc::new(|| {}), crate::ui::assistant::dock::AttachFolder::none(), &super::Chrome::new());
         let window = gtk::Window::new();
         window.set_child(Some(&panel));
         window.set_default_size(super::super::dock::OPEN_WIDTH, 760);
@@ -1455,7 +1511,7 @@ mod tests {
         send();
         let ticks = boxes(&panel);
         assert_eq!(ticks.len(), 1, "one box on the request");
-        assert!(ticks[0].is_active() && ticks[0].label().unwrap() == "Allow for the next 5 minutes");
+        assert!(ticks[0].is_active() && ticks[0].label().unwrap() == "Allow editing this report for the next 5 minutes");
         assert!(tags(&panel).is_empty());
         click(&panel, "Allow Report Edit");
         fixture.rest();
@@ -1499,7 +1555,7 @@ mod tests {
         use crate::assistant::session::gate_tests::{Fixture, retitle};
         adw::init().unwrap();
         let fixture = Fixture::on(glib::MainContext::default(), vec![retitle(1, "A")]);
-        let panel = build(fixture.session.clone(), Rc::new(|| {}), Rc::new(|| {}), &super::Chrome::new());
+        let panel = build(fixture.session.clone(), Rc::new(|| {}), Rc::new(|| {}), crate::ui::assistant::dock::AttachFolder::none(), &super::Chrome::new());
         let window = gtk::Window::new();
         window.set_child(Some(&panel));
         window.set_default_size(super::super::dock::OPEN_WIDTH, 760);
@@ -1563,7 +1619,7 @@ mod tests {
         adw::init().unwrap();
         crate::icons::register();
         let fixture = Fixture::on(glib::MainContext::default(), vec![retitle(1, "A")]);
-        let panel = build(fixture.session.clone(), Rc::new(|| {}), Rc::new(|| {}), &super::Chrome::new());
+        let panel = build(fixture.session.clone(), Rc::new(|| {}), Rc::new(|| {}), crate::ui::assistant::dock::AttachFolder::none(), &super::Chrome::new());
         let window = gtk::Window::new();
         window.set_child(Some(&panel));
         window.set_default_size(super::super::dock::OPEN_WIDTH, 760);
@@ -1599,7 +1655,7 @@ mod tests {
         adw::init().unwrap();
         crate::icons::register();
         let fixture = Fixture::on(glib::MainContext::default(), vec![retitle(1, "A")]);
-        let panel = build(fixture.session.clone(), Rc::new(|| {}), Rc::new(|| {}), &super::Chrome::new());
+        let panel = build(fixture.session.clone(), Rc::new(|| {}), Rc::new(|| {}), crate::ui::assistant::dock::AttachFolder::none(), &super::Chrome::new());
         let window = gtk::Window::new();
         window.set_child(Some(&panel));
         window.set_default_size(super::super::dock::OPEN_WIDTH, 760);
@@ -1635,7 +1691,7 @@ mod tests {
         adw::init().unwrap();
         crate::icons::register();
         let fixture = Fixture::on(glib::MainContext::default(), vec![retitle(1, "A")]);
-        let panel = build(fixture.session.clone(), Rc::new(|| {}), Rc::new(|| {}), &super::Chrome::new());
+        let panel = build(fixture.session.clone(), Rc::new(|| {}), Rc::new(|| {}), crate::ui::assistant::dock::AttachFolder::none(), &super::Chrome::new());
         let window = gtk::Window::new();
         window.set_child(Some(&panel));
         window.set_default_size(super::super::dock::OPEN_WIDTH, 760);
@@ -1693,7 +1749,7 @@ mod tests {
         adw::init().unwrap();
         crate::icons::register();
         let fixture = Fixture::scripted(glib::MainContext::default(), vec![Step::Hang, Step::Hang]);
-        let panel = build(fixture.session.clone(), Rc::new(|| {}), Rc::new(|| {}), &super::Chrome::new());
+        let panel = build(fixture.session.clone(), Rc::new(|| {}), Rc::new(|| {}), crate::ui::assistant::dock::AttachFolder::none(), &super::Chrome::new());
         let window = gtk::Window::new();
         window.set_child(Some(&panel));
         window.set_default_size(super::super::dock::OPEN_WIDTH, 760);

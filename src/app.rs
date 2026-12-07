@@ -397,6 +397,8 @@ pub(crate) enum AppInput {
     MainWindowChanged(crate::app_settings::MainWindowSettings),
     /// The AI assistant panel moved between beside the main window and its own window.
     AssistantPlacementChanged(crate::app_settings::AssistantPlacement),
+    /// A file was attached from the chat's + button, so its folder is remembered for the next attach.
+    AssistantAttachedFile(PathBuf),
     /// Completes the asynchronous scheduled-job check before the normal dirty-report flow.
     SchedulerExitChecked(Result<bool, String>),
     /// Confirms application exit after the scheduler warning.
@@ -1997,6 +1999,7 @@ impl SimpleComponent for AppModel {
 
         let state_window_at_start = state.settings.window.main;
         let state_assistant_placement = state.settings.window.assistant_panel;
+        let state_assistant_attach_dir = state.settings.files.last_assistant_attach_dir.clone();
         let mut model = AppModel {
             services,
             scheduler_exit_pending: false,
@@ -2064,6 +2067,19 @@ impl SimpleComponent for AppModel {
                         remember: Rc::new(move |placement| input.emit(AppInput::AssistantPlacementChanged(placement))),
                     }
                 };
+                let attach_folder = {
+                    let folder = Rc::new(RefCell::new(state_assistant_attach_dir.clone()));
+                    let input = sender.input_sender().clone();
+                    crate::ui::assistant::dock::AttachFolder {
+                        remembered: folder.clone(),
+                        remember: Rc::new(move |path: PathBuf| {
+                            if let Some(parent) = path.parent().filter(|parent| parent.is_dir()) {
+                                *folder.borrow_mut() = Some(parent.display().to_string());
+                            }
+                            input.emit(AppInput::AssistantAttachedFile(path));
+                        }),
+                    }
+                };
                 root.set_child(Some(&crate::ui::assistant::dock::attach(
                     &assistant,
                     Rc::new(assistant_access::toolbox(sender.input_sender().clone())),
@@ -2072,6 +2088,7 @@ impl SimpleComponent for AppModel {
                     &window_overlay,
                     model.window_tracker.extra_width(),
                     open_settings,
+                    attach_folder,
                     placement,
                 )));
             }
@@ -2255,6 +2272,9 @@ impl SimpleComponent for AppModel {
                 if let Err(error) = self.preference_store.set_main_window(main) {
                     eprintln!("{error}");
                 }
+            }
+            AppInput::AssistantAttachedFile(path) => {
+                self.remember_file_dialog_parent("files.last_assistant_attach_dir", &path);
             }
             AppInput::AssistantPlacementChanged(placement) => {
                 if let Err(error) = self.preference_store.set_assistant_placement(placement) {

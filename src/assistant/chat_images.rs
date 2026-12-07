@@ -152,8 +152,8 @@ pub(crate) fn shown_text(text: &str, images: &[ChatImage]) -> String {
     shown
 }
 
-/// The message as the model is given it: the text, then the id of each image, which is how the model looks at it or
-/// puts it into a report.
+/// The message as the model is given it: the text, then the id of each image, which is how the model looks at it. The
+/// model is not asked to put the images into a report; that happens only when the user asks for it.
 pub(crate) fn model_text(text: &str, images: &[ChatImage]) -> String {
     if images.is_empty() {
         return text.to_owned();
@@ -162,11 +162,72 @@ pub(crate) fn model_text(text: &str, images: &[ChatImage]) -> String {
     if !message.is_empty() {
         message.push_str("\n\n");
     }
-    message.push_str("The user attached these images. Look at one with view_attached_image, and put one into a report with add_attached_image:\n");
+    message.push_str("The user attached these images to the message. Look at one with view_attached_image. Do not add an image to a report unless the user asks for it:\n");
     for image in images {
         message.push_str(&format!("- \"{}\" (attachment_id {}, {}x{})\n", image.name, image.id, image.width, image.height));
     }
     message.trim_end().to_owned()
+}
+
+/// Why a file cannot be added to the chat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    /// Not a picture of a type the chat accepts.
+    NotAnImage,
+    /// The file could not be read, or its pictures could not be decoded.
+    Unreadable,
+    /// Larger than [`MAX_SOURCE_BYTES`].
+    TooLarge,
+    /// A valid picture, but the message already has [`MAX_PER_MESSAGE`] images.
+    OverLimit,
+}
+
+impl Refusal {
+    fn reason(self) -> String {
+        match self {
+            Self::NotAnImage => String::from("not a supported image"),
+            Self::Unreadable => String::from("could not be read"),
+            Self::TooLarge => String::from("larger than 20 MB"),
+            Self::OverLimit => format!("more than the {MAX_PER_MESSAGE} images one message can carry"),
+        }
+    }
+}
+
+/// Which of the files picked are added, in the order picked, and which are refused with why. `already` is how many
+/// images the message carries already; only as many valid images as there is room for are added.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Choice {
+    pub(crate) accepted: Vec<usize>,
+    pub(crate) refused: Vec<(String, Refusal)>,
+}
+
+/// Chooses the files to add from those picked. `files` holds each name with whether it is a valid, readable picture.
+pub(crate) fn choose_attachments(files: &[(String, Result<(), Refusal>)], already: usize) -> Choice {
+    let room = MAX_PER_MESSAGE.saturating_sub(already);
+    let mut accepted = Vec::new();
+    let mut refused = Vec::new();
+    for (index, (name, verdict)) in files.iter().enumerate() {
+        match verdict {
+            Err(refusal) => refused.push((name.clone(), *refusal)),
+            Ok(()) if accepted.len() < room => accepted.push(index),
+            Ok(()) => refused.push((name.clone(), Refusal::OverLimit)),
+        }
+    }
+    Choice { accepted, refused }
+}
+
+/// The text of the notice for files that were not added: the types the chat takes, each refused file with its reason,
+/// and a count of the rest once the list is long.
+pub(crate) fn refusal_notice(refused: &[(String, Refusal)]) -> String {
+    const SHOWN: usize = 5;
+    let mut text = String::from("Only PNG, JPEG, GIF, WebP and TIFF pictures can be added to the chat.\n\nThe following files could not be added:");
+    for (name, refusal) in refused.iter().take(SHOWN) {
+        text.push_str(&format!("\n- {name} ({})", refusal.reason()));
+    }
+    if refused.len() > SHOWN {
+        text.push_str(&format!("\n- and {} more", refused.len() - SHOWN));
+    }
+    text
 }
 
 /// The last part of a name, without any folder, and kept to a sensible length.
@@ -275,5 +336,29 @@ mod tests {
         std::fs::remove_file(folder.0.join(format!("{}.json", added.id))).unwrap();
         images.purge_before(0);
         assert!(!folder.0.join(format!("{}.png", added.id)).exists());
+    }
+
+    #[test]
+    fn the_first_valid_files_fill_the_room_and_the_rest_are_refused_with_why() {
+        let files = vec![
+            (String::from("a.png"), Ok(())),
+            (String::from("notes.pdf"), Err(Refusal::NotAnImage)),
+            (String::from("b.jpg"), Ok(())),
+            (String::from("c.webp"), Ok(())),
+            (String::from("d.gif"), Ok(())),
+            (String::from("e.tif"), Ok(())),
+        ];
+        let choice = choose_attachments(&files, 1);
+        assert_eq!(choice.accepted, vec![0, 2, 3]);
+        assert_eq!(choice.refused, vec![(String::from("notes.pdf"), Refusal::NotAnImage), (String::from("d.gif"), Refusal::OverLimit), (String::from("e.tif"), Refusal::OverLimit)]);
+    }
+
+    #[test]
+    fn the_notice_names_the_types_lists_up_to_five_files_and_counts_the_rest() {
+        let refused: Vec<(String, Refusal)> = (1..=7).map(|n| (format!("f{n}.svg"), Refusal::NotAnImage)).collect();
+        let text = refusal_notice(&refused);
+        assert!(text.starts_with("Only PNG, JPEG, GIF, WebP and TIFF"));
+        assert!(text.contains("- f5.svg (not a supported image)") && !text.contains("f6.svg"));
+        assert!(text.ends_with("- and 2 more"));
     }
 }
