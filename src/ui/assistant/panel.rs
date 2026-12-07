@@ -128,6 +128,8 @@ struct Widgets {
     gates: GateStrip,
     items: gtk::Box,
     scrolled: gtk::ScrolledWindow,
+    /// The control at the bottom of the conversation, shown while messages the user has not seen are below the view.
+    jump: gtk::Revealer,
     empty: gtk::Box,
     set_up: gtk::Button,
     progress: gtk::Box,
@@ -174,6 +176,19 @@ impl Panel {
         adjustment.set_value(adjustment.upper() - adjustment.page_size());
     }
 
+    /// Whether the view is at the end, within the few pixels that count as the end.
+    fn at_end(adjustment: &gtk::Adjustment) -> bool {
+        adjustment.value() + adjustment.page_size() >= adjustment.upper() - AT_END_PX
+    }
+
+    /// Records whether the view is at the end. Being at the end has seen everything, so the control goes.
+    fn set_following(&self, following: bool) {
+        self.follow.set(following);
+        if following {
+            self.widgets.jump.set_reveal_child(false);
+        }
+    }
+
     fn update(self: &Rc<Self>, update: &Update) {
         match update {
             Update::Transcript(change) => self.show_item(*change),
@@ -182,7 +197,7 @@ impl Panel {
                 while let Some(child) = self.widgets.items.first_child() {
                     self.widgets.items.remove(&child);
                 }
-                self.follow.set(true);
+                self.set_following(true);
                 self.show_empty();
             }
             Update::Activity => self.show_activity(),
@@ -204,16 +219,21 @@ impl Panel {
                 let Some(item) = self.session.item(index) else { return };
                 // The user's own message brings the view back to the end.
                 if matches!(item, Item::User(_)) {
-                    self.follow.set(true);
+                    self.set_following(true);
+                } else if !self.follow.get() {
+                    // Something new arrived below what the user is reading.
+                    self.widgets.jump.set_reveal_child(true);
                 }
                 let view = ItemView::new(&item, &actions);
                 self.widgets.items.append(&view.widget);
                 self.views.borrow_mut().push(view);
-                // A request for approval is brought into view once, and then the view stays put.
-                if matches!(item, Item::Approval { state: ApprovalState::Pending, .. }) && self.follow.get() {
+                // A new item that is posted while the view is at the end is brought into view once it has been laid out.
+                if self.follow.get() {
                     let panel = Rc::downgrade(self);
-                    glib::timeout_add_local_once(std::time::Duration::from_millis(60), move || {
-                        if let Some(panel) = panel.upgrade() {
+                    glib::idle_add_local_once(move || {
+                        if let Some(panel) = panel.upgrade()
+                            && panel.follow.get()
+                        {
                             panel.scroll_to_end();
                         }
                     });
@@ -424,6 +444,37 @@ impl Chrome {
     }
 }
 
+/// The control pinned to the bottom of the conversation while messages the user has not seen are below the view. It is
+/// not part of the scrolling: it sits over the end of the conversation, on a fade that is strongest at the bottom edge.
+/// Returns the revealer that shows it and the button, which the caller connects to scroll to the end.
+fn jump_to_latest() -> (gtk::Revealer, gtk::Button) {
+    let button = gtk::Button::builder()
+        .label("New messages available\u{2026}")
+        .css_classes(["ai-jump"])
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::End)
+        .margin_bottom(12)
+        .build();
+    let fade = gtk::Box::builder().css_classes(["ai-jump-fade"]).height_request(JUMP_FADE_HEIGHT).halign(gtk::Align::Fill).valign(gtk::Align::End).can_target(false).build();
+    let layers = gtk::Overlay::new();
+    layers.set_child(Some(&fade));
+    layers.add_overlay(&button);
+    let revealer = gtk::Revealer::builder()
+        .child(&layers)
+        .transition_type(gtk::RevealerTransitionType::Crossfade)
+        .halign(gtk::Align::Fill)
+        .valign(gtk::Align::End)
+        .reveal_child(false)
+        .build();
+    (revealer, button)
+}
+
+/// How far from the end the view can be and still count as being at the end, in pixels.
+const AT_END_PX: f64 = 4.0;
+
+/// How tall the fade behind the control is. It starts clear a little above the control and is strongest at the bottom.
+const JUMP_FADE_HEIGHT: i32 = 72;
+
 fn new_conversation_button() -> gtk::Button {
     gtk::Button::builder().icon_name("chat-message-new-symbolic").tooltip_text("New Conversation").css_classes(["flat"]).build()
 }
@@ -524,7 +575,11 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
         },
     );
     column.append(&gates.widget);
-    column.append(&scrolled);
+    let (jump, jump_button) = jump_to_latest();
+    let layers = gtk::Overlay::new();
+    layers.set_child(Some(&scrolled));
+    layers.add_overlay(&jump);
+    column.append(&layers);
     column.append(&queued);
     column.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     column.append(&composer);
@@ -549,7 +604,7 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
 
     let panel = Rc::new(Panel {
         session: session.clone(),
-        widgets: Widgets { gates, items, scrolled: scrolled.clone(), empty, set_up: set_up.clone(), progress, dots, status, connection, model: model.clone(), reasoning: reasoning.clone(), overflow, input: input.clone(), send: send.clone(), send_shown, stop_shown, hint, hint_shown, focus: focus.clone(), queued, queued_heading, queued_text },
+        widgets: Widgets { gates, items, scrolled: scrolled.clone(), jump: jump.clone(), empty, set_up: set_up.clone(), progress, dots, status, connection, model: model.clone(), reasoning: reasoning.clone(), overflow, input: input.clone(), send: send.clone(), send_shown, stop_shown, hint, hint_shown, focus: focus.clone(), queued, queued_heading, queued_text },
         views: RefCell::default(),
         actions: RefCell::new(None),
         choices: RefCell::default(),
@@ -589,7 +644,7 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
         let panel = Rc::downgrade(&panel);
         move |adjustment| {
             if let Some(panel) = panel.upgrade() {
-                panel.follow.set(adjustment.value() + adjustment.page_size() >= adjustment.upper() - 24.0);
+                panel.set_following(Panel::at_end(adjustment));
             }
         }
     });
@@ -608,6 +663,16 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
                         panel.scroll_to_end();
                     }
                 });
+            }
+        }
+    });
+
+    jump_button.connect_clicked({
+        let panel = Rc::downgrade(&panel);
+        move |_| {
+            if let Some(panel) = panel.upgrade() {
+                panel.scroll_to_end();
+                panel.set_following(true);
             }
         }
     });
@@ -874,6 +939,85 @@ mod tests {
 
     fn tags(root: &gtk::Widget) -> Vec<String> {
         shown::<gtk::Label>(root).into_iter().map(|label| label.text().to_string()).filter(|text| text.contains(" · ")).collect()
+    }
+
+    /// The first widget under `widget`, of the type, that `wanted` accepts, whether or not it is shown.
+    fn first_where<T: IsA<gtk::Widget>>(widget: &gtk::Widget, wanted: &dyn Fn(&T) -> bool) -> Option<T> {
+        if let Some(found) = widget.downcast_ref::<T>().filter(|found| wanted(found)) {
+            return Some(found.clone());
+        }
+        let mut child = widget.first_child();
+        while let Some(current) = child {
+            if let Some(found) = first_where::<T>(&current, wanted) {
+                return Some(found);
+            }
+            child = current.next_sibling();
+        }
+        None
+    }
+
+    #[gtk::test]
+    fn messages_that_arrive_below_the_view_wait_on_a_control_that_takes_the_user_to_the_end() {
+        use crate::assistant::session::gate_tests::{Fixture, retitle};
+        use akhsia_ai::scripted::Step;
+        adw::init().unwrap();
+        let long = "A reply long enough to take up several lines of the conversation, so that there is something to scroll past.";
+        // Four long replies fill the view. Then a request for approval, and the reply once it is answered.
+        let (tool, input) = retitle(1, "Renamed");
+        let mut steps: Vec<Step> = (0..4).map(|_| Step::text(long)).collect();
+        steps.push(Step::calls(&[(tool, input)]));
+        steps.push(Step::text("Done"));
+        steps.push(Step::text(long));
+        let fixture = Fixture::scripted(glib::MainContext::default(), steps);
+        let panel = build(fixture.session.clone(), Rc::new(|| {}), Rc::new(|| {}), &super::Chrome::new());
+        let window = gtk::Window::new();
+        window.set_child(Some(&panel));
+        window.set_default_size(super::super::dock::OPEN_WIDTH, 300);
+        window.present();
+        let scrolled = first_where::<gtk::ScrolledWindow>(&panel, &|_| true).unwrap();
+        let adjustment = scrolled.vadjustment();
+        for number in 1..=4 {
+            assert!(fixture.session.send(&format!("Message {number}")));
+            fixture.rest();
+            settle();
+            // Each message and its reply is brought into view, while the view was at the end.
+            assert!((adjustment.value() - (adjustment.upper() - adjustment.page_size())).abs() < 4.0, "message {number} is at the end");
+        }
+        assert!(adjustment.upper() > adjustment.page_size() + 100.0, "the conversation has to overflow the view");
+        let control = first_where::<gtk::Button>(&panel, &|button| button.has_css_class("ai-jump")).unwrap();
+        let reveal = control.ancestor(gtk::Revealer::static_type()).and_downcast::<gtk::Revealer>().unwrap();
+        let at_end = || adjustment.upper() - adjustment.page_size();
+        assert!(!reveal.reveals_child());
+
+        // A request for approval arrives while the view is at the end, so the view follows it.
+        assert!(fixture.session.send("Rename it"));
+        fixture.rest();
+        settle();
+        assert!((adjustment.value() - at_end()).abs() < 3.0, "a request at the end is followed");
+        assert!(!reveal.reveals_child());
+
+        // The user reads further up. Answering the request brings the reply, which they have not seen.
+        adjustment.set_value(0.0);
+        settle();
+        click(&panel, "Allow Report Edit");
+        fixture.rest();
+        settle();
+        assert!(reveal.reveals_child(), "a reply below the view shows the control");
+        assert!(adjustment.value() < 1.0, "the view is not moved for the reply");
+
+        // Scrolling by hand to the end takes the control away.
+        adjustment.set_value(at_end());
+        settle();
+        assert!(!reveal.reveals_child());
+
+        // Back up with the control shown; clicking it goes to the very end.
+        adjustment.set_value(0.0);
+        settle();
+        assert!(fixture.session.send("Once more"));
+        fixture.rest();
+        settle();
+        assert!(!reveal.reveals_child(), "a message the user sends goes to the end");
+        window.close();
     }
 
     #[gtk::test]

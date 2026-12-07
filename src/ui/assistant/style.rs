@@ -57,6 +57,12 @@ button.ai-gate-close { min-width: 20px; min-height: 20px; padding: 0; }
 .ai-mark.add { background-color: #26a269; }
 .ai-mark.delete { background-color: #c01c28; }
 .ai-mark.modify { background-color: #e66100; }
+.ai-jump-fade { background-image: linear-gradient(to top, alpha(@window_bg_color, 0.97) 0%, alpha(@window_bg_color, 0.7) 40%, alpha(@window_bg_color, 0) 100%); }
+button.ai-jump { border-radius: 999px; padding: 4px 16px; min-height: 0; background-image: none; background-color: @card_bg_color; box-shadow: 0 2px 8px alpha(black, 0.22); animation: ai-jump-pulse 2.4s ease-in-out infinite; }
+@keyframes ai-jump-pulse {
+  0%, 100% { background-color: @card_bg_color; }
+  50% { background-color: shade(@card_bg_color, 0.9); }
+}
 .ai-typing { padding: 10px 12px 8px 12px; border-radius: 14px 14px 14px 4px; background-color: alpha(currentColor, 0.09); }
 @keyframes ai-bounce {
   0%, 60%, 100% { transform: translateY(0); opacity: 0.35; }
