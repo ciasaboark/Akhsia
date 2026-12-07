@@ -259,6 +259,8 @@ fn add_copy(context: &mut Context<'_>, input: AddCopy) -> Result<Plan, String> {
         data_base64: encoded,
         original_filename: Some(image.name.clone()),
         source_file_hash: Some(image.source_file_hash.clone()),
+        // Set when the change is written, so that the plan does not change between being planned and approved.
+        added_ms: None,
     };
     Ok(Plan {
         preview,

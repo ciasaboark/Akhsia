@@ -194,6 +194,13 @@ impl SimpleComponent for ShellComponent {
                         .expect("app component should stay alive for shell lifetime");
                     self.push_child_state();
                 }
+                MenuBarOutput::Command(ShellCommand::ReportAttachments) => {
+                    // The pictures belong to the page layout, so the workspace opens the window.
+                    self.workspace
+                        .sender()
+                        .send(WorkspaceInput::ShowReportAttachments)
+                        .expect("workspace component should stay alive for shell lifetime");
+                }
                 MenuBarOutput::Command(command) => {
                     sender
                         .output(ShellOutput::Command(command))

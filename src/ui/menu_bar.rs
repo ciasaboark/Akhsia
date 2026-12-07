@@ -101,6 +101,7 @@ pub(crate) struct MenuBarComponent {
     edit_query_action: gio::SimpleAction,
     refresh_data_action: gio::SimpleAction,
     manage_prompts_action: gio::SimpleAction,
+    report_attachments_action: gio::SimpleAction,
     manage_templates_action: gio::SimpleAction,
     show_prompt_action: gio::SimpleAction,
     manage_connections_action: gio::SimpleAction,
@@ -327,6 +328,12 @@ impl SimpleComponent for MenuBarComponent {
             sender.input_sender(),
             ShellCommand::ManagePrompts,
         );
+        let report_attachments_action = install_command_action(
+            &action_group,
+            "report-attachments",
+            sender.input_sender(),
+            ShellCommand::ReportAttachments,
+        );
         let manage_templates_action = install_command_action(
             &action_group,
             "manage-templates",
@@ -533,6 +540,7 @@ impl SimpleComponent for MenuBarComponent {
             edit_query_action,
             refresh_data_action,
             manage_prompts_action,
+            report_attachments_action,
             manage_templates_action,
             show_prompt_action,
             manage_connections_action,
@@ -654,6 +662,8 @@ impl MenuBarComponent {
         self.refresh_data_action
             .set_enabled(self.state.has_loaded_report);
         self.manage_prompts_action
+            .set_enabled(self.state.has_loaded_report);
+        self.report_attachments_action
             .set_enabled(self.state.has_loaded_report);
         self.show_prompt_action
             .set_enabled(self.state.active_report_uses_prompts);
@@ -908,6 +918,7 @@ fn build_report_menu() -> gio::Menu {
         "<Primary><Shift>e",
     );
     append_menu_action(&menu, "Manage _Prompts", "menu.manage-prompts");
+    append_menu_action(&menu, "Report _Attachments…", "menu.report-attachments");
     append_menu_action_with_accel(
         &menu,
         "Show _Prompt",

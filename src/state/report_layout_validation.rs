@@ -487,6 +487,7 @@ mod tests {
                 data_base64: "data".to_string(),
                 original_filename: None,
                 source_file_hash: None,
+                added_ms: None,
             },
         );
 
@@ -513,6 +514,7 @@ mod tests {
                 data_base64: "data".to_string(),
                 original_filename: None,
                 source_file_hash: None,
+                added_ms: None,
             },
         );
 
@@ -538,6 +540,7 @@ mod tests {
                 data_base64: "data".to_string(),
                 original_filename: None,
                 source_file_hash: None,
+                added_ms: None,
             },
         );
 
@@ -641,6 +644,7 @@ mod tests {
                 data_base64: "data".to_string(),
                 original_filename: None,
                 source_file_hash: None,
+                added_ms: None,
             },
         );
 

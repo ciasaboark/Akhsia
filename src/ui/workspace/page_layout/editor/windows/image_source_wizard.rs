@@ -299,6 +299,7 @@ fn prompt_image_source_choice_dialog_at(
                 data_base64: gtk::glib::base64_encode(&attachment_bytes).to_string(),
                 original_filename: original_filename.clone(),
                 source_file_hash: Some(source_hash.clone()),
+                added_ms: Some(crate::assistant::service::now_millis()),
             };
             attachments.borrow_mut().attachments.insert(key.clone(), attachment.clone());
             let label = image_attachment_display_name(&attachment);

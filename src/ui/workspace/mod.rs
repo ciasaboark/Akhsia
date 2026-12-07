@@ -146,6 +146,8 @@ pub(crate) struct WorkspaceHostComponent {
 pub(crate) enum WorkspaceInput {
     /// Replaces the rendered workspace snapshot with the latest application state.
     SyncState(AppState),
+    /// Opens the window that shows the active report's pictures.
+    ShowReportAttachments,
     /// Requests a retry of the active report query after an inline failure.
     RetryActiveReport,
     /// Cancels the active in-flight refresh.
@@ -355,6 +357,9 @@ impl SimpleComponent for WorkspaceHostComponent {
     /// Replaces the workspace snapshot when application state changes.
     fn update(&mut self, message: Self::Input, sender: ComponentSender<Self>) {
         match message {
+            WorkspaceInput::ShowReportAttachments => {
+                self.show_report_attachments(&sender);
+            }
             WorkspaceInput::SyncState(state) => {
                 self.state = state;
                 self.refresh_view();
@@ -514,6 +519,60 @@ impl SimpleComponent for WorkspaceHostComponent {
 }
 
 impl WorkspaceHostComponent {
+    /// Opens the report attachments window for the active report. Its changes go back through the workspace, so they
+    /// are saved with the report like any other page edit.
+    fn show_report_attachments(&self, sender: &ComponentSender<Self>) {
+        let Some(report) = self.state.active_report() else {
+            return;
+        };
+        let report_id = report.id;
+        let report_file_path = report.file_path().map(Path::to_path_buf);
+        let mut embedded_uses: std::collections::BTreeMap<String, Vec<String>> = std::collections::BTreeMap::new();
+        let mut linked: Vec<crate::ui::report_attachments_window::LinkedPicture> = Vec::new();
+        if let Some(layout) = report.report.page_layout.as_ref() {
+            for object in &layout.objects {
+                let crate::state::PageObjectKindV1::ImageFrame(frame) = &object.kind else {
+                    continue;
+                };
+                let page_name = layout
+                    .page_definitions
+                    .iter()
+                    .find(|page| page.id == object.page_id)
+                    .map(|page| page.name.clone())
+                    .unwrap_or_else(|| object.page_id.clone());
+                let used_by = format!("{} on page set {page_name}", object.id);
+                match &frame.source {
+                    crate::state::ImageSourceV1::Embedded { attachment_hash } => {
+                        embedded_uses.entry(attachment_hash.clone()).or_default().push(used_by);
+                    }
+                    crate::state::ImageSourceV1::Linked { path } => {
+                        let label = crate::image_support::get_image_display_path(path, report_file_path.as_deref());
+                        match linked.iter_mut().find(|known| known.label == label) {
+                            Some(known) => known.used_by.push(used_by),
+                            None => linked.push(crate::ui::report_attachments_window::LinkedPicture {
+                                source: frame.source.clone(),
+                                label,
+                                used_by: vec![used_by],
+                            }),
+                        }
+                    }
+                }
+            }
+        }
+        let view = crate::ui::report_attachments_window::AttachmentsView {
+            attachments: report.report.attachments.clone(),
+            embedded_uses,
+            linked,
+            report_file_path,
+        };
+        let parent = relm4::main_application().active_window();
+        let input_sender = sender.input_sender().clone();
+        let on_change: std::rc::Rc<dyn Fn(crate::state::ReportAttachmentsV1)> = std::rc::Rc::new(move |attachments| {
+            input_sender.emit(WorkspaceInput::PageAttachmentsChanged { report_id, attachments });
+        });
+        crate::ui::report_attachments_window::present(parent.as_ref(), view, on_change);
+    }
+
     /// Rebuilds the active workspace presentation from the latest application state.
     fn refresh_view(&mut self) {
         // The alternating row background is a preference; the tables redraw when it changes.

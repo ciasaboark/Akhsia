@@ -23,6 +23,7 @@ mod main_toolbar;
 pub(crate) mod toolbar_dividers;
 mod manage_connections;
 mod manage_prompts;
+mod report_attachments_window;
 mod menu_bar;
 pub(crate) mod missing_connection_dialog;
 mod new_report_dialog;
@@ -104,6 +105,8 @@ pub(crate) enum ShellCommand {
     ManagePrompts,
     /// Opens the template manager, which does not need a report.
     ManageTemplates,
+    /// Shows the pictures the report holds, to view, add and delete them.
+    ReportAttachments,
     ShowPrompt,
     Connect,
     Disconnect,

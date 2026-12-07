@@ -1346,6 +1346,7 @@ mod tests {
                 data_base64: "data".to_string(),
                 original_filename: Some("image.png".to_string()),
                 source_file_hash: None,
+                added_ms: None,
             },
         );
         let open_report = OpenReportState::new(
@@ -6519,6 +6520,7 @@ fn feature_name(command: &ShellCommand) -> Option<&'static str> {
         ShellCommand::ManageSchedules => "manage_schedules",
         ShellCommand::ManagePrompts => "manage_prompts",
         ShellCommand::ManageTemplates => "manage_templates",
+        ShellCommand::ReportAttachments => "report_attachments",
         ShellCommand::CopyWithFormatting => "copy_with_formatting",
         ShellCommand::CopyRawValues => "copy_raw_values",
         ShellCommand::Manual => "manual",

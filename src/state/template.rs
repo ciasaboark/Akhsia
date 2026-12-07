@@ -590,6 +590,7 @@ mod tests {
             data_base64: String::from("AAAA"),
             original_filename: Some(String::from("C:/Users/jane/logo.png")),
             source_file_hash: None,
+            added_ms: None,
         }
     }
 

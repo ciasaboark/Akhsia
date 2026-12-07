@@ -475,7 +475,11 @@ fn write(app: &mut dyn AppAccess, target: Target, value: Option<&Value>) -> Resu
             app.edit_report(*report_id, &mut |report| {
                 match &value {
                     Some(attachment) => {
-                        report.report.attachments.attachments.insert(hash.clone(), attachment.clone());
+                        // The time a picture was added is taken when it is written, not when the change is planned: a
+                        // plan is checked again just before approval, and a clock reading there would never match.
+                        let mut attachment = attachment.clone();
+                        attachment.added_ms.get_or_insert_with(crate::assistant::service::now_millis);
+                        report.report.attachments.attachments.insert(hash.clone(), attachment);
                     }
                     None => {
                         report.report.attachments.attachments.remove(hash);

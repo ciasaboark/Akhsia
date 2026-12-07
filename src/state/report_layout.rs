@@ -277,6 +277,10 @@ pub(crate) struct ReportAttachmentV1 {
     /// have none, and their source is unknown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) source_file_hash: Option<String>,
+    /// When the picture was added to the report, in milliseconds since the Unix epoch. Pictures made before this was
+    /// recorded have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) added_ms: Option<i64>,
 }
 
 /// Defines the category of attachment stored in the report.
@@ -2562,6 +2566,7 @@ mod tests {
             data_base64: String::new(),
             original_filename: None,
             source_file_hash: None,
+            added_ms: None,
         };
         let mut report = super::ReportAttachmentsV1::default();
         report.attachments.insert("one".into(), attachment("one"));
@@ -3526,6 +3531,7 @@ page_set_name: None,
             data_base64: "c29tZS1kYXRh".to_string(),
             original_filename: Some("screenshot.png".to_string()),
             source_file_hash: None,
+            added_ms: None,
         };
         attachments
             .attachments
@@ -3729,6 +3735,7 @@ page_set_name: None,
             height: None,
             original_filename: None,
             source_file_hash: None,
+            added_ms: None,
         };
         attachments.attachments.insert(hash.to_string(), attachment);
 
