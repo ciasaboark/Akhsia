@@ -794,12 +794,12 @@ const GATED: [(&str, Option<Gate>); 36] = [
     ("get_connection", None),
     ("get_job", Some(Gate::ReadJob)),
     ("get_settings", Some(Gate::ReadSettings)),
-    ("inspect_rendered_page", None),
-    ("read_results", None),
+    ("inspect_rendered_page", Some(Gate::ViewData)),
+    ("read_results", Some(Gate::ViewData)),
     ("run_job", None),
     ("run_report", Some(Gate::RunReport)),
     ("save_report", None),
-    ("summarize_results", Some(Gate::DataSummaries)),
+    ("summarize_results", Some(Gate::ViewData)),
     ("test_connection", Some(Gate::TestConnection)),
 ];
 

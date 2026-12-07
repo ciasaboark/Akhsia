@@ -12,7 +12,8 @@ use std::time::{Duration, Instant, SystemTime};
 pub(crate) enum Gate {
     PageLayout,
     ReportEdits,
-    DataSummaries,
+    /// Query results and pictures of pages with their data, which are sent to the AI provider.
+    ViewData,
     TestConnection,
     ReadJob,
     ReadSettings,
@@ -26,7 +27,7 @@ impl Gate {
     pub(crate) const ALL: [Self; 9] = [
         Self::PageLayout,
         Self::ReportEdits,
-        Self::DataSummaries,
+        Self::ViewData,
         Self::TestConnection,
         Self::ReadJob,
         Self::ReadSettings,
@@ -39,7 +40,7 @@ impl Gate {
         match self {
             Self::PageLayout => "Page layout",
             Self::ReportEdits => "Report edits",
-            Self::DataSummaries => "Data summaries",
+            Self::ViewData => "View data",
             Self::TestConnection => "Test connection",
             Self::ReadJob => "Read job",
             Self::ReadSettings => "Read settings",
@@ -54,7 +55,7 @@ impl Gate {
         match self {
             Self::PageLayout => "Adding, changing and deleting page sets' widgets and layout",
             Self::ReportEdits => "Changing report details and prompts, and deleting prompts, queries and page sets",
-            Self::DataSummaries => "Reading summaries of the data",
+            Self::ViewData => "Reading query results and un-redacted pictures of pages, which are sent to the AI provider",
             Self::TestConnection => "Testing the connection",
             Self::ReadJob => "Reading the scheduled job",
             Self::ReadSettings => "Reading these settings",
@@ -64,10 +65,20 @@ impl Gate {
         }
     }
 
+    /// The words of the box that lets calls of this gate through for a while.
+    pub(crate) fn ticked_text(self) -> String {
+        match self {
+            Self::ViewData => "Allow the agent to view data returned by the queries".to_owned(),
+            _ => format!("Allow for the next {} minutes", self.minutes()),
+        }
+    }
+
     pub(crate) fn minutes(self) -> u64 {
         match self {
             Self::PageLayout => 10,
-            Self::ReportEdits | Self::DataSummaries | Self::TestConnection | Self::ReadJob | Self::ReadSettings => 5,
+            // Data is short-lived on purpose: each look at it is a fresh decision.
+            Self::ViewData => 2,
+            Self::ReportEdits | Self::TestConnection | Self::ReadJob | Self::ReadSettings => 5,
             Self::QueryEdits | Self::TemplateEdits => 3,
             Self::RunReport => 2,
         }
@@ -335,7 +346,7 @@ mod tests {
             let (covered, closed) = gates.cover(&wanted, at(after(start, end)));
             assert!(!covered && closed.len() == 1 && gates.is_empty(), "{gate:?}");
         }
-        assert_eq!(Gate::ALL.map(Gate::minutes), [10, 5, 5, 5, 5, 5, 3, 3, 2]);
+        assert_eq!(Gate::ALL.map(Gate::minutes), [10, 5, 2, 5, 5, 5, 3, 3, 2]);
     }
 
     #[test]
@@ -407,5 +418,13 @@ mod tests {
         assert!(!gates.cover(&layout(1), at(start)).0 && gates.cover(&layout(2), at(start)).0);
         assert_eq!(gates.clear().len(), 1);
         assert!(!gates.cover(&layout(2), at(start)).0);
+    }
+
+    #[test]
+    fn viewing_data_lasts_two_minutes_and_is_asked_for_in_its_own_words() {
+        assert_eq!(Gate::ViewData.minutes(), 2);
+        assert_eq!(Gate::ViewData.lasts(), Duration::from_secs(120));
+        assert_eq!(Gate::ViewData.ticked_text(), "Allow the agent to view data returned by the queries");
+        assert_eq!(Gate::ReportEdits.ticked_text(), "Allow for the next 5 minutes");
     }
 }

@@ -418,6 +418,7 @@ fn offered(session: &ChatSession, call_id: &str) -> Extra {
         Offer::Remember(permission) => {
             let service = session.service().clone();
             Extra::Remember {
+                label: permission.gate.ticked_text(),
                 minutes: permission.gate.minutes(),
                 covers: format!("{}: {}", permission.gate.allows(), permission.names()),
                 ticked: service.remember_choice(),

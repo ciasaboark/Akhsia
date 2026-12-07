@@ -50,7 +50,7 @@ fn connection(app: &dyn AppAccess, id: u64) -> Option<&ConnectionProfile> {
 /// A thing as it is now, as a gate of this kind sees it. Nothing when there can be no such gate for it.
 pub(crate) fn subject(app: &dyn AppAccess, gate: Gate, thing: &Thing) -> Option<Subject> {
     let (name, state) = match (gate, thing) {
-        (Gate::PageLayout | Gate::ReportEdits | Gate::QueryEdits | Gate::DataSummaries, Thing::Report(id)) => {
+        (Gate::PageLayout | Gate::ReportEdits | Gate::QueryEdits | Gate::ViewData, Thing::Report(id)) => {
             (open_report(app, *id)?.title().to_owned(), THERE.to_owned())
         }
         (Gate::RunReport, Thing::Report(id)) => {
@@ -105,7 +105,8 @@ pub(crate) fn offer(app: &dyn AppAccess, tool: &str, input: &Value) -> Offer {
             report().map(|things| (Gate::ReportEdits, things))
         }
         "create_query" | "edit_query" => report().filter(|_| stays_on_the_connection(app, input)).map(|things| (Gate::QueryEdits, things)),
-        "summarize_results" => report().map(|things| (Gate::DataSummaries, things)),
+        // The tools that send actual data: summarized rows, individual rows, and pages with their data.
+        "summarize_results" | "read_results" | "inspect_rendered_page" => report().map(|things| (Gate::ViewData, things)),
         "run_report" => report().map(|things| (Gate::RunReport, things)),
         "edit_template" => text("template_id").map(|id| (Gate::TemplateEdits, vec![Thing::Template(id)])),
         "test_connection" => text("name")

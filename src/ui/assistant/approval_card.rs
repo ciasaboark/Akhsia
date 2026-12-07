@@ -222,7 +222,7 @@ pub(super) enum Extra {
     Nothing,
     /// A box for letting calls like it through for a while. `ticked` is how it starts out, and `changed` is told when
     /// the user ticks or unticks it.
-    Remember { minutes: u64, covers: String, ticked: bool, changed: Rc<dyn Fn(bool)> },
+    Remember { label: String, minutes: u64, covers: String, ticked: bool, changed: Rc<dyn Fn(bool)> },
     /// A second way of allowing the creation of a report, which allows edits of it too.
     NewReport { covers: String },
 }
@@ -231,8 +231,8 @@ type Decide = Rc<dyn Fn(Reply)>;
 
 /// The box of an offer, telling of what the user does with it.
 fn remember_box(extra: &Extra) -> Option<(gtk::CheckButton, gtk::Label)> {
-    let Extra::Remember { minutes, covers, ticked, changed } = extra else { return None };
-    let tick = gtk::CheckButton::builder().label(format!("Allow for the next {minutes} minutes")).active(*ticked).build();
+    let Extra::Remember { label, minutes, covers, ticked, changed } = extra else { return None };
+    let tick = gtk::CheckButton::builder().label(label).tooltip_text(format!("Lasts {minutes} minutes")).active(*ticked).build();
     let changed = changed.clone();
     tick.connect_toggled(move |tick| changed(tick.is_active()));
     Some((tick, caption(covers)))
@@ -610,7 +610,7 @@ mod tests {
 
         fn extra(&self) -> Extra {
             let ticked = self.ticked.clone();
-            Extra::Remember { minutes: 10, covers: "Changes to Sales".into(), ticked: self.ticked.get(), changed: Rc::new(move |now| ticked.set(now)) }
+            Extra::Remember { label: "Allow for the next 10 minutes".into(), minutes: 10, covers: "Changes to Sales".into(), ticked: self.ticked.get(), changed: Rc::new(move |now| ticked.set(now)) }
         }
 
         fn card(&self, state: &ApprovalState, extra: &Extra) -> gtk::Box {
