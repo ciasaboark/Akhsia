@@ -167,10 +167,6 @@ struct Panel {
 }
 
 impl Panel {
-    fn approval_pending(&self) -> bool {
-        self.session.activity() == Some(Activity::AwaitingApproval)
-    }
-
     fn scroll_to_end(&self) {
         let adjustment = self.widgets.scrolled.vadjustment();
         adjustment.set_value(adjustment.upper() - adjustment.page_size());
@@ -465,7 +461,16 @@ fn jump_to_latest() -> (gtk::Revealer, gtk::Button) {
         .halign(gtk::Align::Fill)
         .valign(gtk::Align::End)
         .reveal_child(false)
+        .can_target(false)
         .build();
+    // Only the control itself takes pointer events, and only while it is shown. Everything under the fade, and the
+    // conversation beneath it, keeps its clicks and its scrolling.
+    layers.set_can_target(false);
+    button.set_can_target(false);
+    revealer.connect_reveal_child_notify({
+        let button = button.clone();
+        move |revealer| button.set_can_target(revealer.reveals_child())
+    });
     (revealer, button)
 }
 
@@ -651,15 +656,16 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
     adjustment.connect_changed({
         let panel = Rc::downgrade(&panel);
         move |_| {
+            // Any change of size while the view is at the end keeps it there, including a request for approval that is
+            // waiting: that request is what the user has to see. The view is moved once the size has been laid out.
             if let Some(panel) = panel.upgrade()
                 && panel.follow.get()
-                && !panel.approval_pending()
             {
-                // The position is kept through the change of size before it is moved.
                 let panel = Rc::downgrade(&panel);
                 glib::idle_add_local_once(move || {
-                    if let Some(panel) = panel.upgrade() {
-                        panel.follow.set(true);
+                    if let Some(panel) = panel.upgrade()
+                        && panel.follow.get()
+                    {
                         panel.scroll_to_end();
                     }
                 });
@@ -986,6 +992,8 @@ mod tests {
         assert!(adjustment.upper() > adjustment.page_size() + 100.0, "the conversation has to overflow the view");
         let control = first_where::<gtk::Button>(&panel, &|button| button.has_css_class("ai-jump")).unwrap();
         let reveal = control.ancestor(gtk::Revealer::static_type()).and_downcast::<gtk::Revealer>().unwrap();
+        // Hidden, the control takes no pointer events, so the conversation under it keeps its clicks and scrolling.
+        assert!(!control.can_target() && !reveal.can_target());
         let at_end = || adjustment.upper() - adjustment.page_size();
         assert!(!reveal.reveals_child());
 
@@ -1003,6 +1011,7 @@ mod tests {
         fixture.rest();
         settle();
         assert!(reveal.reveals_child(), "a reply below the view shows the control");
+        assert!(control.can_target(), "shown, the control takes its clicks");
         assert!(adjustment.value() < 1.0, "the view is not moved for the reply");
 
         // Scrolling by hand to the end takes the control away.
