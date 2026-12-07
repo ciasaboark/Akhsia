@@ -130,6 +130,7 @@ struct Widgets {
     scrolled: gtk::ScrolledWindow,
     /// The control at the bottom of the conversation, shown while messages the user has not seen are below the view.
     jump: gtk::Revealer,
+    jump_button: gtk::Button,
     empty: gtk::Box,
     set_up: gtk::Button,
     progress: gtk::Box,
@@ -161,6 +162,8 @@ struct Panel {
     refreshing: Cell<bool>,
     /// Whether the view stays at the end as text arrives. Reading further up stops it.
     follow: Cell<bool>,
+    /// The most urgent kind of message the user has not seen, which colours the control.
+    unseen: Cell<Option<Unseen>>,
     model_action: gio::SimpleAction,
     reasoning_action: gio::SimpleAction,
     thinking_action: gio::SimpleAction,
@@ -181,8 +184,25 @@ impl Panel {
     fn set_following(&self, following: bool) {
         self.follow.set(following);
         if following {
+            self.unseen.set(None);
             self.widgets.jump.set_reveal_child(false);
         }
+    }
+
+    /// Shows the control for something new below the view, coloured for the most urgent thing not yet seen.
+    fn show_jump(&self, kind: Unseen) {
+        let worst = self.unseen.get().map_or(kind, |seen| seen.max(kind));
+        self.unseen.set(Some(worst));
+        let button = &self.widgets.jump_button;
+        for class in ["ai-jump-prompt", "ai-jump-error"] {
+            button.remove_css_class(class);
+        }
+        match worst {
+            Unseen::Prompt => button.add_css_class("ai-jump-prompt"),
+            Unseen::Error => button.add_css_class("ai-jump-error"),
+            Unseen::Reply => {}
+        }
+        self.widgets.jump.set_reveal_child(true);
     }
 
     fn update(self: &Rc<Self>, update: &Update) {
@@ -218,7 +238,7 @@ impl Panel {
                     self.set_following(true);
                 } else if !self.follow.get() {
                     // Something new arrived below what the user is reading.
-                    self.widgets.jump.set_reveal_child(true);
+                    self.show_jump(unseen_of(&item));
                 }
                 let view = ItemView::new(&item, &actions);
                 self.widgets.items.append(&view.widget);
@@ -408,6 +428,22 @@ fn offered(session: &ChatSession, call_id: &str) -> Extra {
             let gates = NEW_REPORT_GATES.map(|gate| format!("{} for {} minutes", gate.title().to_lowercase(), gate.minutes()));
             Extra::NewReport { covers: format!("Create and Allow Edits also allows, on the new report only: {}.", gates.join(" and ")) }
         }
+    }
+}
+
+/// What the user has not seen, from the least to the most urgent. A prompt needs an answer; an error needs attention.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Unseen {
+    Reply,
+    Error,
+    Prompt,
+}
+
+fn unseen_of(item: &Item) -> Unseen {
+    match item {
+        Item::Approval { state: ApprovalState::Pending, .. } | Item::Continue(_) => Unseen::Prompt,
+        Item::Error { .. } => Unseen::Error,
+        _ => Unseen::Reply,
     }
 }
 
@@ -609,12 +645,13 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
 
     let panel = Rc::new(Panel {
         session: session.clone(),
-        widgets: Widgets { gates, items, scrolled: scrolled.clone(), jump: jump.clone(), empty, set_up: set_up.clone(), progress, dots, status, connection, model: model.clone(), reasoning: reasoning.clone(), overflow, input: input.clone(), send: send.clone(), send_shown, stop_shown, hint, hint_shown, focus: focus.clone(), queued, queued_heading, queued_text },
+        widgets: Widgets { gates, items, scrolled: scrolled.clone(), jump: jump.clone(), jump_button: jump_button.clone(), empty, set_up: set_up.clone(), progress, dots, status, connection, model: model.clone(), reasoning: reasoning.clone(), overflow, input: input.clone(), send: send.clone(), send_shown, stop_shown, hint, hint_shown, focus: focus.clone(), queued, queued_heading, queued_text },
         views: RefCell::default(),
         actions: RefCell::new(None),
         choices: RefCell::default(),
         refreshing: Cell::new(false),
         follow: Cell::new(true),
+        unseen: Cell::new(None),
         model_action: model_action.clone(),
         reasoning_action: reasoning_action.clone(),
         thinking_action: thinking_action.clone(),
@@ -1026,6 +1063,77 @@ mod tests {
         fixture.rest();
         settle();
         assert!(!reveal.reveals_child(), "a message the user sends goes to the end");
+        window.close();
+    }
+
+    use crate::assistant::session::gate_tests::{Fixture, retitle};
+    use akhsia_ai::scripted::Step;
+
+    /// A chat with four long replies and a request for approval, scrolled up. Answering the request is the next step.
+    fn scrolled_up_past_an_approval(after: Vec<Step>) -> (Fixture, gtk::Widget, gtk::Window, gtk::Button, gtk::Revealer) {
+        adw::init().unwrap();
+        let long = "A reply long enough to take up several lines of the conversation, so that there is something to scroll past.";
+        let (tool, input) = retitle(1, "Renamed");
+        let mut steps: Vec<Step> = (0..4).map(|_| Step::text(long)).collect();
+        steps.push(Step::calls(&[(tool, input)]));
+        steps.extend(after);
+        let fixture = Fixture::scripted(glib::MainContext::default(), steps);
+        let panel = build(fixture.session.clone(), Rc::new(|| {}), Rc::new(|| {}), &super::Chrome::new());
+        let window = gtk::Window::new();
+        window.set_child(Some(&panel));
+        window.set_default_size(super::super::dock::OPEN_WIDTH, 300);
+        window.present();
+        for number in 1..=4 {
+            assert!(fixture.session.send(&format!("Message {number}")));
+            fixture.rest();
+            settle();
+        }
+        assert!(fixture.session.send("Rename it"));
+        fixture.rest();
+        settle();
+        let scrolled = first_where::<gtk::ScrolledWindow>(&panel, &|_| true).unwrap();
+        scrolled.vadjustment().set_value(0.0);
+        settle();
+        // Approved for this request only, so that the next request for the same change is asked about too.
+        for tick in boxes(&panel) {
+            tick.set_active(false);
+        }
+        click(&panel, "Allow Report Edit");
+        fixture.rest();
+        settle();
+        let control = first_where::<gtk::Button>(&panel, &|button| button.has_css_class("ai-jump")).unwrap();
+        let reveal = control.ancestor(gtk::Revealer::static_type()).and_downcast::<gtk::Revealer>().unwrap();
+        (fixture, panel, window, control, reveal)
+    }
+
+    #[gtk::test]
+    fn the_control_is_coloured_for_what_is_waiting_below_the_view() {
+        use akhsia_ai::scripted::Step;
+        use akhsia_ai::error::ProviderError;
+        // A reply that arrives while the user is reading further up is grey.
+        let (_fixture, _panel, window, control, reveal) = scrolled_up_past_an_approval(vec![Step::text("Done")]);
+        assert!(reveal.reveals_child());
+        assert!(!control.has_css_class("ai-jump-prompt") && !control.has_css_class("ai-jump-error"), "a reply stays grey");
+        window.close();
+
+        // A failure that arrives is red.
+        let (_fixture, _panel, window, control, reveal) =
+            scrolled_up_past_an_approval(vec![Step::Fail(ProviderError::protocol("the answer was broken"))]);
+        assert!(reveal.reveals_child());
+        assert!(control.has_css_class("ai-jump-error"), "an error is red");
+        assert!(!control.has_css_class("ai-jump-prompt"));
+        window.close();
+    }
+
+    #[gtk::test]
+    fn a_prompt_below_the_view_is_orange() {
+        use akhsia_ai::scripted::Step;
+        // A second request for approval arrives while the user is reading further up: it is orange.
+        let (fixture, _panel, window, control, reveal) = scrolled_up_past_an_approval(vec![Step::calls(&[(retitle(1, "Again").0, retitle(1, "Again").1)])]);
+        assert!(reveal.reveals_child());
+        assert!(control.has_css_class("ai-jump-prompt"), "a prompt is orange");
+        assert!(!control.has_css_class("ai-jump-error"));
+        drop(fixture);
         window.close();
     }
 

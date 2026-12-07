@@ -63,6 +63,16 @@ button.ai-jump { border-radius: 999px; padding: 4px 16px; min-height: 0; backgro
   0%, 100% { background-color: @card_bg_color; }
   50% { background-color: shade(@card_bg_color, 0.9); }
 }
+button.ai-jump.ai-jump-prompt { background-color: #ff9800; color: #1e1e1e; animation: ai-jump-pulse-prompt 2.4s ease-in-out infinite; }
+button.ai-jump.ai-jump-error { background-color: #e01b24; color: white; animation: ai-jump-pulse-error 2.4s ease-in-out infinite; }
+@keyframes ai-jump-pulse-prompt {
+  0%, 100% { background-color: #ff9800; }
+  50% { background-color: shade(#ff9800, 0.9); }
+}
+@keyframes ai-jump-pulse-error {
+  0%, 100% { background-color: #e01b24; }
+  50% { background-color: shade(#e01b24, 0.9); }
+}
 .ai-typing { padding: 10px 12px 8px 12px; border-radius: 14px 14px 14px 4px; background-color: alpha(currentColor, 0.09); }
 @keyframes ai-bounce {
   0%, 60%, 100% { transform: translateY(0); opacity: 0.35; }
