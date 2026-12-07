@@ -46,7 +46,8 @@ enum Entry {
 }
 
 struct Window {
-    window: adw::Window,
+    /// Held weakly: the window keeps this state alive, so the state does not keep the window alive.
+    window: glib::WeakRef<adw::Window>,
     attachments: Rc<RefCell<ReportAttachmentsV1>>,
     embedded_uses: BTreeMap<String, Vec<String>>,
     linked: Vec<LinkedPicture>,
@@ -73,8 +74,8 @@ pub(crate) fn present(parent: Option<&gtk::Window>, view: AttachmentsView, on_ch
     }
 
     let header = adw::HeaderBar::new();
-    let add_button = gtk::Button::builder().label("Add Picture…").icon_name("list-add-symbolic").build();
-    let delete_button = gtk::Button::builder().label("Delete Selected").icon_name("user-trash-symbolic").sensitive(false).build();
+    let add_button = gtk::Button::with_label("Add Picture…");
+    let delete_button = gtk::Button::builder().label("Delete Selected").sensitive(false).build();
     delete_button.add_css_class("destructive-action");
     let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     toolbar.set_margin_start(12);
@@ -114,7 +115,7 @@ pub(crate) fn present(parent: Option<&gtk::Window>, view: AttachmentsView, on_ch
     window.set_content(Some(&view_frame));
 
     let state = Rc::new(Window {
-        window: window.clone(),
+        window: window.downgrade(),
         attachments: Rc::new(RefCell::new(view.attachments)),
         embedded_uses: view.embedded_uses,
         linked: view.linked,
@@ -129,6 +130,11 @@ pub(crate) fn present(parent: Option<&gtk::Window>, view: AttachmentsView, on_ch
 
     install_css();
     rebuild(&state);
+    // The window owns the state: the handlers below refer to it weakly, so it lives as long as the window does.
+    let keep = state.clone();
+    window.connect_destroy(move |_| {
+        let _ = &keep;
+    });
 
     {
         let state = Rc::downgrade(&state);
@@ -167,10 +173,12 @@ pub(crate) fn present(parent: Option<&gtk::Window>, view: AttachmentsView, on_ch
     }
     {
         let keys = gtk::EventControllerKey::new();
-        let closing = window.clone();
+        let closing = window.downgrade();
         keys.connect_key_pressed(move |_, key, _, _| {
             if key == gdk::Key::Escape {
-                closing.close();
+                if let Some(window) = closing.upgrade() {
+                    window.close();
+                }
                 return glib::Propagation::Stop;
             }
             glib::Propagation::Proceed
@@ -179,6 +187,8 @@ pub(crate) fn present(parent: Option<&gtk::Window>, view: AttachmentsView, on_ch
     }
 
     window.present();
+    // Nothing is selected when the window opens, though the first card can be given the focus as it appears.
+    flow.unselect_all();
 }
 
 /// Lets the user choose one picture the report already holds, for an image widget. The cards look as they do in the
@@ -241,11 +251,13 @@ pub(crate) fn pick_picture(parent: Option<&gtk::Window>, attachments: ReportAtta
     let choose = {
         let hashes = hashes.clone();
         let on_pick = on_pick.clone();
-        let window = window.clone();
+        let window = window.downgrade();
         move |index: usize| {
             if let Some(hash) = hashes.get(index) {
                 on_pick(hash.clone());
-                window.close();
+                if let Some(window) = window.upgrade() {
+                    window.close();
+                }
             }
         }
     };
@@ -271,10 +283,12 @@ pub(crate) fn pick_picture(parent: Option<&gtk::Window>, attachments: ReportAtta
     }
     {
         let keys = gtk::EventControllerKey::new();
-        let closing = window.clone();
+        let closing = window.downgrade();
         keys.connect_key_pressed(move |_, key, _, _| {
             if key == gdk::Key::Escape {
-                closing.close();
+                if let Some(window) = closing.upgrade() {
+                    window.close();
+                }
                 return glib::Propagation::Stop;
             }
             glib::Propagation::Proceed
@@ -282,6 +296,8 @@ pub(crate) fn pick_picture(parent: Option<&gtk::Window>, attachments: ReportAtta
         window.add_controller(keys);
     }
     window.present();
+    // Nothing is selected when the window opens, though the first card can be given the focus as it appears.
+    flow.unselect_all();
 }
 
 /// The embedded copies selected in the window, by hash.
@@ -554,7 +570,9 @@ fn attach_card_gestures(state: &Rc<Window>, card: &gtk::Box, entry: Entry) {
 /// Shows one picture at full size, in its own window.
 fn view_picture(state: &Rc<Window>, entry: &Entry) {
     let viewer = adw::Window::builder().modal(false).default_width(800).default_height(600).build();
-    viewer.set_transient_for(Some(&state.window));
+    if let Some(window) = state.window.upgrade() {
+        viewer.set_transient_for(Some(&window));
+    }
     let picture = gtk::Picture::new();
     picture.set_content_fit(gtk::ContentFit::Contain);
     picture.set_can_shrink(true);
@@ -602,7 +620,9 @@ fn delete_pictures(state: &Rc<Window>, hashes: Vec<String>) {
             if in_use.len() == 1 { "picture is" } else { "pictures are" },
             if in_use.len() == 1 { "it" } else { "them" }
         );
-        show_alert(&state.window, "Picture In Use", &body);
+        if let Some(window) = state.window.upgrade() {
+            show_alert(&window, "Picture In Use", &body);
+        }
         return;
     }
     let count = free.len();
@@ -611,7 +631,8 @@ fn delete_pictures(state: &Rc<Window>, hashes: Vec<String>) {
         body.push_str(&format!(" {} in use will be kept.", in_use.len()));
     }
     let heading = if count == 1 { "Delete Picture?" } else { "Delete Pictures?" };
-    confirm(&state.window, heading, &body, "Delete", {
+    let Some(window) = state.window.upgrade() else { return };
+    confirm(&window, heading, &body, "Delete", {
         let state = Rc::downgrade(state);
         move || {
             let Some(state) = state.upgrade() else { return };
@@ -648,14 +669,17 @@ fn add_picture(state: &Rc<Window>) {
     let dialog = gtk::FileDialog::builder().title("Add Picture").modal(true).build();
     dialog.set_filters(Some(&filters));
     let weak: Weak<Window> = Rc::downgrade(state);
-    dialog.open(Some(&state.window), gio::Cancellable::NONE, move |chosen| {
+    let Some(window) = state.window.upgrade() else { return };
+    let alert_parent = window.clone();
+    let picker_parent = window.clone();
+    dialog.open(Some(&picker_parent), gio::Cancellable::NONE, move |chosen| {
         let Ok(file) = chosen else { return };
         let Some(state) = weak.upgrade() else { return };
         let Some(path) = file.path() else { return };
         let name = file.basename().map(|name| name.display().to_string());
         let bytes = match file.load_bytes(gio::Cancellable::NONE) {
             Ok((bytes, _)) => bytes.to_vec(),
-            Err(_) => return show_alert(&state.window, "Picture Not Read", "The picture could not be read."),
+            Err(_) => return show_alert(&alert_parent, "Picture Not Read", "The picture could not be read."),
         };
         let mime_type = guess_image_mime_type(&bytes, name.as_deref()).unwrap_or_default();
         let source_hash = crate::image_support::image_source_hash(&bytes);
@@ -668,7 +692,7 @@ fn add_picture(state: &Rc<Window>) {
             })
         };
         prompt_embed_image_dialog(
-            Some(state.window.clone().upcast()),
+            Some(window.clone().upcast()),
             path,
             bytes,
             name,
@@ -717,7 +741,11 @@ fn install_css() {
             font-size: smaller;\
             font-weight: 600;\
         }\
-        .report-attachment-card { padding: 6px; }",
+        .report-attachment-card { padding: 6px; border-radius: 12px; outline: 2px solid transparent; outline-offset: -2px; }\
+        flowboxchild:selected .report-attachment-card {\
+            outline-color: @accent_color;\
+            background-color: alpha(@accent_bg_color, 0.14);\
+        }",
     );
     if let Some(display) = gdk::Display::default() {
         gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
@@ -799,6 +827,16 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
 
+        // The attachments window: a card is selected through the list, and Delete Selected follows the selection.
+        let attachments_window = window_titled("Report Attachments").expect("the attachments window is open");
+        let cards = first_descendant::<gtk::FlowBox>(attachments_window.upcast_ref()).expect("the cards are in a list");
+        let delete = button_labelled(attachments_window.upcast_ref(), "Delete Selected").expect("there is a delete button");
+        pump();
+        assert!(!delete.is_sensitive(), "nothing is selected, so nothing can be deleted");
+        cards.select_child(&cards.child_at_index(0).expect("a card"));
+        pump();
+        assert!(delete.is_sensitive(), "a selected card lets its picture be deleted");
+
         // The chooser for an image widget opens on the same thread: GTK starts once per test run.
         let mut png = std::io::Cursor::new(Vec::new());
         image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(2, 2, image::Rgba([9, 9, 9, 255])))
@@ -822,9 +860,72 @@ mod tests {
         let chosen = Rc::new(RefCell::new(Vec::new()));
         let record = chosen.clone();
         pick_picture(None, pictures, Rc::new(move |hash| record.borrow_mut().push(hash)));
+        pump();
+        let chooser = window_titled("Choose a Picture").expect("the chooser is open");
+        let use_button = button_labelled(chooser.upcast_ref(), "Use Picture").expect("there is a use button");
+        let cards = first_descendant::<gtk::FlowBox>(chooser.upcast_ref()).expect("the pictures are in a list");
+        assert!(chosen.borrow().is_empty(), "nothing is chosen until the user acts");
+        assert!(!use_button.is_sensitive(), "Use Picture is off until a picture is selected");
+        cards.select_child(&cards.child_at_index(0).expect("a picture"));
+        pump();
+        assert!(use_button.is_sensitive(), "Use Picture is on once a picture is selected");
+        use_button.emit_clicked();
+        pump();
+        assert_eq!(*chosen.borrow(), vec![String::from("logo")], "the selected picture is the one chosen");
+    }
+}
+
+/// Runs what is waiting on the main context, so that signals and background loads have happened.
+fn pump() {
+    let context = glib::MainContext::default();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(200);
+    while std::time::Instant::now() < deadline {
         while context.pending() {
             context.iteration(false);
         }
-        assert!(chosen.borrow().is_empty(), "nothing is chosen until the user acts");
+        std::thread::sleep(std::time::Duration::from_millis(5));
     }
+}
+
+/// The first window with this title that is open.
+fn window_titled(title: &str) -> Option<gtk::Window> {
+    gtk::Window::toplevels()
+        .iter::<glib::Object>()
+        .filter_map(Result::ok)
+        .filter_map(|object| object.downcast::<gtk::Window>().ok())
+        .find(|window| window.title().as_deref() == Some(title))
+}
+
+/// The first widget of this type under `root`, in the order they are laid out.
+fn first_descendant<T: IsA<gtk::Widget>>(root: &gtk::Widget) -> Option<T> {
+    if let Some(found) = root.downcast_ref::<T>() {
+        return Some(found.clone());
+    }
+    let mut child = root.first_child();
+    while let Some(widget) = child {
+        if let Some(found) = first_descendant::<T>(&widget) {
+            return Some(found);
+        }
+        child = widget.next_sibling();
+    }
+    None
+}
+
+/// The button under `root` that shows this label.
+fn button_labelled(root: &gtk::Widget, label: &str) -> Option<gtk::Button> {
+    let mut found = None;
+    let mut child = root.first_child();
+    while let Some(widget) = child {
+        if let Some(button) = widget.downcast_ref::<gtk::Button>() {
+            if button.label().as_deref() == Some(label) {
+                return Some(button.clone());
+            }
+        }
+        found = button_labelled(&widget, label);
+        if found.is_some() {
+            return found;
+        }
+        child = widget.next_sibling();
+    }
+    found
 }
