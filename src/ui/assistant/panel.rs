@@ -9,9 +9,11 @@ use akhsia_ai::model::ReasoningLevel;
 use relm4::gtk;
 use relm4::gtk::{gdk, gio, glib, pango};
 
+use super::completion;
 use super::items::{Actions, ItemView};
 use super::approval_card::Extra;
 use super::gate_strip::GateStrip;
+use crate::assistant::commands;
 use crate::assistant::gates::{NEW_REPORT_GATES, Offer};
 use crate::application_database::assistant::StoredConnection;
 use crate::assistant::session::{ChatSession, Update};
@@ -34,6 +36,9 @@ const SENDING: &str = "Sending as soon as the current step ends";
 
 const CANCEL_HINT: &str = "Esc to cancel";
 const SEND_NOW_HINT: &str = "Esc to send queued messages now";
+
+/// The style of the completion shown in the composer.
+const COMPLETION: &str = "ai-completion";
 
 const COMPOSER_MARGIN: i32 = 8;
 /// What a chooser's button takes besides the text: its padding, border and arrow.
@@ -164,6 +169,10 @@ struct Panel {
     follow: Cell<bool>,
     /// The most urgent kind of message the user has not seen, which colours the control.
     unseen: Cell<Option<Unseen>>,
+    /// Set while the completion is being written or removed, so that the change does not complete again.
+    completing: Cell<bool>,
+    /// The open reports, by id and title, as last asked for when a `@` was typed.
+    reports: RefCell<Vec<(u64, String)>>,
     model_action: gio::SimpleAction,
     reasoning_action: gio::SimpleAction,
     thinking_action: gio::SimpleAction,
@@ -394,12 +403,124 @@ impl Panel {
 
     /// Sends what is written: as a new message, or to the turn that is running.
     fn send_written(&self) {
+        self.clear_completion();
         let buffer = self.widgets.input.buffer();
-        let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).to_string();
+        let text = self.typed_text();
+        if let Some(command) = commands::parse(&text) {
+            buffer.set_text("");
+            self.run_command(command);
+            return;
+        }
+        let text = commands::resolve_mentions(&text, &self.reports.borrow());
         let sent = if self.session.is_running() { self.session.steer(&text) } else { self.session.send(&text) };
         if sent {
             buffer.set_text("");
         }
+    }
+
+    /// Carries out a command of the composer, in place of sending it.
+    fn run_command(&self, command: &commands::Command) {
+        let session = &self.session;
+        match command.name {
+            "/new" => session.new_conversation(),
+            "/stop" => session.stop(),
+            "/retry" => {
+                session.retry();
+            }
+            "/compact" => {
+                session.compact_now();
+            }
+            "/continue" => {
+                session.send("Continue.");
+            }
+            "/reports" => session.list_reports(),
+            "/copy" => match session.last_reply() {
+                Some(text) => {
+                    if let Some(display) = gdk::Display::default() {
+                        display.clipboard().set_text(&text);
+                    }
+                }
+                None => session.information("There is no reply to copy yet."),
+            },
+            "/help" => session.information(
+                commands::COMMANDS.iter().map(|command| format!("{} : {}", command.name, command.summary)).collect::<Vec<_>>().join("\n"),
+            ),
+            _ => {}
+        }
+    }
+
+    /// What is written in the composer, without any completion that is shown but not yet accepted.
+    fn typed_text(&self) -> String {
+        let buffer = self.widgets.input.buffer();
+        let (start, end) = (buffer.start_iter(), buffer.end_iter());
+        match self.completion_range() {
+            Some((from, to)) => format!("{}{}", buffer.text(&start, &from, false), buffer.text(&to, &end, false)),
+            None => buffer.text(&start, &end, false).to_string(),
+        }
+    }
+
+    /// Where the completion shown after the cursor is, if one is shown.
+    fn completion_range(&self) -> Option<(gtk::TextIter, gtk::TextIter)> {
+        let buffer = self.widgets.input.buffer();
+        let tag = buffer.tag_table().lookup(COMPLETION)?;
+        let mut start = buffer.start_iter();
+        while start.forward_to_tag_toggle(Some(&tag)) {
+            if start.starts_tag(Some(&tag)) {
+                let mut end = start;
+                end.forward_to_tag_toggle(Some(&tag));
+                return Some((start, end));
+            }
+        }
+        None
+    }
+
+    /// The dimmed style of a completion: the text colour at reduced opacity.
+    fn completion_tag(&self) -> gtk::TextTag {
+        let buffer = self.widgets.input.buffer();
+        if let Some(tag) = buffer.tag_table().lookup(COMPLETION) {
+            return tag;
+        }
+        let colour = self.widgets.input.color();
+        let dimmed = gdk::RGBA::new(colour.red(), colour.green(), colour.blue(), 0.45);
+        buffer.create_tag(Some(COMPLETION), &[("foreground-rgba", &dimmed)]).expect("a named tag is created")
+    }
+
+    /// Removes the completion that is shown, if any.
+    fn clear_completion(&self) {
+        let Some((mut from, mut to)) = self.completion_range() else { return };
+        self.completing.set(true);
+        self.widgets.input.buffer().delete(&mut from, &mut to);
+        self.completing.set(false);
+    }
+
+    /// Shows the completion of what is typed before the cursor, when the cursor is at the end.
+    fn show_completion(&self) {
+        self.clear_completion();
+        let buffer = self.widgets.input.buffer();
+        let cursor = buffer.cursor_position();
+        if !buffer.iter_at_offset(cursor).is_end() {
+            return;
+        }
+        let before = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).to_string();
+        let Some(rest) = completion::suggest(&before, &self.reports.borrow()) else { return };
+        let tag = self.completion_tag();
+        self.completing.set(true);
+        let mut at = buffer.end_iter();
+        buffer.insert_with_tags(&mut at, &rest, &[&tag]);
+        buffer.place_cursor(&buffer.iter_at_offset(cursor));
+        self.completing.set(false);
+    }
+
+    /// Takes the completion that is shown, so that it is written as typed text. Returns whether there was one.
+    fn accept_completion(&self) -> bool {
+        let Some((from, to)) = self.completion_range() else { return false };
+        let buffer = self.widgets.input.buffer();
+        if let Some(tag) = buffer.tag_table().lookup(COMPLETION) {
+            buffer.remove_tag(&tag, &from, &to);
+        }
+        buffer.place_cursor(&to);
+        self.update_send();
+        true
     }
 }
 
@@ -648,6 +769,8 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
         session: session.clone(),
         widgets: Widgets { gates, items, scrolled: scrolled.clone(), jump: jump.clone(), jump_button: jump_button.clone(), empty, set_up: set_up.clone(), progress, dots, status, connection, model: model.clone(), reasoning: reasoning.clone(), overflow, input: input.clone(), send: send.clone(), send_shown, stop_shown, hint, hint_shown, focus: focus.clone(), queued, queued_heading, queued_text },
         views: RefCell::default(),
+        completing: Cell::new(false),
+        reports: RefCell::default(),
         actions: RefCell::new(None),
         choices: RefCell::default(),
         refreshing: Cell::new(false),
@@ -768,6 +891,13 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
                 }
                 return glib::Propagation::Stop;
             }
+            // Tab takes a completion that is shown; with none, it moves on as usual.
+            if key == gdk::Key::Tab
+                && let Some(panel) = panel.upgrade()
+                && panel.accept_completion()
+            {
+                return glib::Propagation::Stop;
+            }
             // Enter sends; with Shift it starts a new line.
             if matches!(key, gdk::Key::Return | gdk::Key::KP_Enter) && !modifiers.contains(gdk::ModifierType::SHIFT_MASK) {
                 if let Some(panel) = panel.upgrade() {
@@ -790,8 +920,24 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
     input.buffer().connect_changed({
         let panel = Rc::downgrade(&panel);
         move |_| {
-            if let Some(panel) = panel.upgrade() {
-                panel.update_send();
+            let Some(panel) = panel.upgrade() else { return };
+            if panel.completing.get() {
+                return;
+            }
+            panel.show_completion();
+            panel.update_send();
+            // A reference to a report completes from the reports open now, which are asked for as the `@` is typed.
+            if panel.typed_text().contains('@') {
+                let titles = panel.session.report_titles();
+                let weak = Rc::downgrade(&panel);
+                glib::spawn_future_local(async move {
+                    let titles = titles.await;
+                    if let Some(panel) = weak.upgrade() {
+                        *panel.reports.borrow_mut() = titles;
+                        panel.show_completion();
+                        panel.update_send();
+                    }
+                });
             }
         }
     });
@@ -1257,6 +1403,42 @@ mod tests {
             .filter_map(|index| controllers.item(index).and_downcast::<gtk::EventControllerKey>())
             .filter(|keys| keys.propagation_phase() == gtk::PropagationPhase::Capture)
             .any(|keys| keys.emit_by_name::<bool>("key-pressed", &[&gtk::glib::translate::IntoGlib::into_glib(key), &0u32, &gdk::ModifierType::empty()]))
+    }
+
+    #[gtk::test]
+    fn a_command_is_completed_with_tab_and_carried_out_when_sent() {
+        use crate::assistant::session::gate_tests::{Fixture, retitle};
+        adw::init().unwrap();
+        crate::icons::register();
+        let fixture = Fixture::on(glib::MainContext::default(), vec![retitle(1, "A")]);
+        let panel = build(fixture.session.clone(), Rc::new(|| {}), Rc::new(|| {}), &super::Chrome::new());
+        let window = gtk::Window::new();
+        window.set_child(Some(&panel));
+        window.set_default_size(super::super::dock::OPEN_WIDTH, 760);
+        window.present();
+        settle();
+        let input = shown::<gtk::TextView>(&panel).pop().unwrap();
+        let buffer = input.buffer();
+        let text = |buffer: &gtk::TextBuffer| buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).to_string();
+
+        buffer.set_text("/");
+        settle();
+        assert_eq!(text(&buffer), "/new", "the first command that matches is shown after the slash");
+        assert!(press(&input, gdk::Key::Tab), "Tab takes the completion");
+        assert_eq!(text(&buffer), "/new");
+        assert!(!press(&input, gdk::Key::Tab), "with nothing shown, Tab goes on as usual");
+
+        buffer.set_text("/help");
+        settle();
+        let before = fixture.session.item_count();
+        assert!(press(&input, gdk::Key::Return), "Enter carries the command out");
+        assert_eq!(text(&buffer), "", "a command clears the composer");
+        let last = fixture.session.item(fixture.session.item_count() - 1);
+        assert!(fixture.session.item_count() > before, "the command leaves a note in the chat");
+        match last {
+            Some(Item::Notice { text, .. }) => assert!(text.contains("/new") && text.contains("/help"), "the note lists the commands"),
+            other => panic!("expected a notice, got {other:?}"),
+        }
     }
 
     #[gtk::test]

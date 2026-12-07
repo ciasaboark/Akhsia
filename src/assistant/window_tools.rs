@@ -58,6 +58,11 @@ impl Toolbox for WindowTools {
         (self.post)(Box::new(|app| app.cancel_assistant_runs()));
     }
 
+    fn report_titles(&self) -> Answer<Vec<(u64, String)>> {
+        let answer = self.ask(|app, _, _| app.state().loaded_reports.iter().map(|report| (report.id, report.title().to_owned())).collect());
+        Box::pin(async { answer.await.unwrap_or_default() })
+    }
+
     fn registry(&self) -> Arc<Registry> {
         self.catalog.registry.clone()
     }

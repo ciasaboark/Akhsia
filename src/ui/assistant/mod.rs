@@ -3,6 +3,7 @@
 mod approval_card;
 mod audit_window;
 mod changes;
+mod completion;
 mod connection_draft;
 mod connection_window;
 mod diff;

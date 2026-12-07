@@ -194,8 +194,6 @@ pub enum Event {
     Compacted(Compacted),
     /// The message the user wrote during the turn is on its way to the model.
     Steered(String),
-    /// A model's server refused a request for being larger than it can read, and said how large it can read.
-    ContextLimit { model: String, limit: u64 },
 }
 
 /// How many times a turn shortens its conversation and asks again after a request was refused for being too large.
@@ -390,9 +388,9 @@ impl Turn<'_> {
                 // Too large for the model is not an answer to the user: the conversation is shortened, and asked again.
                 Some(Err(error)) if error.kind == ErrorKind::ContextFull && overflows < OVERFLOW_RETRIES => {
                     overflows += 1;
+                    // What the server said holds for this turn only: servers change their window on the fly.
                     if let Some(limit) = error.context_limit {
                         window = Some(limit);
-                        self.host.event(Event::ContextLimit { model: self.settings.model.clone(), limit });
                     }
                     // Down to about half of what the model can read, which leaves room for the answer and what follows.
                     let budget = window.map_or_else(|| compaction::estimate(history) / 2, |window| window / 2);

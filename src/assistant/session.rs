@@ -157,8 +157,6 @@ struct Running {
 struct State {
     /// Counts requests for approval, as the id of a call does not tell one from another.
     requests: u64,
-    /// How many tokens a model can read, where a server refused a request for being larger, by connection and model.
-    learned_windows: std::collections::HashMap<(String, String), u64>,
     /// Whether the user has the chat in front of them. Without that, nothing is asked of the app for the assistant.
     shown: bool,
     /// Tells the records of one conversation from those of another.
@@ -169,6 +167,8 @@ struct State {
     running: Option<Running>,
     /// Counts turns, so that a turn left over from an abandoned conversation is ignored.
     generation: u64,
+    /// Whether the conversation is being shortened, which must finish before anything else changes it.
+    compacting: bool,
     /// What the model is to be told with the next message.
     notes: Vec<String>,
     /// Approvals being remembered.
@@ -238,9 +238,9 @@ impl ChatSession {
             service,
             toolbox,
             state: Rc::new(RefCell::new(State {
-                learned_windows: std::collections::HashMap::new(),
                 shown: false,
                 requests: 0,
+                compacting: false,
                 conversation: uuid::Uuid::new_v4().to_string(),
                 history: Vec::new(),
                 transcript: Transcript::default(),
@@ -396,6 +396,7 @@ impl ChatSession {
         {
             let mut state = self.state.borrow_mut();
             state.generation += 1;
+            state.compacting = false;
             state.running = None;
             state.history.clear();
             state.notes.clear();
@@ -405,6 +406,154 @@ impl ChatSession {
         self.toolbox.reset();
         self.tell(Update::Cleared);
         self.tell(Update::Activity);
+    }
+
+    /// Writes something in the chat that is not from the assistant or the user, such as the result of a command.
+    pub(crate) fn information(&self, text: impl Into<String>) {
+        self.notice(NoticeKind::Information, text);
+    }
+
+    /// The open reports, by id and title.
+    pub(crate) fn report_titles(&self) -> super::toolbox::Answer<Vec<(u64, String)>> {
+        self.toolbox.report_titles()
+    }
+
+    /// Lists the open reports in the chat.
+    pub(crate) fn list_reports(&self) {
+        let titles = self.toolbox.report_titles();
+        let session = self.clone();
+        glib::spawn_future_local(async move {
+            let titles = titles.await;
+            let text = if titles.is_empty() {
+                "No report is open.".to_owned()
+            } else {
+                titles.iter().map(|(id, title)| format!("- {title} (report id {id})")).collect::<Vec<_>>().join("\n")
+            };
+            session.information(text);
+        });
+    }
+
+    /// The last reply of the assistant, as it was written.
+    pub(crate) fn last_reply(&self) -> Option<String> {
+        (0..self.item_count()).rev().find_map(|index| match self.item(index)? {
+            Item::Response(text) => Some(text),
+            _ => None,
+        })
+    }
+
+    /// Sends the last message the user wrote again. Returns whether it was sent.
+    pub(crate) fn retry(&self) -> bool {
+        let last = (0..self.item_count()).rev().find_map(|index| match self.item(index)? {
+            Item::User(text) => Some(text),
+            _ => None,
+        });
+        last.is_some_and(|text| self.send(&text))
+    }
+
+    /// Shortens the conversation now, as the assistant does by itself when it runs short of room. Returns whether it
+    /// started. What it did is told in the chat.
+    pub(crate) fn compact_now(&self) -> bool {
+        if self.is_running() || self.state.borrow().compacting {
+            self.information("The conversation cannot be shortened while the assistant is answering.");
+            return false;
+        }
+        let history = self.state.borrow().history.clone();
+        if history.is_empty() {
+            self.information("There is nothing to shorten yet.");
+            return false;
+        }
+        let preferences = self.service.preferences();
+        if !preferences.enabled {
+            return false;
+        }
+        let connections = self.service.connections();
+        let selection = {
+            let mut state = self.state.borrow_mut();
+            state.selection.fit(&connections);
+            state.selection.clone()
+        };
+        let Some(stored) = connections.iter().find(|stored| Some(&stored.connection.id) == selection.connection.as_ref()).cloned()
+        else {
+            self.information("No provider is chosen, so the conversation cannot be shortened.");
+            return false;
+        };
+        let job = Job {
+            stored: stored.clone(),
+            selection,
+            system: format!("{SYSTEM}\nToday is {}.", today().format("%A %-d %B %Y")),
+            calls: preferences.calls,
+        };
+        let access = self.service.access();
+        let runtime = self.service.runtime().clone();
+        // Usage is recorded through the same host as a turn's, which speaks to the app's database on its own.
+        let (asks, _) = mpsc::unbounded_channel();
+        let host = ChannelHost {
+            asks,
+            database: self.service.database(),
+            connection: stored.connection.id.clone(),
+            provider_title: stored.connection.title(),
+            limits: stored.connection.limits,
+            another_available: connections.iter().any(|other| other.connection.id != stored.connection.id),
+        };
+        let generation = {
+            let mut state = self.state.borrow_mut();
+            state.compacting = true;
+            state.generation
+        };
+        let session = self.clone();
+        glib::spawn_future_local(async move {
+            let shortened = async {
+                let provider = access.provider(job.stored.connection.clone()).await?;
+                let settings = job.settings(provider.as_ref()).await?;
+                let request = akhsia_ai::provider::Request {
+                    model: settings.model.clone(),
+                    system: settings.system.clone(),
+                    messages: Vec::new(),
+                    tools: Vec::new(),
+                    reasoning: settings.reasoning,
+                    show_thinking: false,
+                    model_info: settings.model_info.clone(),
+                };
+                let (reply, answer) = oneshot::channel();
+                runtime.spawn(async move {
+                    let mut history = history;
+                    let outcome = akhsia_ai::compaction::compact(provider.as_ref(), &request, &mut history).await;
+                    let outcome = match outcome {
+                        Some((kind, usage)) => {
+                            host.record_usage(usage, UsageKind::Compaction).await;
+                            Some(kind)
+                        }
+                        None => None,
+                    };
+                    let _ = reply.send((history, outcome));
+                });
+                Ok::<_, ProviderError>(answer.await)
+            };
+            let result = shortened.await;
+            session.finish_compaction(generation, result);
+        });
+        true
+    }
+
+    /// Takes the shortened conversation, if the conversation is still the one that was shortened, and says what happened.
+    fn finish_compaction(&self, generation: u64, result: Result<Result<(Vec<Message>, Option<Compacted>), oneshot::error::RecvError>, ProviderError>) {
+        if self.state.borrow().generation != generation {
+            return;
+        }
+        self.state.borrow_mut().compacting = false;
+        match result {
+            Ok(Ok((history, Some(Compacted::Summarized)))) => {
+                self.state.borrow_mut().history = history;
+                self.information("The older part of the conversation was summarized.");
+            }
+            Ok(Ok((history, Some(Compacted::Dropped)))) => {
+                self.state.borrow_mut().history = history;
+                self.information("The older part of the conversation was removed, as no summary could be made.");
+            }
+            Ok(Ok((_, None))) => self.information("There is nothing older than the latest turns to shorten."),
+            Ok(Err(_)) => self.notice(NoticeKind::Warning, "The conversation could not be shortened: the shortening stopped before it finished."),
+            Err(error) => self.notice(NoticeKind::Warning, format!("The conversation could not be shortened: {}", error.short_message())),
+        }
     }
 
     pub(crate) fn stop(&self) {
@@ -539,7 +688,7 @@ impl ChatSession {
     /// Sends a message and runs the turn it starts. Returns whether it was sent.
     pub(crate) fn send(&self, text: &str) -> bool {
         let text = text.trim();
-        if text.is_empty() || self.is_running() || !self.state.borrow().shown {
+        if text.is_empty() || self.is_running() || self.state.borrow().compacting || !self.state.borrow().shown {
             return false;
         }
         let preferences = self.service.preferences();
@@ -613,7 +762,6 @@ impl ChatSession {
         let job = Job {
             stored: stored.clone(),
             selection,
-            learned_windows: self.state.borrow().learned_windows.clone(),
             system: format!("{SYSTEM}\nToday is {}.", today().format("%A %-d %B %Y")),
             calls: preferences.calls,
         };
@@ -1182,12 +1330,6 @@ impl ChatSession {
 
     fn event(&self, event: Event) {
         match event {
-            Event::ContextLimit { model, limit } => {
-                let mut state = self.state.borrow_mut();
-                if let Some(connection) = state.selection.connection.clone() {
-                    state.learned_windows.insert((connection, model), limit);
-                }
-            }
             Event::Activity(activity) => {
                 // A new request starts new blocks.
                 if activity == Activity::Thinking {
@@ -1306,8 +1448,6 @@ impl ChatSession {
 struct Job {
     stored: StoredConnection,
     selection: Selection,
-    /// The sizes that servers have refused requests at, as of the start of the turn.
-    learned_windows: std::collections::HashMap<(String, String), u64>,
     system: String,
     calls: akhsia_ai::limits::CallLimits,
 }
@@ -1323,13 +1463,8 @@ impl Job {
             .selection
             .model_id(&stored)
             .ok_or_else(|| ProviderError::new(akhsia_ai::error::ErrorKind::Rejected, "The provider offers no models.", &[]))?;
-        // A server that refused a request for its size is believed over what it said before.
-        let mut model_info = self.selection.model_info(&stored).cloned();
-        if let Some(limit) = self.learned_windows.get(&(stored.connection.id.clone(), model.clone())) {
-            model_info.get_or_insert_with(|| akhsia_ai::provider::ModelInfo::named(model.clone())).context_window = Some(*limit);
-        }
         Ok(TurnSettings {
-            model_info,
+            model_info: self.selection.model_info(&stored).cloned(),
             model,
             system: self.system.clone(),
             reasoning: self.selection.reasoning,

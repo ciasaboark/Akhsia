@@ -332,7 +332,6 @@ async fn a_request_refused_for_its_size_is_shortened_and_asked_again_without_an_
     assert_eq!(end, TurnEnd::Completed);
     assert_eq!(provider.requests().len(), 3, "refused, summarized, asked again");
     let events = host.events.lock().unwrap();
-    assert!(events.iter().any(|event| matches!(event, Event::ContextLimit { model, limit: 1000 } if model == "m")), "the size is learned");
     assert!(events.iter().any(|event| matches!(event, Event::Compacted(_))));
     assert!(!events.iter().any(|event| matches!(event, Event::Warning(_))), "nothing is shown to the user as an error");
     assert_answered(&history);
