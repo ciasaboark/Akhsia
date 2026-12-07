@@ -20,6 +20,13 @@ pub(crate) const PRESET_MEDIUM: f64 = LETTER_PAGE_WIDTH_POINTS / 4.0;
 pub(crate) const PRESET_LARGE: f64 = LETTER_PAGE_WIDTH_POINTS / 2.0;
 pub(crate) const PRESET_XLARGE: f64 = LETTER_PAGE_WIDTH_POINTS;
 
+/// The key an embedded copy is stored under: the hash of the original file and the size the copy has. The format and
+/// quality are not part of it, so a copy at the same size replaces the one a report already holds, and a copy at another
+/// size is a separate copy.
+pub(crate) fn embedded_copy_key(source_file_hash: &str, width: u32, height: u32) -> String {
+    image_source_hash(format!("{source_file_hash} {width}x{height}").as_bytes())
+}
+
 /// Returns a stable source hash for raw image bytes using blake3.
 pub(crate) fn image_source_hash(bytes: &[u8]) -> String {
     use blake3::Hasher;
@@ -591,6 +598,17 @@ pub(crate) fn svg_has_external_references(bytes: &[u8]) -> Result<bool, String> 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_embedded_copy_is_identified_by_its_original_file_and_its_size() {
+        let original = image_source_hash(b"original bytes");
+        let other = image_source_hash(b"another file");
+        let at = |w: u32, h: u32| embedded_copy_key(&original, w, h);
+        assert_eq!(at(800, 600), at(800, 600), "the same file at the same size is the same copy");
+        assert_ne!(at(800, 600), at(600, 400), "another size is another copy");
+        assert_ne!(at(800, 600), embedded_copy_key(&other, 800, 600), "another file is another copy");
+        assert_ne!(at(800, 600), original, "a copy is not keyed by the original's bytes alone");
+    }
+
     use super::*;
 
     /// Confirms the image hash function produces stable output.

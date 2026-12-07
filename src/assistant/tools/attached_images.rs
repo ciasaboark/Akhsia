@@ -73,6 +73,7 @@ fn use_attached_image(context: &mut Context<'_>, input: Use) -> Result<Plan, Str
         height: Some(image.height),
         data_base64: glib::base64_encode(&png).to_string(),
         original_filename: Some(image.name.clone()),
+        source_file_hash: None,
     };
     let preview = preview("Allow the picture?", "Allow Picture", vec![
         text("The assistant wants to add the picture "),

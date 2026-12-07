@@ -1345,6 +1345,7 @@ mod tests {
                 height: Some(80),
                 data_base64: "data".to_string(),
                 original_filename: Some("image.png".to_string()),
+                source_file_hash: None,
             },
         );
         let open_report = OpenReportState::new(

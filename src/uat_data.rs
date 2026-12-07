@@ -107,6 +107,7 @@ fn write_template_uat_data() {
             height: Some(32),
             data_base64: relm4::gtk::glib::base64_encode(&banner_bytes).to_string(),
             original_filename: Some(String::from("C:/Users/jane/Pictures/banner.webp")),
+            source_file_hash: None,
         },
     );
     // An image no widget uses: it must not end up in a template.
@@ -123,6 +124,7 @@ fn write_template_uat_data() {
             height: Some(16),
             data_base64: relm4::gtk::glib::base64_encode(&spare_bytes).to_string(),
             original_filename: Some(String::from("unused.webp")),
+            source_file_hash: None,
         },
     );
 
