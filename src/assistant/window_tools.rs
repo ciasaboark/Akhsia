@@ -59,7 +59,12 @@ impl Toolbox for WindowTools {
     }
 
     fn report_titles(&self) -> Answer<Vec<(u64, String)>> {
-        let answer = self.ask(|app, _, _| app.state().loaded_reports.iter().map(|report| (report.id, report.title().to_owned())).collect());
+        // The reports viewed most recently come first, so that the list of them can show those first.
+        let answer = self.ask(|app, _, _| {
+            let mut reports: Vec<_> = app.state().loaded_reports.iter().collect();
+            reports.sort_by_key(|report| std::cmp::Reverse(report.last_viewed));
+            reports.into_iter().map(|report| (report.id, report.title().to_owned())).collect()
+        });
         Box::pin(async { answer.await.unwrap_or_default() })
     }
 

@@ -67,6 +67,8 @@ pub(crate) struct OpenReportState {
     pub(crate) outside_revision: u64,
     /// The persisted report definition currently being edited or viewed.
     pub(crate) report: ReportDefinition,
+    /// The switch number at which the report was last viewed, from the app state's count; 0 when it was not viewed yet.
+    pub(crate) last_viewed: u64,
     /// Tracks the currently selected connection name for this open report session.
     pub(crate) active_connection_name: Option<String>,
     /// Tracks the schema selected for the reserved schema query token.
@@ -126,6 +128,7 @@ impl OpenReportState {
         let query_states = Self::initial_query_states(&report);
         Self {
             id,
+            last_viewed: 0,
             report,
             active_connection_name,
             active_schema_name,
@@ -332,6 +335,24 @@ mod tests {
             zoom_percent: DEFAULT_RUNTIME_ZOOM_PERCENT,
             prompts: Vec::new(),
         }
+    }
+
+    /// Checks that switching to a different report records when each report was last viewed, and that showing the report
+    /// already shown is not a switch.
+    #[test]
+    fn switching_reports_records_when_each_was_last_viewed() {
+        let mut app = crate::state::AppState::default();
+        app.loaded_reports.push(OpenReportState::new(1, report_with_query_count(1), None, None, None, false, HashMap::new()));
+        app.loaded_reports.push(OpenReportState::new(2, report_with_query_count(1), None, None, None, false, HashMap::new()));
+
+        app.show_report(1);
+        app.show_report(2);
+        app.show_report(1);
+        app.show_report(1);
+
+        let viewed = |id: u64| app.loaded_reports.iter().find(|report| report.id == id).map(|report| report.last_viewed).unwrap_or_default();
+        assert!(viewed(1) > viewed(2), "report 1 was viewed last");
+        assert_eq!(app.view_clock, 3, "the repeat of report 1 is not a switch");
     }
 
     /// Checks that opening a multi-query report creates one runtime slot per query.

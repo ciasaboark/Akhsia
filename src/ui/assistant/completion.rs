@@ -1,23 +1,45 @@
-//! The text that completes what is being typed in the composer: a command after `/`, or an open report after `@`.
+//! The choices that complete what is being typed in the composer: a command after `/`, or an open report after `@`.
 //!
-//! The completion is shown after the cursor in a dimmed colour, and Tab takes it. Commands and reports are completed by
-//! the same rules, so that every command is completed the way a report reference is.
+//! The choices are listed at the cursor, and the highlighted one is taken with Tab or Enter. Commands and reports are
+//! completed by the same rules.
 
 use crate::assistant::commands::COMMANDS;
 
-/// The text that completes what is typed before the cursor, or `None` when there is nothing to complete. The
-/// completion is the rest of a command's name or of a report's title, and is never empty.
-pub(crate) fn suggest(before: &str, reports: &[(u64, String)]) -> Option<String> {
+/// One thing the composer can be completed to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Choice {
+    /// What the composer gets in place of the text typed, such as `/new` or `@Sales`.
+    pub(crate) insert: String,
+    /// What the list shows first, such as `/new` or the report's title.
+    pub(crate) label: String,
+    /// A few words on what it does, shown after the label. Empty when there is nothing to say.
+    pub(crate) summary: String,
+}
+
+/// The choices for what is typed before the cursor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Completions {
+    /// How many characters, counted back from the cursor, the choice replaces: the `/` or `@` and what follows it.
+    pub(crate) replaces: usize,
+    /// The choices in the order they are listed. Never empty.
+    pub(crate) choices: Vec<Choice>,
+}
+
+/// The choices that complete what is typed before the cursor, or `None` when there are none. A command is completed
+/// while its name is typed. A report is completed after an `@` that starts the message or follows a space, and the
+/// reports come in the order they are to be listed, so the ones viewed most recently come first.
+pub(crate) fn complete(before: &str, reports: &[(u64, String)]) -> Option<Completions> {
     if let Some(typed) = before.strip_prefix('/') {
-        // A command is completed while its name is typed: nothing after a space can be part of it.
+        // Nothing after a space can be part of a command's name.
         if typed.contains(char::is_whitespace) {
             return None;
         }
-        let typed = format!("/{typed}");
-        return COMMANDS
+        let choices: Vec<Choice> = COMMANDS
             .iter()
-            .find(|command| starts_with_ignoring_case(command.name, &typed) && command.name.chars().count() > typed.chars().count())
-            .map(|command| rest_after(command.name, typed.chars().count()));
+            .filter(|command| starts_with_ignoring_case(command.name, before) && !command.name.eq_ignore_ascii_case(before))
+            .map(|command| Choice { insert: command.name.to_owned(), label: command.name.to_owned(), summary: command.summary.to_owned() })
+            .collect();
+        return non_empty(before.chars().count(), choices);
     }
     // A report is completed after an `@` that starts the message or follows a space.
     let at = before.rfind('@')?;
@@ -26,19 +48,27 @@ pub(crate) fn suggest(before: &str, reports: &[(u64, String)]) -> Option<String>
         return None;
     }
     let typed = &before[at + 1..];
-    reports
-        .iter()
-        .find(|(_, title)| starts_with_ignoring_case(title, typed) && title.chars().count() > typed.chars().count())
-        .map(|(_, title)| rest_after(title, typed.chars().count()))
+    let usable = |title: &str| !title.trim().is_empty() && !title.eq_ignore_ascii_case(typed);
+    // Titles that start with what is typed come first, then those that have it inside.
+    let starting = reports.iter().filter(|(_, title)| usable(title) && starts_with_ignoring_case(title, typed));
+    let containing = reports.iter().filter(|(_, title)| usable(title) && !starts_with_ignoring_case(title, typed) && contains_ignoring_case(title, typed));
+    let choices: Vec<Choice> = starting
+        .chain(containing)
+        .map(|(_, title)| Choice { insert: format!("@{title}"), label: title.clone(), summary: String::new() })
+        .collect();
+    non_empty(typed.chars().count() + 1, choices)
+}
+
+fn non_empty(replaces: usize, choices: Vec<Choice>) -> Option<Completions> {
+    (!choices.is_empty()).then_some(Completions { replaces, choices })
 }
 
 fn starts_with_ignoring_case(whole: &str, start: &str) -> bool {
     whole.to_lowercase().starts_with(&start.to_lowercase())
 }
 
-/// What follows the first `count` characters of `text`.
-fn rest_after(text: &str, count: usize) -> String {
-    text.chars().skip(count).collect()
+fn contains_ignoring_case(whole: &str, part: &str) -> bool {
+    whole.to_lowercase().contains(&part.to_lowercase())
 }
 
 #[cfg(test)]
@@ -49,41 +79,71 @@ mod tests {
         vec![(1, "Sales".into()), (2, "Stock levels".into())]
     }
 
-    #[test]
-    fn a_command_is_completed_from_its_start() {
-        assert_eq!(suggest("/", &reports()), Some("new".to_owned()), "the first command that matches");
-        assert_eq!(suggest("/co", &reports()), Some("mpact".to_owned()));
-        assert_eq!(suggest("/CO", &reports()), Some("mpact".to_owned()), "case is not significant");
+    fn labels(completions: Option<Completions>) -> Vec<String> {
+        completions.map(|completions| completions.choices.into_iter().map(|choice| choice.label).collect()).unwrap_or_default()
     }
 
     #[test]
-    fn a_finished_command_or_one_that_matches_nothing_has_no_completion() {
-        assert_eq!(suggest("/new", &reports()), None, "already the whole name");
-        assert_eq!(suggest("/zzz", &reports()), None);
-        assert_eq!(suggest("/new ", &reports()), None, "the name is over once a space is typed");
+    fn a_slash_lists_every_command_with_what_it_does() {
+        let completions = complete("/", &reports()).unwrap();
+        assert_eq!(completions.replaces, 1);
+        assert_eq!(completions.choices.len(), COMMANDS.len());
+        assert_eq!(completions.choices[0].label, "/new");
+        assert_eq!(completions.choices[0].summary, "Start a new conversation");
+    }
+
+    #[test]
+    fn a_partly_typed_command_lists_the_commands_it_starts() {
+        assert_eq!(labels(complete("/co", &reports())), ["/compact", "/continue", "/copy"]);
+        assert_eq!(labels(complete("/CO", &reports())), ["/compact", "/continue", "/copy"], "case is not significant");
+        assert_eq!(complete("/co", &reports()).unwrap().replaces, 3, "the whole typed name is replaced");
+    }
+
+    #[test]
+    fn a_finished_command_or_one_that_matches_nothing_has_no_choices() {
+        assert_eq!(complete("/new", &reports()), None, "already the whole name");
+        assert_eq!(complete("/zzz", &reports()), None);
+        assert_eq!(complete("/new ", &reports()), None, "the name is over once a space is typed");
     }
 
     #[test]
     fn a_report_is_completed_after_an_at_sign_that_starts_a_word() {
-        assert_eq!(suggest("@Sa", &reports()), Some("les".to_owned()));
-        assert_eq!(suggest("add a total to @st", &reports()), Some("ock levels".to_owned()));
-        assert_eq!(suggest("@", &reports()), Some("Sales".to_owned()), "the first open report");
+        let all = complete("@", &reports()).unwrap();
+        assert_eq!(all.replaces, 1);
+        assert_eq!(labels(Some(all)), ["Sales", "Stock levels"]);
+        assert_eq!(labels(complete("@Sa", &reports())), ["Sales"]);
+        let inside = complete("add a total to @st", &reports()).unwrap();
+        assert_eq!(inside.replaces, 3);
+        assert_eq!(inside.choices[0].insert, "@Stock levels");
+    }
+
+    #[test]
+    fn reports_that_start_with_the_typed_text_come_before_those_that_contain_it() {
+        let reports = vec![(1, "Old sales".to_owned()), (2, "Sales".to_owned()), (3, "Salesforce".to_owned())];
+        assert_eq!(labels(complete("@sal", &reports)), ["Sales", "Salesforce", "Old sales"]);
+        assert_eq!(labels(complete("@ales", &reports)), ["Old sales", "Sales", "Salesforce"], "a title with the text inside is found, in the order given");
+    }
+
+    #[test]
+    fn the_reports_keep_the_order_they_are_given_in() {
+        let reports = vec![(2, "Stock levels".to_owned()), (1, "Sales".to_owned())];
+        assert_eq!(labels(complete("@", &reports)), ["Stock levels", "Sales"]);
     }
 
     #[test]
     fn an_at_sign_inside_a_word_is_not_a_reference() {
-        assert_eq!(suggest("mail@Sa", &reports()), None);
+        assert_eq!(complete("mail@Sa", &reports()), None);
     }
 
     #[test]
     fn nothing_is_completed_for_a_report_that_is_not_open() {
-        assert_eq!(suggest("@Zed", &reports()), None);
-        assert_eq!(suggest("@Sales", &reports()), None, "the title is already typed");
+        assert_eq!(complete("@Zed", &reports()), None);
+        assert_eq!(complete("@Sales", &reports()), None, "the title is already typed");
     }
 
     #[test]
     fn plain_text_has_no_completion() {
-        assert_eq!(suggest("hello there", &reports()), None);
-        assert_eq!(suggest("", &reports()), None);
+        assert_eq!(complete("hello there", &reports()), None);
+        assert_eq!(complete("", &reports()), None);
     }
 }

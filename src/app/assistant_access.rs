@@ -122,7 +122,7 @@ impl AppAccess for MainWindow<'_> {
         definition.selected_schema.clone_from(&schema);
         let validation = validate_report_prompts(&definition).prompts;
         self.model.state.loaded_reports.push(OpenReportState::new(report_id, definition, connection, schema, None, true, validation));
-        self.model.state.active_report_id = Some(report_id);
+        self.model.state.show_report(report_id);
         self.model.state.selected_report_elements.clear();
         self.model.sync_report_connection_usage();
         self.model.sync_shell_state();
@@ -183,7 +183,7 @@ impl AppAccess for MainWindow<'_> {
             return Err(String::from("The report is no longer open."));
         }
         if self.model.state.active_report_id != Some(report_id) {
-            self.model.state.active_report_id = Some(report_id);
+            self.model.state.show_report(report_id);
             self.model.sync_shell_state();
             self.model.sync_accelerators();
         }
@@ -431,7 +431,7 @@ impl AppAccess for MainWindow<'_> {
                     crate::ui::workspace::page_layout::show_page_set(report_id, &page_set);
                 }
                 if self.model.state.active_report_id != Some(report_id) {
-                    self.model.state.active_report_id = Some(report_id);
+                    self.model.state.show_report(report_id);
                     self.model.sync_shell_state();
                     self.model.sync_accelerators();
                 }

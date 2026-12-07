@@ -3078,7 +3078,7 @@ impl AppModel {
                 }
             }
             ShellCommand::ActivateWindow(report_id) => {
-                self.state.active_report_id = Some(report_id);
+                self.state.show_report(report_id);
                 self.state.selected_report_elements.clear();
                 self.sync_shell_state();
             }
@@ -3478,7 +3478,7 @@ impl AppModel {
         );
 
         self.state.loaded_reports.push(report);
-        self.state.active_report_id = Some(report_id);
+        self.state.show_report(report_id);
         self.state.selected_report_elements.clear();
         self.sync_report_connection_usage();
         self.sync_shell_state();
@@ -3812,7 +3812,7 @@ impl AppModel {
             return false;
         };
 
-        self.state.active_report_id = Some(report_id);
+        self.state.show_report(report_id);
         self.state.selected_report_elements.clear();
         self.sync_shell_state();
         self.sync_accelerators();
@@ -3880,7 +3880,7 @@ impl AppModel {
         );
 
         self.state.loaded_reports.push(report);
-        self.state.active_report_id = Some(report_id);
+        self.state.show_report(report_id);
         self.state.selected_report_elements.clear();
         self.sync_report_connection_usage();
         self.sync_shell_state();
@@ -4273,7 +4273,10 @@ impl AppModel {
         self.state
             .loaded_reports
             .retain(|report| report.id != report_id);
-        self.state.active_report_id = self.state.loaded_reports.first().map(|report| report.id);
+        match self.state.loaded_reports.first().map(|report| report.id) {
+            Some(first) => self.state.show_report(first),
+            None => self.state.active_report_id = None,
+        }
         self.state.selected_report_elements.clear();
         self.sync_report_connection_usage();
         self.sync_shell_state();
@@ -4324,7 +4327,7 @@ impl AppModel {
             .map(|index| (index + 1) % self.state.loaded_reports.len())
             .unwrap_or(0);
 
-        self.state.active_report_id = Some(self.state.loaded_reports[next_index].id);
+        self.state.show_report(self.state.loaded_reports[next_index].id);
         self.state.selected_report_elements.clear();
     }
 

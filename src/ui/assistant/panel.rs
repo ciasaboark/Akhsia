@@ -47,7 +47,8 @@ struct Staged {
     picture: gdk::Texture,
 }
 
-/// The style of the completion shown in the composer.
+/// The most choices listed under the composer at once; the rest scroll.
+const MAX_CHOICES_LISTED: i32 = 8;
 
 const COMPOSER_MARGIN: i32 = 8;
 /// What a chooser's button takes besides the text: its padding, border and arrow.
@@ -162,8 +163,12 @@ struct Widgets {
     reasoning: gtk::DropDown,
     overflow: gtk::MenuButton,
     input: gtk::TextView,
-    /// The completion drawn over the composer at the cursor, hidden when there is none.
-    ghost: gtk::Label,
+    /// The choices for what is being typed, listed over the composer at the cursor and hidden when there are none.
+    choice_box: gtk::Box,
+    choice_list: gtk::ListBox,
+    choice_scroll: gtk::ScrolledWindow,
+    /// The composer's overlay, over which the choices are drawn.
+    writing_area: gtk::Overlay,
     send: gtk::Button,
     send_shown: gtk::Revealer,
     stop_shown: gtk::Revealer,
@@ -187,8 +192,10 @@ struct Panel {
     follow: Cell<bool>,
     /// The most urgent kind of message the user has not seen, which colours the control.
     unseen: Cell<Option<Unseen>>,
-    /// The completion drawn after the cursor, which Tab takes. It is drawn over the text, never written into it.
-    completion: RefCell<Option<String>>,
+    /// The choices listed for what is being typed, when some are listed.
+    completion: RefCell<Option<completion::Completions>>,
+    /// Set by Escape, so that the choices stay hidden until the text changes.
+    completion_dismissed: Cell<bool>,
     /// The open reports, by id and title, as last asked for when a `@` was typed.
     reports: RefCell<Vec<(u64, String)>>,
     /// The images attached to the message being written.
@@ -569,56 +576,110 @@ impl Panel {
         buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).to_string()
     }
 
-    /// Works out the completion at the cursor and draws it there. It is offered only where the text before the cursor
-    /// completes a command or a report, and the text after the cursor is empty or starts with a space: a completion
-    /// is not drawn over a word.
+    /// Works out what is listed for what is typed at the cursor. The choices are offered only where the text before
+    /// the cursor completes a command or a report, and the text after the cursor is empty or starts with a space: a
+    /// choice is not offered over a word. Escape hides them until the text changes.
     fn refresh_completion(&self) {
-        let input = &self.widgets.input;
-        let buffer = input.buffer();
+        let buffer = self.widgets.input.buffer();
         let cursor = buffer.iter_at_offset(buffer.cursor_position());
         let after = buffer.text(&cursor, &buffer.end_iter(), false);
-        let suggestion = if after.is_empty() || after.starts_with(char::is_whitespace) {
-            let before = buffer.text(&buffer.start_iter(), &cursor, false);
-            completion::suggest(&before, &self.reports.borrow())
-        } else {
+        let completions = if self.completion_dismissed.get() || !(after.is_empty() || after.starts_with(char::is_whitespace)) {
             None
+        } else {
+            let before = buffer.text(&buffer.start_iter(), &cursor, false);
+            completion::complete(&before, &self.reports.borrow())
         };
-        let placed = suggestion.as_ref().and_then(|_| self.place_ghost(&cursor));
-        match (suggestion, placed) {
-            (Some(rest), Some(())) => {
-                self.widgets.ghost.set_label(&rest);
-                self.widgets.ghost.set_visible(true);
-                *self.completion.borrow_mut() = Some(rest);
+        match completions {
+            Some(completions) => self.list_choices(completions, &cursor),
+            None => self.hide_choices(),
+        }
+    }
+
+    /// Lists the choices at the cursor, with the first one highlighted. Up to eight show; the rest scroll.
+    fn list_choices(&self, completions: completion::Completions, cursor: &gtk::TextIter) {
+        // The same choices as are listed already are left as they are, so that the rows are not rebuilt under them.
+        let unchanged = self.completion.borrow().as_ref() == Some(&completions);
+        if !unchanged {
+            let list = &self.widgets.choice_list;
+            while let Some(row) = list.row_at_index(0) {
+                list.remove(&row);
             }
-            _ => {
-                self.widgets.ghost.set_visible(false);
-                *self.completion.borrow_mut() = None;
+            for choice in &completions.choices {
+                list.append(&choice_row(choice));
+            }
+            list.select_row(list.row_at_index(0).as_ref());
+            // The height of the rows that are listed at most, measured from a row, so that it follows the text size.
+            let row_height = list.row_at_index(0).map_or(0, |row| row.measure(gtk::Orientation::Vertical, -1).1);
+            self.widgets.choice_scroll.set_max_content_height(if row_height > 0 { row_height * MAX_CHOICES_LISTED } else { -1 });
+            *self.completion.borrow_mut() = Some(completions);
+        }
+        // Above the line the cursor is on: its bottom edge is the top of the cursor's line.
+        let input = &self.widgets.input;
+        let location = input.iter_location(cursor);
+        let (x, y) = input.buffer_to_window_coords(gtk::TextWindowType::Widget, location.x(), location.y());
+        if let Some((x, y)) = input.translate_coordinates(&self.widgets.writing_area, f64::from(x), f64::from(y)) {
+            let overlay = &self.widgets.writing_area;
+            self.widgets.choice_box.set_margin_start(x.round().max(0.0) as i32);
+            self.widgets.choice_box.set_margin_bottom((overlay.height() - y.round() as i32).max(0));
+        }
+        self.widgets.choice_box.set_visible(true);
+    }
+
+    fn hide_choices(&self) {
+        self.widgets.choice_box.set_visible(false);
+        *self.completion.borrow_mut() = None;
+    }
+
+    fn choices_shown(&self) -> bool {
+        self.widgets.choice_box.is_visible()
+    }
+
+    /// Moves the highlight up or down the choices, and keeps the highlighted one in view.
+    fn move_choice(&self, step: i32) {
+        let list = &self.widgets.choice_list;
+        let count = self.completion.borrow().as_ref().map_or(0, |completions| completions.choices.len()) as i32;
+        if count == 0 {
+            return;
+        }
+        let current = list.selected_row().map_or(0, |row| row.index());
+        let Some(row) = list.row_at_index((current + step).clamp(0, count - 1)) else { return };
+        list.select_row(Some(&row));
+        if let Some(bounds) = row.compute_bounds(list) {
+            let adjustment = self.widgets.choice_scroll.vadjustment();
+            let (top, bottom) = (f64::from(bounds.y()), f64::from(bounds.y() + bounds.height()));
+            if top < adjustment.value() {
+                adjustment.set_value(top);
+            } else if bottom > adjustment.value() + adjustment.page_size() {
+                adjustment.set_value(bottom - adjustment.page_size());
             }
         }
     }
 
-    /// Moves the drawn completion to the cursor. None when the cursor has no place on screen yet.
-    fn place_ghost(&self, cursor: &gtk::TextIter) -> Option<()> {
-        let input = &self.widgets.input;
-        let overlay = self.widgets.ghost.parent()?;
-        let location = input.iter_location(cursor);
-        let (x, y) = input.buffer_to_window_coords(gtk::TextWindowType::Widget, location.x(), location.y());
-        let (x, y) = input.translate_coordinates(&overlay, f64::from(x), f64::from(y))?;
-        self.widgets.ghost.set_margin_start(x.round() as i32);
-        self.widgets.ghost.set_margin_top(y.round() as i32);
-        Some(())
-    }
-
-    /// Writes the completion that is drawn, so that it is typed text. Returns whether there was one.
-    fn accept_completion(&self) -> bool {
-        let Some(rest) = self.completion.borrow_mut().take() else { return false };
+    /// Takes the highlighted choice: what was typed for it is replaced by the choice. Returns whether there was one.
+    fn accept_choice(&self) -> bool {
+        let Some(completions) = self.completion.borrow().clone() else { return false };
+        let index = self.widgets.choice_list.selected_row().map_or(0, |row| row.index() as usize);
+        let Some(choice) = completions.choices.get(index) else { return false };
         let buffer = self.widgets.input.buffer();
-        let mut end = buffer.end_iter();
-        buffer.insert(&mut end, &rest);
-        self.widgets.ghost.set_visible(false);
+        let cursor = buffer.cursor_position();
+        let mut from = buffer.iter_at_offset((cursor - completions.replaces as i32).max(0));
+        let mut to = buffer.iter_at_offset(cursor);
+        buffer.delete(&mut from, &mut to);
+        buffer.insert_at_cursor(&choice.insert);
+        self.hide_choices();
         self.update_send();
         true
     }
+}
+
+/// One choice as a row of the list: its name, and what it does when there is something to say.
+fn choice_row(choice: &completion::Choice) -> gtk::ListBoxRow {
+    let line = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    line.append(&gtk::Label::builder().label(&choice.label).xalign(0.0).css_classes(["ai-choice-name"]).build());
+    if !choice.summary.is_empty() {
+        line.append(&gtk::Label::builder().label(&choice.summary).xalign(0.0).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::End).css_classes(["dim-label"]).build());
+    }
+    gtk::ListBoxRow::builder().child(&line).css_classes(["ai-choice"]).build()
 }
 
 fn typing_dots() -> gtk::Box {
@@ -828,11 +889,16 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
     buttons.append(&stop_shown);
     buttons.append(&send_shown);
     let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    // The completion is drawn over the text at the cursor. It is not text, so typing and deleting never touch it.
-    let ghost = gtk::Label::builder().xalign(0.0).halign(gtk::Align::Start).valign(gtk::Align::Start).can_target(false).can_focus(false).visible(false).css_classes(["dim-label", "ai-ghost"]).build();
+    // The choices for what is typed are listed over the composer, above the cursor. They are drawn in the panel rather
+    // than in a popup, so they are shown and hidden with the text, and take no focus, so the text keeps the keys.
+    let choice_list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::Single).css_classes(["ai-choices"]).build();
+    choice_list.set_can_focus(false);
+    let choice_scroll = gtk::ScrolledWindow::builder().child(&choice_list).propagate_natural_height(true).hscrollbar_policy(gtk::PolicyType::Never).min_content_width(320).build();
+    let choice_box = gtk::Box::builder().css_classes(["ai-choices-box"]).halign(gtk::Align::Start).valign(gtk::Align::End).visible(false).build();
+    choice_box.append(&choice_scroll);
     let writing_area = gtk::Overlay::new();
     writing_area.set_child(Some(&writing));
-    writing_area.add_overlay(&ghost);
+    writing_area.add_overlay(&choice_box);
     line.append(&writing_area);
     line.append(&buttons);
     // Room for both from the start, so that nothing else moves when the second one appears.
@@ -911,9 +977,10 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
 
     let panel = Rc::new(Panel {
         session: session.clone(),
-        widgets: Widgets { gates, staged: staged.clone(), items, scrolled: scrolled.clone(), jump: jump.clone(), jump_button: jump_button.clone(), empty, set_up: set_up.clone(), progress, dots, status, connection, model: model.clone(), reasoning: reasoning.clone(), overflow, input: input.clone(), ghost: ghost.clone(), send: send.clone(), send_shown, stop_shown, hint, hint_shown, focus: focus.clone(), queued, queued_heading, queued_text },
+        widgets: Widgets { gates, staged: staged.clone(), items, scrolled: scrolled.clone(), jump: jump.clone(), jump_button: jump_button.clone(), empty, set_up: set_up.clone(), progress, dots, status, connection, model: model.clone(), reasoning: reasoning.clone(), overflow, input: input.clone(), choice_box: choice_box.clone(), choice_list: choice_list.clone(), choice_scroll: choice_scroll.clone(), writing_area: writing_area.clone(), send: send.clone(), send_shown, stop_shown, hint, hint_shown, focus: focus.clone(), queued, queued_heading, queued_text },
         views: RefCell::default(),
         completion: RefCell::new(None),
+        completion_dismissed: Cell::new(false),
         reports: RefCell::default(),
         staged: RefCell::default(),
         actions: RefCell::new(None),
@@ -1025,6 +1092,24 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
     keys.connect_key_pressed({
         let panel = Rc::downgrade(&panel);
         move |_, key, _, modifiers| {
+            // While choices are listed, Up and Down move through them, Tab or Enter takes the highlighted one, and Escape
+            // hides them. Shift+Enter still starts a new line.
+            if let Some(panel) = panel.upgrade()
+                && panel.choices_shown()
+            {
+                let plain_enter = matches!(key, gdk::Key::Return | gdk::Key::KP_Enter) && !modifiers.contains(gdk::ModifierType::SHIFT_MASK);
+                match key {
+                    gdk::Key::Down => panel.move_choice(1),
+                    gdk::Key::Up => panel.move_choice(-1),
+                    gdk::Key::Escape => {
+                        panel.completion_dismissed.set(true);
+                        panel.hide_choices();
+                    }
+                    _ if (key == gdk::Key::Tab || plain_enter) && panel.accept_choice() => {}
+                    _ => return glib::Propagation::Proceed,
+                }
+                return glib::Propagation::Stop;
+            }
             // Escape sends what is waiting at once, and with nothing waiting stops the turn. Only here, in the message
             // being written.
             if key == gdk::Key::Escape
@@ -1041,13 +1126,6 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
                 && modifiers.contains(gdk::ModifierType::CONTROL_MASK)
                 && let Some(panel) = panel.upgrade()
                 && panel.staged_clipboard_picture()
-            {
-                return glib::Propagation::Stop;
-            }
-            // Tab takes a completion that is shown; with none, it moves on as usual.
-            if key == gdk::Key::Tab
-                && let Some(panel) = panel.upgrade()
-                && panel.accept_completion()
             {
                 return glib::Propagation::Stop;
             }
@@ -1125,6 +1203,7 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
         let panel = Rc::downgrade(&panel);
         move |_| {
             let Some(panel) = panel.upgrade() else { return };
+            panel.completion_dismissed.set(false);
             panel.refresh_completion();
             panel.update_send();
             // A reference to a report completes from the reports open now, which are asked for as the `@` is typed.
@@ -1624,8 +1703,8 @@ mod tests {
 
         buffer.set_text("/");
         settle();
-        assert_eq!(text(&buffer), "/", "the completion is drawn, not written into the composer");
-        assert_eq!(ghost_text(&panel).as_deref(), Some("new"), "the first command that matches is shown after the slash");
+        assert_eq!(text(&buffer), "/", "the choices are listed, not written into the composer");
+        assert_eq!(listed(&panel).and_then(|names| names.first().cloned()).as_deref(), Some("/new"), "the commands are listed after the slash, the first highlighted");
         assert!(press(&input, gdk::Key::Tab), "Tab takes the completion");
         assert_eq!(text(&buffer), "/new");
         assert!(!press(&input, gdk::Key::Tab), "with nothing shown, Tab goes on as usual");
@@ -1643,9 +1722,47 @@ mod tests {
         }
     }
 
-    /// The completion drawn over the composer, if one is shown.
-    fn ghost_text(panel: &gtk::Widget) -> Option<String> {
-        shown::<gtk::Label>(panel).into_iter().find(|label| label.has_css_class("ai-ghost") && label.is_visible()).map(|label| label.label().to_string())
+    /// The names of the choices listed under the composer, when they are listed.
+    fn listed(panel: &gtk::Widget) -> Option<Vec<String>> {
+        let choices = choice_box(panel)?;
+        if !choices.is_visible() {
+            return None;
+        }
+        let mut names = Vec::new();
+        choice_names(choices.upcast_ref(), &mut names);
+        Some(names)
+    }
+
+    /// The first choice listed under the composer, when they are listed.
+    fn first_listed(panel: &gtk::Widget) -> Option<String> {
+        listed(panel)?.into_iter().next()
+    }
+
+    fn choice_box(widget: &gtk::Widget) -> Option<gtk::Widget> {
+        if widget.has_css_class("ai-choices-box") {
+            return Some(widget.clone());
+        }
+        let mut child = widget.first_child();
+        while let Some(current) = child {
+            if let Some(found) = choice_box(&current) {
+                return Some(found);
+            }
+            child = current.next_sibling();
+        }
+        None
+    }
+
+    fn choice_names(widget: &gtk::Widget, names: &mut Vec<String>) {
+        if let Some(label) = widget.downcast_ref::<gtk::Label>()
+            && label.has_css_class("ai-choice-name")
+        {
+            names.push(label.label().to_string());
+        }
+        let mut child = widget.first_child();
+        while let Some(current) = child {
+            choice_names(&current, names);
+            child = current.next_sibling();
+        }
     }
 
     /// Deletes the character before the cursor, as Backspace does.
@@ -1669,45 +1786,134 @@ mod tests {
         window.present();
         settle();
         let input = shown::<gtk::TextView>(&panel).pop().unwrap();
+        input.grab_focus();
+        settle();
         let buffer = input.buffer();
         let text = |buffer: &gtk::TextBuffer| buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).to_string();
 
         buffer.insert_at_cursor("@");
         settle();
         assert_eq!(text(&buffer), "@", "the completion is not in the composer");
-        assert_eq!(ghost_text(&panel).as_deref(), Some("Sales"), "a @ offers the open report");
+        assert_eq!(first_listed(&panel).as_deref(), Some("Sales"), "a @ offers the open report");
 
         buffer.insert_at_cursor(" ");
         settle();
-        assert_eq!(ghost_text(&panel), None, "a space ends the mention");
+        assert_eq!(listed(&panel), None, "a space ends the mention");
 
         backspace(&buffer);
         settle();
-        assert_eq!(ghost_text(&panel).as_deref(), Some("Sales"), "back at the end of the @, it is offered again");
+        assert_eq!(first_listed(&panel).as_deref(), Some("Sales"), "back at the end of the @, it is offered again");
 
         backspace(&buffer);
         settle();
         assert_eq!(text(&buffer), "", "the composer is empty");
-        assert_eq!(ghost_text(&panel), None);
+        assert_eq!(listed(&panel), None);
         buffer.insert_at_cursor("@");
         settle();
-        assert_eq!(ghost_text(&panel).as_deref(), Some("Sales"), "a new @ in an empty composer is offered");
+        assert_eq!(first_listed(&panel).as_deref(), Some("Sales"), "a new @ in an empty composer is offered");
 
         buffer.insert_at_cursor(" ");
         settle();
         buffer.place_cursor(&buffer.iter_at_offset(1));
         settle();
-        assert_eq!(ghost_text(&panel).as_deref(), Some("Sales"), "moving the cursor back to the end of the @ offers it again");
+        assert_eq!(first_listed(&panel).as_deref(), Some("Sales"), "moving the cursor back to the end of the @ offers it again");
 
         buffer.set_text("@Sa");
         buffer.place_cursor(&buffer.iter_at_offset(2));
         settle();
-        assert_eq!(ghost_text(&panel), None, "a completion is not drawn over a word");
+        assert_eq!(listed(&panel), None, "a completion is not drawn over a word");
 
-        buffer.set_text("@");
+        // Cleared and typed again, as a user does it: set_text would replace the text in one step, which is not what is typed.
+        let (mut start, mut end) = (buffer.start_iter(), buffer.end_iter());
+        buffer.delete(&mut start, &mut end);
         settle();
+        buffer.insert_at_cursor("@");
+        settle();
+        assert_eq!(first_listed(&panel).as_deref(), Some("Sales"), "a new @ in an empty composer is offered");
         assert!(press(&input, gdk::Key::Tab), "Tab takes the completion");
         assert_eq!(text(&buffer), "@Sales", "taking it writes it as typed text");
+    }
+
+    #[gtk::test]
+    fn choices_are_moved_through_with_the_arrows_taken_with_tab_and_hidden_with_escape() {
+        use crate::assistant::session::gate_tests::{Fixture, retitle};
+        adw::init().unwrap();
+        crate::icons::register();
+        let fixture = Fixture::on(glib::MainContext::default(), vec![retitle(1, "A")]);
+        let panel = build(fixture.session.clone(), Rc::new(|| {}), Rc::new(|| {}), crate::ui::assistant::dock::AttachFolder::none(), &super::Chrome::new());
+        let window = gtk::Window::new();
+        window.set_child(Some(&panel));
+        window.set_default_size(super::super::dock::OPEN_WIDTH, 760);
+        window.present();
+        settle();
+        let input = shown::<gtk::TextView>(&panel).pop().unwrap();
+        let buffer = input.buffer();
+        let text = |buffer: &gtk::TextBuffer| buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).to_string();
+
+        buffer.set_text("/");
+        settle();
+        assert!(press(&input, gdk::Key::Down), "Down moves through the choices");
+        assert!(press(&input, gdk::Key::Tab), "Tab takes the highlighted choice");
+        assert_eq!(text(&buffer), "/compact", "the second command was highlighted");
+
+        buffer.set_text("/");
+        settle();
+        assert!(press(&input, gdk::Key::Escape), "Escape hides the choices");
+        assert_eq!(listed(&panel), None);
+        buffer.insert_at_cursor("n");
+        settle();
+        assert_eq!(listed(&panel), Some(vec!["/new".to_owned()]), "typing again lists them again");
+    }
+
+    #[gtk::test]
+    fn typing_narrows_an_open_list_and_keeps_it_open() {
+        use crate::assistant::session::gate_tests::{Fixture, retitle};
+        adw::init().unwrap();
+        crate::icons::register();
+        let fixture = Fixture::on(glib::MainContext::default(), vec![retitle(1, "Sales")]);
+        let panel = build(fixture.session.clone(), Rc::new(|| {}), Rc::new(|| {}), crate::ui::assistant::dock::AttachFolder::none(), &super::Chrome::new());
+        let window = gtk::Window::new();
+        window.set_child(Some(&panel));
+        window.set_default_size(super::super::dock::OPEN_WIDTH, 760);
+        window.present();
+        settle();
+        let input = shown::<gtk::TextView>(&panel).pop().unwrap();
+        let buffer = input.buffer();
+
+        buffer.insert_at_cursor("/");
+        settle();
+        assert_eq!(listed(&panel).map(|names| names.len()), Some(crate::assistant::commands::COMMANDS.len()), "every command is listed after the slash");
+        buffer.insert_at_cursor("c");
+        settle();
+        assert_eq!(listed(&panel), Some(vec!["/compact".to_owned(), "/continue".to_owned(), "/copy".to_owned()]), "typing narrows the list and it stays open");
+        window.destroy();
+    }
+
+    #[gtk::test]
+    fn an_at_list_is_still_open_after_typing_into_it() {
+        use crate::assistant::session::gate_tests::{Fixture, retitle};
+        adw::init().unwrap();
+        crate::icons::register();
+        let fixture = Fixture::on(glib::MainContext::default(), vec![retitle(1, "Sales")]);
+        let panel = build(fixture.session.clone(), Rc::new(|| {}), Rc::new(|| {}), crate::ui::assistant::dock::AttachFolder::none(), &super::Chrome::new());
+        let window = gtk::Window::new();
+        window.set_child(Some(&panel));
+        window.set_default_size(super::super::dock::OPEN_WIDTH, 760);
+        window.present();
+        settle();
+        let input = shown::<gtk::TextView>(&panel).pop().unwrap();
+        let buffer = input.buffer();
+
+        buffer.insert_at_cursor("@");
+        settle();
+        assert_eq!(listed(&panel).map(|names| names.len()), Some(2), "both open reports are listed after the @");
+        buffer.insert_at_cursor("S");
+        settle();
+        assert_eq!(listed(&panel).map(|names| names.len()), Some(2), "both reports start with S, so both are still listed");
+        buffer.insert_at_cursor("a");
+        settle();
+        assert_eq!(listed(&panel), Some(vec!["Sales".to_owned()]), "typing narrows the list and it stays open");
+        window.destroy();
     }
 
     #[gtk::test]

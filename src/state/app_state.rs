@@ -28,6 +28,8 @@ pub(crate) struct AppState {
     pub(crate) loaded_reports: Vec<OpenReportState>,
     /// Records the currently active report identifier, if one is open.
     pub(crate) active_report_id: Option<u64>,
+    /// Counts the switches between reports, so that each report records when it was last viewed in order.
+    pub(crate) view_clock: u64,
     /// Tracks the currently selected report elements used by formatting tools.
     pub(crate) selected_report_elements: Vec<ReportSelection>,
 }
@@ -100,6 +102,20 @@ impl AppState {
                 format!("Aksia - [{dirty_prefix}{}]", report.title())
             })
             .unwrap_or_else(|| String::from("Akhsia"))
+    }
+
+    /// Makes a loaded report the one being viewed. A switch to a different report records the time of the view on
+    /// that report, so that the reports viewed most recently can be listed first.
+    pub(crate) fn show_report(&mut self, report_id: u64) {
+        if self.active_report_id == Some(report_id) {
+            return;
+        }
+        self.view_clock += 1;
+        let clock = self.view_clock;
+        if let Some(report) = self.loaded_reports.iter_mut().find(|report| report.id == report_id) {
+            report.last_viewed = clock;
+        }
+        self.active_report_id = Some(report_id);
     }
 
     /// Returns the currently active loaded report, if one has been selected.
@@ -450,6 +466,7 @@ impl Default for AppState {
             selected_connection_name: None,
             loaded_reports: Vec::new(),
             active_report_id: None,
+            view_clock: 0,
             selected_report_elements: Vec::new(),
         }
     }
