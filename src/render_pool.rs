@@ -1,4 +1,3 @@
-#![cfg_attr(not(test), allow(dead_code))] // Wired into the page set viewer in the next change.
 //! A pool of render workers, shared by everything that rasterizes pages.
 //!
 //! The pool knows nothing about pages. It keeps a queue of tasks, runs each task on a worker of the output

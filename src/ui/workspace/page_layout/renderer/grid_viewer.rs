@@ -8,6 +8,8 @@ use crate::ui::workspace::zoom_bar::{ZoomActions, ZoomBar, ZoomMode};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use relm4::gtk;
@@ -15,13 +17,12 @@ use relm4::gtk::cairo;
 use relm4::gtk::glib;
 use relm4::gtk::prelude::*;
 
+use crate::render_pool::{OutputTarget, Priority, RenderPool, Submission};
 use crate::state::PageLayoutV1;
+use crate::ui::workspace::page_layout::renderer::raster_worker::{RasterOutput, RasterTask, raster_worker_factory};
 use crate::ui::workspace::page_layout::common::layout_adapter::PageSetSummary;
-use crate::ui::workspace::page_layout::renderer::cairo_draw::{
-    PageBitmapV1, render_page_bitmap, render_page_rect, render_page_thumbnail,
-};
+use crate::ui::workspace::page_layout::renderer::cairo_draw::PageBitmapV1;
 use crate::ui::workspace::page_layout::renderer::pdf::page_size_points;
-use crate::ui::workspace::page_layout::common::query_table::paginate_query_table_columns;
 use crate::ui::workspace::page_layout::renderer::render_plan::{PageRenderPlanV1, derive_page_render_plan};
 
 /// Space around the page grid; the part beyond the gap shows neighboring pages.
@@ -112,12 +113,11 @@ pub(crate) struct GridViewerConfig {
 struct GridCell {
     row: usize,
     col: usize,
-    page_index: usize,
 }
 
 /// Rendered state for the active page set.
 struct ActivePageSet {
-    plan: Rc<PageRenderPlanV1>,
+    plan: Arc<PageRenderPlanV1>,
     cells: Vec<GridCell>,
     rows: usize,
     cols: usize,
@@ -161,11 +161,16 @@ struct ViewerState {
     incomplete: HashSet<(usize, u32)>,
     /// The finished-image job count the cache was last checked against.
     seen_jobs: u64,
-    pending: Vec<(usize, u32)>,
+    /// Whole-page renders on their way from the pool, each with the flag that cancels it.
+    in_flight_pages: HashMap<(usize, u32), Arc<AtomicBool>>,
     /// Rendered parts of big pages, one per page.
     detail: HashMap<usize, Detail>,
-    pending_detail: Vec<DetailJob>,
-    render_scheduled: bool,
+    /// Parts of big pages on their way from the pool, one per page.
+    in_flight_details: HashMap<usize, (DetailJob, Arc<AtomicBool>)>,
+    /// Whether finished renders are being collected on a timer.
+    collecting: bool,
+    /// The workers that draw pages, shared with nothing else.
+    pool: RenderPool<RasterTask, RasterOutput>,
     generation: u64,
     animation: Option<glib::SourceId>,
     fitted: bool,
@@ -179,7 +184,7 @@ struct ViewerState {
     visible: HashSet<usize>,
     /// Minimap thumbnails, kept apart from the page bitmaps so the two never push each other out.
     thumbnails: HashMap<(usize, u32), Thumbnail>,
-    pending_thumbnails: Vec<(usize, u32)>,
+    in_flight_thumbnails: HashMap<(usize, u32), Arc<AtomicBool>>,
     /// Counts minimap paints; a thumbnail remembers the paint that last used it.
     thumbnail_clock: u64,
     /// Where the pointer last was over the viewer, in viewport pixels; zooming stays put there.
@@ -194,6 +199,37 @@ struct ViewerState {
     /// True while a pinch is held down. Renders wait for the whole pinch, however still the fingers
     /// are, and the quiet period only starts when the pinch ends.
     pinch_active: bool,
+}
+
+/// Cancels every render on its way. A render not yet started is dropped by the pool.
+fn cancel_in_flight(state: &mut ViewerState) {
+    for cancel in state.in_flight_pages.values().chain(state.in_flight_thumbnails.values()) {
+        cancel.store(true, Ordering::Relaxed);
+    }
+    for (_, cancel) in state.in_flight_details.values() {
+        cancel.store(true, Ordering::Relaxed);
+    }
+    state.in_flight_pages.clear();
+    state.in_flight_details.clear();
+    state.in_flight_thumbnails.clear();
+}
+
+/// Cancels the renders of pages at other widths: the view no longer shows them at that size.
+fn drop_stale_pages(state: &mut ViewerState, width_px: u32) {
+    state.in_flight_pages.retain(|(_, width), cancel| {
+        let keep = *width == width_px;
+        if !keep {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        keep
+    });
+    state.in_flight_details.retain(|_, (job, cancel)| {
+        let keep = job.width_px == width_px;
+        if !keep {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        keep
+    });
 }
 
 /// Drops rendered bitmaps that are not on screen, largest first, once they use too much memory.
@@ -317,7 +353,6 @@ fn build_active(page_set: &PageSetSummary, report_title: &str) -> Option<ActiveP
         .map(|(index, _)| GridCell {
             row: index / cols,
             col: index % cols,
-            page_index: index,
         })
         .collect();
     let rows = cells.iter().map(|cell| cell.row).max().map_or(0, |r| r + 1);
@@ -328,7 +363,7 @@ fn build_active(page_set: &PageSetSummary, report_title: &str) -> Option<ActiveP
         .map(|page| page_size_points(&page.page_setup))
         .unwrap_or((612.0, 792.0));
     Some(ActivePageSet {
-        plan: Rc::new(plan),
+        plan: Arc::new(plan),
         cells,
         rows,
         cols,
@@ -455,185 +490,177 @@ impl Viewer {
         ));
     }
 
-    /// Queues a render of one page at a quantized pixel width.
-    fn request_render(self: &Rc<Self>, page_index: usize, width_px: u32, front: bool) {
+    /// Hands a render to the pool, and makes sure its result is collected when it is ready.
+    fn submit(self: &Rc<Self>, submission: Submission<RasterTask>) {
+        self.state.borrow_mut().pool.submit(submission);
+        self.ensure_collecting();
+    }
+
+    /// Collects finished renders on a timer while any are on their way.
+    fn ensure_collecting(self: &Rc<Self>) {
+        {
+            let mut state = self.state.borrow_mut();
+            if state.collecting {
+                return;
+            }
+            state.collecting = true;
+        }
+        let viewer = self.clone();
+        glib::timeout_add_local(Duration::from_millis(8), move || {
+            viewer.collect_results();
+            let mut state = viewer.state.borrow_mut();
+            let idle = state.in_flight_pages.is_empty()
+                && state.in_flight_details.is_empty()
+                && state.in_flight_thumbnails.is_empty();
+            if idle {
+                state.collecting = false;
+                glib::ControlFlow::Break
+            } else {
+                glib::ControlFlow::Continue
+            }
+        });
+    }
+
+    /// Takes in the renders the pool has finished, and redraws what they are for. A render for a page set that
+    /// is no longer shown, or for a zoom that has since changed, is dropped.
+    fn collect_results(self: &Rc<Self>) {
+        let outputs = self.state.borrow().pool.take_results();
+        if outputs.is_empty() {
+            return;
+        }
+        for output in outputs {
+            match output {
+                RasterOutput::Page { generation, page_index, width_px, bitmap } => {
+                    let key = (page_index, width_px);
+                    let incomplete = bitmap.as_ref().is_some_and(|bitmap| bitmap.incomplete);
+                    let surface = bitmap.and_then(bitmap_surface);
+                    let mut state = self.state.borrow_mut();
+                    state.in_flight_pages.remove(&key);
+                    if let Some(surface) = surface.filter(|_| state.generation == generation) {
+                        state.cache.insert(key, surface);
+                        trim_cache(&mut state);
+                        if incomplete {
+                            state.incomplete.insert(key);
+                        } else {
+                            state.incomplete.remove(&key);
+                        }
+                    }
+                }
+                RasterOutput::Detail { generation, page_index, width_px, rect, bitmap } => {
+                    let incomplete = bitmap.as_ref().is_some_and(|bitmap| bitmap.incomplete);
+                    let surface = bitmap.and_then(bitmap_surface);
+                    let mut state = self.state.borrow_mut();
+                    if state
+                        .in_flight_details
+                        .get(&page_index)
+                        .is_some_and(|(job, _)| job.width_px == width_px && job.rect == rect)
+                    {
+                        state.in_flight_details.remove(&page_index);
+                    }
+                    if let Some(surface) = surface.filter(|_| state.generation == generation) {
+                        state.detail.insert(page_index, Detail { width_px, rect, surface, incomplete });
+                    }
+                }
+                RasterOutput::Thumbnail { generation, page_index, width_px, bitmap } => {
+                    let key = (page_index, width_px);
+                    let surface = bitmap.and_then(bitmap_surface);
+                    let mut state = self.state.borrow_mut();
+                    state.in_flight_thumbnails.remove(&key);
+                    if let Some(surface) = surface.filter(|_| state.generation == generation) {
+                        let last_used = state.thumbnail_clock;
+                        state.thumbnails.insert(key, Thumbnail { surface, last_used });
+                        trim_thumbnails(&mut state);
+                    }
+                }
+            }
+        }
+        self.paint.queue_draw();
+        self.minimap.queue_draw();
+    }
+
+    /// Starts a render of one whole page at a quantized pixel width, unless it is drawn or on its way already.
+    /// Renders wait while the zoom changes.
+    fn request_render(self: &Rc<Self>, page_index: usize, width_px: u32, _front: bool) {
         if self.zooming() {
             return;
         }
-        {
-            let mut state = self.state.borrow_mut();
-            if state.cache.contains_key(&(page_index, width_px))
-                || state.pending.contains(&(page_index, width_px))
-            {
+        let key = (page_index, width_px);
+        let (plan, generation) = {
+            let state = self.state.borrow();
+            if state.cache.contains_key(&key) || state.in_flight_pages.contains_key(&key) {
                 return;
             }
-            if front {
-                state.pending.insert(0, (page_index, width_px));
-            } else {
-                state.pending.push((page_index, width_px));
-            }
-            if state.render_scheduled {
-                return;
-            }
-            state.render_scheduled = true;
-        }
-        let viewer = self.clone();
-        glib::idle_add_local_once(move || viewer.render_next());
+            (state.active.as_ref().map(|active| active.plan.clone()), state.generation)
+        };
+        let Some(plan) = plan else { return };
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.state.borrow_mut().in_flight_pages.insert(key, cancel.clone());
+        self.submit(Submission {
+            target: OutputTarget::Raster,
+            priority: Priority::Interactive,
+            cancel: Some(cancel),
+            task: RasterTask::Page { generation, plan, page_index, width_px },
+        });
     }
 
-    /// Queues the render of part of a big page, replacing any earlier request for that page.
+    /// Starts a render of part of a big page, replacing any part of that page on its way.
     fn request_detail(self: &Rc<Self>, job: DetailJob) {
         if self.zooming() {
             return;
         }
-        {
-            let mut state = self.state.borrow_mut();
-            if state.pending_detail.contains(&job) {
+        let (plan, generation) = {
+            let state = self.state.borrow();
+            if state.in_flight_details.get(&job.page_index).is_some_and(|(queued, _)| *queued == job) {
                 return;
             }
-            state.pending_detail.retain(|queued| queued.page_index != job.page_index);
-            state.pending_detail.insert(0, job);
-            if state.render_scheduled {
-                return;
-            }
-            state.render_scheduled = true;
-        }
-        let viewer = self.clone();
-        glib::idle_add_local_once(move || viewer.render_next());
-    }
-
-    /// Renders one queued part of a big page; returns true when one was handled.
-    fn render_next_detail(self: &Rc<Self>) -> bool {
-        let (job, plan, generation) = {
-            let mut state = self.state.borrow_mut();
-            if state.pending_detail.is_empty() {
-                return false;
-            }
-            let job = state.pending_detail.remove(0);
-            let plan = state.active.as_ref().map(|active| active.plan.clone());
-            (job, plan, state.generation)
+            (state.active.as_ref().map(|active| active.plan.clone()), state.generation)
         };
-        let Some(plan) = plan else { return true };
-        let (page_width, _) = plan
-            .pages
-            .get(job.page_index)
-            .map(|page| page_size_points(&page.page_setup))
-            .unwrap_or((612.0, 792.0));
-        let scale = f64::from(job.width_px) / page_width;
-        if let Ok(bitmap) = render_page_rect(&plan, job.page_index, scale, job.rect) {
-            let incomplete = bitmap.incomplete;
-            if let Some(surface) = bitmap_surface(bitmap) {
-                let mut state = self.state.borrow_mut();
-                if state.generation == generation {
-                    state.detail.insert(
-                        job.page_index,
-                        Detail { width_px: job.width_px, rect: job.rect, surface, incomplete },
-                    );
-                }
-            }
+        let Some(plan) = plan else { return };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let superseded = self
+            .state
+            .borrow_mut()
+            .in_flight_details
+            .insert(job.page_index, (job.clone(), cancel.clone()));
+        if let Some((_, old)) = superseded {
+            old.store(true, Ordering::Relaxed);
         }
-        self.paint.queue_draw();
-        true
+        self.submit(Submission {
+            target: OutputTarget::Raster,
+            priority: Priority::Interactive,
+            cancel: Some(cancel),
+            task: RasterTask::Detail {
+                generation,
+                plan,
+                page_index: job.page_index,
+                width_px: job.width_px,
+                rect: job.rect,
+            },
+        });
     }
 
-    /// Queues the render of one minimap thumbnail.
+    /// Starts a render of one minimap thumbnail. Thumbnails come after the pages in view.
     fn request_thumbnail(self: &Rc<Self>, page_index: usize, width_px: u32) {
         if self.zooming() {
             return;
         }
-        {
-            let mut state = self.state.borrow_mut();
-            let key = (page_index, width_px);
-            if state.thumbnails.contains_key(&key) || state.pending_thumbnails.contains(&key) {
+        let key = (page_index, width_px);
+        let (plan, generation) = {
+            let state = self.state.borrow();
+            if state.thumbnails.contains_key(&key) || state.in_flight_thumbnails.contains_key(&key) {
                 return;
             }
-            state.pending_thumbnails.push(key);
-            if state.render_scheduled {
-                return;
-            }
-            state.render_scheduled = true;
-        }
-        let viewer = self.clone();
-        glib::idle_add_local_once(move || viewer.render_next());
-    }
-
-    /// Renders one queued minimap thumbnail; returns true when one was handled.
-    fn render_next_thumbnail(self: &Rc<Self>) -> bool {
-        let (key, plan, generation) = {
-            let mut state = self.state.borrow_mut();
-            if state.pending_thumbnails.is_empty() {
-                return false;
-            }
-            let key = state.pending_thumbnails.remove(0);
-            let plan = state.active.as_ref().map(|active| active.plan.clone());
-            (key, plan, state.generation)
+            (state.active.as_ref().map(|active| active.plan.clone()), state.generation)
         };
-        let Some(plan) = plan else { return true };
-        if let Ok(bitmap) = render_page_thumbnail(&plan, key.0, f64::from(key.1))
-            && let Some(surface) = bitmap_surface(bitmap)
-        {
-            let mut state = self.state.borrow_mut();
-            if state.generation == generation {
-                let last_used = state.thumbnail_clock;
-                state.thumbnails.insert(key, Thumbnail { surface, last_used });
-                trim_thumbnails(&mut state);
-            }
-        }
-        self.minimap.queue_draw();
-        true
-    }
-
-    /// Renders one queued page, then schedules the next one.
-    fn render_next(self: &Rc<Self>) {
-        // While the zoom changes, nothing is rendered; the end of the change starts the renders again.
-        if self.zooming() {
-            self.state.borrow_mut().render_scheduled = false;
-            return;
-        }
-        // Parts of big pages are in view, so they come before whole pages.
-        if self.render_next_detail() {
-            let viewer = self.clone();
-            glib::idle_add_local_once(move || viewer.render_next());
-            return;
-        }
-        // Whole pages the main view needs come first, then minimap thumbnails.
-        if self.state.borrow().pending.is_empty() && self.render_next_thumbnail() {
-            let viewer = self.clone();
-            glib::idle_add_local_once(move || viewer.render_next());
-            return;
-        }
-        let job = {
-            let mut state = self.state.borrow_mut();
-            if state.pending.is_empty() {
-                state.render_scheduled = false;
-                return;
-            }
-            let job = state.pending.remove(0);
-            let plan = state.active.as_ref().map(|active| active.plan.clone());
-            let generation = state.generation;
-            (job, plan, generation)
-        };
-        let ((page_index, width_px), plan, generation) = job;
-        if let Some(plan) = plan
-            && let Ok(bitmap) = render_page_bitmap(&plan, page_index, f64::from(width_px))
-            && let incomplete = bitmap.incomplete
-            && let Some(surface) = bitmap_surface(bitmap)
-        {
-            let mut state = self.state.borrow_mut();
-            if state.generation == generation {
-                state.cache.insert((page_index, width_px), surface);
-                trim_cache(&mut state);
-                if incomplete {
-                    state.incomplete.insert((page_index, width_px));
-                } else {
-                    state.incomplete.remove(&(page_index, width_px));
-                }
-            }
-        }
-        self.paint.queue_draw();
-        self.minimap.queue_draw();
-        let viewer = self.clone();
-        glib::idle_add_local_once(move || viewer.render_next());
+        let Some(plan) = plan else { return };
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.state.borrow_mut().in_flight_thumbnails.insert(key, cancel.clone());
+        self.submit(Submission {
+            target: OutputTarget::Raster,
+            priority: Priority::Background,
+            cancel: Some(cancel),
+            task: RasterTask::Thumbnail { generation, plan, page_index, width_px },
+        });
     }
 
     /// Scrolls so the given cell is centered, optionally animated.
@@ -733,22 +760,8 @@ impl Viewer {
 
     /// The zoom has settled: pages are drawn again at the new size, and renders that waited resume.
     fn end_zoom(self: &Rc<Self>) {
-        let resume = {
-            let mut state = self.state.borrow_mut();
-            // The timer has fired, so there is nothing to remove for it.
-            state.zoom_settle = None;
-            let waiting = !state.pending.is_empty() || !state.pending_detail.is_empty() || !state.pending_thumbnails.is_empty();
-            if waiting && !state.render_scheduled {
-                state.render_scheduled = true;
-                true
-            } else {
-                false
-            }
-        };
-        if resume {
-            let viewer = self.clone();
-            glib::idle_add_local_once(move || viewer.render_next());
-        }
+        // The timer has fired, so there is nothing left to remove; renders may start again.
+        self.state.borrow_mut().zoom_settle = None;
         self.paint.queue_draw();
         self.minimap.queue_draw();
     }
@@ -887,13 +900,12 @@ impl Viewer {
             state.active_index = index;
             state.active = active;
             state.cache.clear();
-            state.pending.clear();
             state.detail.clear();
-            state.pending_detail.clear();
             state.incomplete.clear();
             state.thumbnails.clear();
-            state.pending_thumbnails.clear();
+            cancel_in_flight(&mut state);
             state.generation += 1;
+            state.pool.set_minimum(usize::from(state.active.is_some()));
             state.focused = (0, 0);
             state.fitted = false;
             state.user_zoomed = false;
@@ -1119,7 +1131,7 @@ fn draw_canvas(viewer: &Rc<Viewer>, cr: &cairo::Context) {
         let width_px = (((pw * scale) / 8.0).ceil() * 8.0).max(8.0) as u32;
         {
             let mut state = viewer.state.borrow_mut();
-            state.pending.retain(|(_, w)| *w != width_px);
+            drop_stale_pages(&mut state, width_px);
             state.visible = HashSet::from([page_index]);
         }
         let view = (0.0, 0.0, f64::from(viewer.paint.width()), f64::from(viewer.paint.height()));
@@ -1166,8 +1178,7 @@ fn draw_canvas(viewer: &Rc<Viewer>, cr: &cairo::Context) {
     // Drop stale canvas jobs; the pages still needed are requested again below.
     {
         let mut state = viewer.state.borrow_mut();
-        state.pending.retain(|(_, w)| *w != width_px);
-        state.pending_detail.retain(|job| job.width_px == width_px);
+        drop_stale_pages(&mut state, width_px);
     }
     let mut visible = HashSet::new();
     for row in row_first..=row_last {
@@ -1632,10 +1643,11 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
             cache: HashMap::new(),
             incomplete: HashSet::new(),
             seen_jobs: 0,
-            pending: Vec::new(),
+            in_flight_pages: HashMap::new(),
             detail: HashMap::new(),
-            pending_detail: Vec::new(),
-            render_scheduled: false,
+            in_flight_details: HashMap::new(),
+            collecting: false,
+            pool: RenderPool::new(raster_worker_factory()),
             generation: 0,
             animation: None,
             fitted: false,
@@ -1649,7 +1661,7 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
             single: false,
             visible: HashSet::new(),
             thumbnails: HashMap::new(),
-            pending_thumbnails: Vec::new(),
+            in_flight_thumbnails: HashMap::new(),
             thumbnail_clock: 0,
         }),
         config,
