@@ -191,6 +191,9 @@ struct ViewerState {
     /// Set while the zoom is changing: renders wait, and the timer ends the change once the zoom
     /// has been still for `ZOOM_SETTLE_MS`.
     zoom_settle: Option<glib::SourceId>,
+    /// True while a pinch is held down. Renders wait for the whole pinch, however still the fingers
+    /// are, and the quiet period only starts when the pinch ends.
+    pinch_active: bool,
 }
 
 /// Drops rendered bitmaps that are not on screen, largest first, once they use too much memory.
@@ -711,10 +714,14 @@ impl Viewer {
     /// Zooms by a step on the user's say-so, around the pointer when it is over the viewer and
     /// otherwise around the center. The zoom controls then show no choice.
     /// Starts, or extends, a zoom change: renders wait until the zoom has been still for a moment.
+    /// While a pinch is held down there is no quiet period to wait for, so no timer runs.
     fn begin_zoom(self: &Rc<Self>) {
         let previous = self.state.borrow_mut().zoom_settle.take();
         if let Some(previous) = previous {
             previous.remove();
+        }
+        if self.state.borrow().pinch_active {
+            return;
         }
         let viewer = self.clone();
         let settle = glib::timeout_add_local(std::time::Duration::from_millis(ZOOM_SETTLE_MS), move || {
@@ -748,7 +755,8 @@ impl Viewer {
 
     /// True while the zoom is changing, when renders wait.
     fn zooming(&self) -> bool {
-        self.state.borrow().zoom_settle.is_some()
+        let state = self.state.borrow();
+        state.pinch_active || state.zoom_settle.is_some()
     }
 
     fn user_zoom_by(self: &Rc<Self>, factor: f64) {
@@ -1636,6 +1644,7 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
             pending_scroll: None,
             scroll_scheduled: false,
             zoom_settle: None,
+            pinch_active: false,
             last_fit: 0.0,
             single: false,
             visible: HashSet::new(),
@@ -1824,7 +1833,18 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
     {
         let viewer = viewer.clone();
         let pinch_start_zoom = pinch_start_zoom.clone();
-        pinch.connect_begin(move |_, _| pinch_start_zoom.set(viewer.state.borrow().zoom));
+        pinch.connect_begin(move |_, _| {
+            viewer.state.borrow_mut().pinch_active = true;
+            pinch_start_zoom.set(viewer.state.borrow().zoom);
+        });
+    }
+    {
+        // The pinch is over: only now does the quiet period start.
+        let viewer = viewer.clone();
+        pinch.connect_end(move |_, _| {
+            viewer.state.borrow_mut().pinch_active = false;
+            viewer.begin_zoom();
+        });
     }
     {
         let viewer = viewer.clone();
