@@ -33,6 +33,7 @@ mod locale_format;
 mod login_start;
 mod odbc_properties;
 mod platform;
+mod render_pool;
 mod prompt_validation;
 mod query_execution;
 mod report_storage;
