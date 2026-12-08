@@ -54,8 +54,8 @@ pub(crate) trait Toolbox {
     /// The turn is stopped or interrupted: the report runs the assistant started are cancelled too.
     fn stop_runs(&self) {}
 
-    /// The open reports, by id and title, for completing and resolving references to them.
-    fn report_titles(&self) -> Answer<Vec<(u64, String)>> {
+    /// The open reports, by id, title and file, for completing and resolving references to them.
+    fn open_reports(&self) -> Answer<Vec<super::commands::OpenReport>> {
         Box::pin(async { Vec::new() })
     }
 

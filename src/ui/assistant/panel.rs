@@ -1276,12 +1276,12 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
             panel.update_send();
             // A reference to a report completes from the reports open now, which are asked for as the `@` is typed.
             if panel.typed_text().contains('@') {
-                let titles = panel.session.report_titles();
+                let reports = panel.session.open_reports();
                 let weak = Rc::downgrade(&panel);
                 glib::spawn_future_local(async move {
-                    let titles = titles.await;
+                    let reports = reports.await;
                     if let Some(panel) = weak.upgrade() {
-                        *panel.reports.borrow_mut() = titles;
+                        *panel.reports.borrow_mut() = commands::mention_labels(&reports);
                         panel.refresh_completion();
                         panel.update_send();
                     }

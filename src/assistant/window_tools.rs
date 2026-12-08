@@ -58,12 +58,15 @@ impl Toolbox for WindowTools {
         (self.post)(Box::new(|app| app.cancel_assistant_runs()));
     }
 
-    fn report_titles(&self) -> Answer<Vec<(u64, String)>> {
+    fn open_reports(&self) -> Answer<Vec<super::commands::OpenReport>> {
         // The reports viewed most recently come first, so that the list of them can show those first.
         let answer = self.ask(|app, _, _| {
             let mut reports: Vec<_> = app.state().loaded_reports.iter().collect();
             reports.sort_by_key(|report| std::cmp::Reverse(report.last_viewed));
-            reports.into_iter().map(|report| (report.id, report.title().to_owned())).collect()
+            reports
+                .into_iter()
+                .map(|report| super::commands::OpenReport { id: report.id, title: report.title().to_owned(), file: report.file_path().map(std::path::Path::to_path_buf) })
+                .collect()
         });
         Box::pin(async { answer.await.unwrap_or_default() })
     }

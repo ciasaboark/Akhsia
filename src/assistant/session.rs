@@ -416,21 +416,21 @@ impl ChatSession {
         self.notice(NoticeKind::Information, text);
     }
 
-    /// The open reports, by id and title.
-    pub(crate) fn report_titles(&self) -> super::toolbox::Answer<Vec<(u64, String)>> {
-        self.toolbox.report_titles()
+    /// The open reports, by id, title and file.
+    pub(crate) fn open_reports(&self) -> super::toolbox::Answer<Vec<super::commands::OpenReport>> {
+        self.toolbox.open_reports()
     }
 
     /// Lists the open reports in the chat.
     pub(crate) fn list_reports(&self) {
-        let titles = self.toolbox.report_titles();
+        let reports = self.toolbox.open_reports();
         let session = self.clone();
         glib::spawn_future_local(async move {
-            let titles = titles.await;
-            let text = if titles.is_empty() {
+            let reports = reports.await;
+            let text = if reports.is_empty() {
                 "No report is open.".to_owned()
             } else {
-                titles.iter().map(|(id, title)| format!("- {title} (report id {id})")).collect::<Vec<_>>().join("\n")
+                super::commands::mention_labels(&reports).iter().map(|(id, label)| format!("- {label} (report id {id})")).collect::<Vec<_>>().join("\n")
             };
             session.information(text);
         });
