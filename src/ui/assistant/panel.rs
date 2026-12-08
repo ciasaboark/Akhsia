@@ -173,6 +173,8 @@ struct Widgets {
     choice_scroll: gtk::ScrolledWindow,
     /// The layer over the whole panel, over which the choices are drawn.
     choice_layer: gtk::Overlay,
+    /// The box the message is written in, which the choices are as wide as.
+    composer: gtk::ScrolledWindow,
     send: gtk::Button,
     send_shown: gtk::Revealer,
     stop_shown: gtk::Revealer,
@@ -617,25 +619,31 @@ impl Panel {
             self.widgets.choice_scroll.set_max_content_height(if row_height > 0 { row_height * MAX_CHOICES_LISTED } else { -1 });
             *self.completion.borrow_mut() = Some(completions);
         }
-        // Above the line the cursor is on: its bottom edge is the top of the cursor's line.
+        self.place_choices();
+    }
+
+    /// Places the list over the composer, as wide as the composer and lined up with its left edge. It sits above the
+    /// line the cursor is on, its bottom edge at the top of that line; where there is no room above, it goes below the
+    /// line instead, so that the line being typed is never covered.
+    fn place_choices(&self) {
         let input = &self.widgets.input;
-        let location = input.iter_location(cursor);
+        let buffer = input.buffer();
+        let cursor = buffer.iter_at_offset(buffer.cursor_position());
+        let location = input.iter_location(&cursor);
         let (x, y) = input.buffer_to_window_coords(gtk::TextWindowType::Widget, location.x(), location.y());
         let layer = &self.widgets.choice_layer;
-        // Seven tenths of the panel's width, and never wider than the panel.
-        let width = ((layer.width() as f64) * 0.7).round().max(320.0).min(f64::from(layer.width())) as i32;
+        let composer = &self.widgets.composer;
+        let (Some((left, _)), Some((_, top))) = (composer.translate_coordinates(layer, 0.0, 0.0), input.translate_coordinates(layer, f64::from(x), f64::from(y))) else {
+            return;
+        };
+        let width = composer.width().min((f64::from(layer.width()) - left).max(0.0) as i32).max(0);
         self.widgets.choice_box.set_size_request(width, -1);
+        self.widgets.choice_box.set_margin_start(left.round().max(0.0) as i32);
         self.widgets.choice_box.set_visible(true);
-        if let Some((x, y)) = input.translate_coordinates(layer, f64::from(x), f64::from(y)) {
-            // The list's bottom edge sits at the top of the cursor's line. Where there is no room above, it goes below
-            // the line instead, so that the line being typed is never covered.
-            let height = self.choices_height();
-            let (top, line_height) = (y.round() as i32, location.height());
-            // A small gap keeps the list off the line's glyphs.
-            let above = top - height - CHOICE_GAP;
-            self.widgets.choice_box.set_margin_top(if above >= 0 { above } else { top + line_height });
-            self.widgets.choice_box.set_margin_start((x.round() as i32).clamp(0, (layer.width() - width).max(0)));
-        }
+        let (top, line_height) = (top.round() as i32, location.height());
+        // A small gap keeps the list off the line's glyphs.
+        let above = top - self.choices_height() - CHOICE_GAP;
+        self.widgets.choice_box.set_margin_top(if above >= 0 { above } else { top + line_height });
     }
 
     /// The height the list takes: its rows, up to eight of them, with the frame around them.
@@ -1010,7 +1018,7 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
 
     let panel = Rc::new(Panel {
         session: session.clone(),
-        widgets: Widgets { gates, staged: staged.clone(), items, scrolled: scrolled.clone(), jump: jump.clone(), jump_button: jump_button.clone(), empty, set_up: set_up.clone(), progress, dots, status, connection, model: model.clone(), reasoning: reasoning.clone(), overflow, input: input.clone(), choice_box: choice_box.clone(), choice_list: choice_list.clone(), choice_scroll: choice_scroll.clone(), choice_layer: choice_layer.clone(), send: send.clone(), send_shown, stop_shown, hint, hint_shown, focus: focus.clone(), queued, queued_heading, queued_text },
+        widgets: Widgets { gates, staged: staged.clone(), items, scrolled: scrolled.clone(), jump: jump.clone(), jump_button: jump_button.clone(), empty, set_up: set_up.clone(), progress, dots, status, connection, model: model.clone(), reasoning: reasoning.clone(), overflow, input: input.clone(), choice_box: choice_box.clone(), choice_list: choice_list.clone(), choice_scroll: choice_scroll.clone(), choice_layer: choice_layer.clone(), composer: writing.clone(), send: send.clone(), send_shown, stop_shown, hint, hint_shown, focus: focus.clone(), queued, queued_heading, queued_text },
         views: RefCell::default(),
         completion: RefCell::new(None),
         completion_dismissed: Cell::new(false),
@@ -1184,6 +1192,22 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
         }
     });
     input.add_controller(leaving);
+    // The list follows the size of the panel while it is shown: when the panel or the composer changes size, it is
+    // placed again, so that it stays as wide as the composer and above the line.
+    let sizes = Cell::new((0, 0, 0.0));
+    let weak = Rc::downgrade(&panel);
+    choice_layer.add_tick_callback(move |layer, _| {
+        let Some(panel) = weak.upgrade() else { return glib::ControlFlow::Break };
+        if panel.choices_shown() {
+            let left = panel.widgets.composer.translate_coordinates(layer, 0.0, 0.0).map_or(0.0, |(left, _)| left);
+            let now = (layer.width(), panel.widgets.composer.width(), left);
+            if now != sizes.get() {
+                sizes.set(now);
+                panel.place_choices();
+            }
+        }
+        glib::ControlFlow::Continue
+    });
     attach.connect_clicked({
         let panel = Rc::downgrade(&panel);
         let remembered = attach_folder.remembered.clone();
