@@ -47,6 +47,9 @@ const STANDIN_WIDTH_PX: u32 = 1400;
 /// Rendered detail areas snap to multiples of this many pixels, so small scrolls reuse them.
 const DETAIL_ALIGN_PX: i32 = 64;
 const ZOOM_STEP: f64 = 1.2;
+/// How long the zoom must stay still before pages are rendered again at the new size. While zoom
+/// steps keep coming, the bitmaps already rendered are scaled to fit, so the zoom stays smooth.
+const ZOOM_SETTLE_MS: u64 = 200;
 /// How long an animated scroll takes.
 pub(crate) const SCROLL_ANIMATION_SECONDS: f64 = 0.3;
 /// Width of the minimap pane.
@@ -185,6 +188,9 @@ struct ViewerState {
     /// zooms many times before it does, and each step must start from where the last left off.
     pending_scroll: Option<(f64, f64)>,
     scroll_scheduled: bool,
+    /// Set while the zoom is changing: renders wait, and the timer ends the change once the zoom
+    /// has been still for `ZOOM_SETTLE_MS`.
+    zoom_settle: Option<glib::SourceId>,
 }
 
 /// Drops rendered bitmaps that are not on screen, largest first, once they use too much memory.
@@ -448,6 +454,9 @@ impl Viewer {
 
     /// Queues a render of one page at a quantized pixel width.
     fn request_render(self: &Rc<Self>, page_index: usize, width_px: u32, front: bool) {
+        if self.zooming() {
+            return;
+        }
         {
             let mut state = self.state.borrow_mut();
             if state.cache.contains_key(&(page_index, width_px))
@@ -471,6 +480,9 @@ impl Viewer {
 
     /// Queues the render of part of a big page, replacing any earlier request for that page.
     fn request_detail(self: &Rc<Self>, job: DetailJob) {
+        if self.zooming() {
+            return;
+        }
         {
             let mut state = self.state.borrow_mut();
             if state.pending_detail.contains(&job) {
@@ -523,6 +535,9 @@ impl Viewer {
 
     /// Queues the render of one minimap thumbnail.
     fn request_thumbnail(self: &Rc<Self>, page_index: usize, width_px: u32) {
+        if self.zooming() {
+            return;
+        }
         {
             let mut state = self.state.borrow_mut();
             let key = (page_index, width_px);
@@ -567,6 +582,11 @@ impl Viewer {
 
     /// Renders one queued page, then schedules the next one.
     fn render_next(self: &Rc<Self>) {
+        // While the zoom changes, nothing is rendered; the end of the change starts the renders again.
+        if self.zooming() {
+            self.state.borrow_mut().render_scheduled = false;
+            return;
+        }
         // Parts of big pages are in view, so they come before whole pages.
         if self.render_next_detail() {
             let viewer = self.clone();
@@ -690,6 +710,47 @@ impl Viewer {
 
     /// Zooms by a step on the user's say-so, around the pointer when it is over the viewer and
     /// otherwise around the center. The zoom controls then show no choice.
+    /// Starts, or extends, a zoom change: renders wait until the zoom has been still for a moment.
+    fn begin_zoom(self: &Rc<Self>) {
+        let previous = self.state.borrow_mut().zoom_settle.take();
+        if let Some(previous) = previous {
+            previous.remove();
+        }
+        let viewer = self.clone();
+        let settle = glib::timeout_add_local(std::time::Duration::from_millis(ZOOM_SETTLE_MS), move || {
+            viewer.end_zoom();
+            glib::ControlFlow::Break
+        });
+        self.state.borrow_mut().zoom_settle = Some(settle);
+    }
+
+    /// The zoom has settled: pages are drawn again at the new size, and renders that waited resume.
+    fn end_zoom(self: &Rc<Self>) {
+        let resume = {
+            let mut state = self.state.borrow_mut();
+            // The timer has fired, so there is nothing to remove for it.
+            state.zoom_settle = None;
+            let waiting = !state.pending.is_empty() || !state.pending_detail.is_empty() || !state.pending_thumbnails.is_empty();
+            if waiting && !state.render_scheduled {
+                state.render_scheduled = true;
+                true
+            } else {
+                false
+            }
+        };
+        if resume {
+            let viewer = self.clone();
+            glib::idle_add_local_once(move || viewer.render_next());
+        }
+        self.paint.queue_draw();
+        self.minimap.queue_draw();
+    }
+
+    /// True while the zoom is changing, when renders wait.
+    fn zooming(&self) -> bool {
+        self.state.borrow().zoom_settle.is_some()
+    }
+
     fn user_zoom_by(self: &Rc<Self>, factor: f64) {
         if self.state.borrow().single {
             return;
@@ -731,6 +792,7 @@ impl Viewer {
         let grid_x = (from_x + anchor_x - old_mx) * ratio;
         let grid_y = (from_y + anchor_y - old_my) * ratio;
         self.state.borrow_mut().zoom = zoom;
+        self.begin_zoom();
         let (new_mx, new_my) = self.margin();
         let (target_x, target_y) = (grid_x + new_mx - anchor_x, grid_y + new_my - anchor_y);
         self.suppress_scroll_sync.set(true);
@@ -1573,6 +1635,7 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
             pointer: None,
             pending_scroll: None,
             scroll_scheduled: false,
+            zoom_settle: None,
             last_fit: 0.0,
             single: false,
             visible: HashSet::new(),
