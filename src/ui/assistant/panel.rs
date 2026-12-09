@@ -493,6 +493,21 @@ impl Panel {
         }
     }
 
+    /// Adds picked files to the message being written: the images that fit, and a notice for the others.
+    fn add_files(self: &Rc<Self>, files: &[gio::File], parent: Option<&gtk::Window>) {
+        let picked: Vec<PickedFile> = files.iter().map(PickedFile::read).collect();
+        let names: Vec<(String, Result<(), chat_images::Refusal>)> = picked.iter().map(|file| (file.name.clone(), file.verdict.as_ref().map(|_| ()).map_err(|refusal| *refusal))).collect();
+        let choice = chat_images::choose_attachments(&names, self.staged.borrow().len());
+        for index in &choice.accepted {
+            if let Ok((texture, source)) = &picked[*index].verdict {
+                self.stage(texture.clone(), &picked[*index].name, Some(source.clone()));
+            }
+        }
+        if !choice.refused.is_empty() {
+            show_refusals(parent, &choice.refused);
+        }
+    }
+
     /// Takes one picture off the message being written.
     fn unstage(self: &Rc<Self>, id: &str) {
         self.staged.borrow_mut().retain(|staged| staged.image.id != id);
@@ -881,6 +896,76 @@ impl PickedFile {
 }
 
 /// Tells the user, in one alert, which picked files could not be added and why.
+/// A drop target for one kind of dropped value: a list of files, or a single file. It shows the hint while a drag is over
+/// the chat, and adds the files when they are dropped.
+fn drop_target(kind: glib::Type, panel: &Rc<Panel>, hint: &gtk::Box, hint_text: &gtk::Label) -> gtk::DropTarget {
+    let target = gtk::DropTarget::new(kind, gdk::DragAction::COPY);
+    let room_for = {
+        let panel = Rc::downgrade(panel);
+        move || panel.upgrade().map(|panel| chat_images::MAX_PER_MESSAGE.saturating_sub(panel.staged.borrow().len())).unwrap_or(0)
+    };
+    target.connect_enter({
+        let (room_for, hint, hint_text) = (room_for.clone(), hint.clone(), hint_text.clone());
+        move |target, _, _| {
+            let room = room_for();
+            hint.set_visible(true);
+            hint.set_css_classes(if room == 0 { &["ai-drop-hint", "ai-drop-full"] } else { &["ai-drop-hint"] });
+            hint_text.set_label(&drop_hint_text(1, room));
+            // The files are counted as the drag comes in, so the hint can say how many there are.
+            if let Some(drop) = target.current_drop() {
+                let (hint, hint_text) = (hint.clone(), hint_text.clone());
+                glib::spawn_future_local(async move {
+                    if let Ok(value) = drop.read_value_future(kind, glib::Priority::DEFAULT).await
+                        && hint.is_visible()
+                    {
+                        hint_text.set_label(&drop_hint_text(files_from_value(&value).len(), room));
+                    }
+                });
+            }
+            if room == 0 { gdk::DragAction::empty() } else { gdk::DragAction::COPY }
+        }
+    });
+    target.connect_motion({
+        let room_for = room_for.clone();
+        move |_, _, _| if room_for() == 0 { gdk::DragAction::empty() } else { gdk::DragAction::COPY }
+    });
+    target.connect_leave({
+        let hint = hint.clone();
+        move |_| hint.set_visible(false)
+    });
+    target.connect_drop({
+        let (hint, panel) = (hint.clone(), Rc::downgrade(panel));
+        move |_, value, _, _| {
+            hint.set_visible(false);
+            let Some(panel) = panel.upgrade() else { return false };
+            let files = files_from_value(value);
+            let window = panel.widgets.input.root().and_downcast::<gtk::Window>();
+            panel.add_files(&files, window.as_ref());
+            true
+        }
+    });
+    target
+}
+
+/// What the hint over the chat says about dropped files: how many there are, or that the message has no room.
+fn drop_hint_text(files: usize, room: usize) -> String {
+    if room == 0 {
+        format!("A message can carry up to {} images", chat_images::MAX_PER_MESSAGE)
+    } else if files == 1 {
+        String::from("Add file to conversation")
+    } else {
+        String::from("Add files to conversation")
+    }
+}
+
+/// The files in a dropped value, which is either a list of files or one file.
+fn files_from_value(value: &glib::Value) -> Vec<gio::File> {
+    if let Ok(list) = value.get::<gdk::FileList>() {
+        return list.files();
+    }
+    value.get::<gio::File>().map(|file| vec![file]).unwrap_or_default()
+}
+
 fn show_refusals(parent: Option<&gtk::Window>, refused: &[(String, chat_images::Refusal)]) {
     let dialog = adw::AlertDialog::new(Some("Some Files Were Not Added"), Some(&chat_images::refusal_notice(refused)));
     dialog.add_response("ok", "OK");
@@ -1247,20 +1332,18 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
                     remember(path);
                 }
                 let Some(panel) = weak.upgrade() else { return };
-                let picked: Vec<PickedFile> = files.iter().map(PickedFile::read).collect();
-                let names: Vec<(String, Result<(), chat_images::Refusal>)> = picked.iter().map(|file| (file.name.clone(), file.verdict.as_ref().map(|_| ()).map_err(|refusal| *refusal))).collect();
-                let choice = chat_images::choose_attachments(&names, panel.staged.borrow().len());
-                for index in &choice.accepted {
-                    if let Ok((texture, source)) = &picked[*index].verdict {
-                        panel.stage(texture.clone(), &picked[*index].name, Some(source.clone()));
-                    }
-                }
-                if !choice.refused.is_empty() {
-                    show_refusals(alert_parent.as_ref(), &choice.refused);
-                }
+                panel.add_files(&files, alert_parent.as_ref());
             });
         }
     });
+    // Files dropped anywhere on the chat are added to the message, while there is room for them. A translucent
+    // layer says what dropping them would do, and turns pink when the message is full.
+    let hint_text = gtk::Label::builder().css_classes(["ai-drop-label"]).wrap(true).halign(gtk::Align::Center).valign(gtk::Align::Center).build();
+    let hint = gtk::Box::builder().css_classes(["ai-drop-hint"]).hexpand(true).vexpand(true).visible(false).can_target(false).build();
+    hint.append(&hint_text);
+    choice_layer.add_overlay(&hint);
+    choice_layer.add_controller(drop_target(gdk::FileList::static_type(), &panel, &hint, &hint_text));
+    choice_layer.add_controller(drop_target(gio::File::static_type(), &panel, &hint, &hint_text));
     focus.connect_contains_focus_notify({
         let panel = Rc::downgrade(&panel);
         move |_| {
@@ -1992,6 +2075,54 @@ mod tests {
         buffer.insert_at_cursor("a");
         settle();
         assert_eq!(listed(&panel), Some(vec!["Sales".to_owned()]), "typing narrows the list and it stays open");
+        window.destroy();
+    }
+
+    #[gtk::test]
+    fn files_dropped_on_the_chat_are_added_up_to_the_most_images() {
+        use crate::assistant::session::gate_tests::{Fixture, retitle};
+        adw::init().unwrap();
+        crate::icons::register();
+        let fixture = Fixture::on(glib::MainContext::default(), vec![retitle(1, "A")]);
+        let panel = build(fixture.session.clone(), Rc::new(|| {}), Rc::new(|| {}), crate::ui::assistant::dock::AttachFolder::none(), &super::Chrome::new());
+        let window = gtk::Window::new();
+        window.set_child(Some(&panel));
+        window.set_default_size(super::super::dock::OPEN_WIDTH, 760);
+        window.present();
+        settle();
+        let folder = std::env::temp_dir().join(format!("akhsia-drop-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let texture = gdk::MemoryTexture::new(2, 2, gdk::MemoryFormat::R8g8b8a8, &glib::Bytes::from_owned(vec![255u8; 16]), 8);
+        let files: Vec<gio::File> = (0..5)
+            .map(|index| {
+                let path = folder.join(format!("picture-{index}.png"));
+                texture.save_to_png(&path).unwrap();
+                gio::File::for_path(path)
+            })
+            .collect();
+        let target = shown::<gtk::Overlay>(&panel)
+            .into_iter()
+            .flat_map(|overlay| {
+                let controllers = overlay.observe_controllers();
+                (0..controllers.n_items()).filter_map(move |index| controllers.item(index).and_downcast::<gtk::DropTarget>())
+            })
+            .find(|target| target.types().contains(&gdk::FileList::static_type()))
+            .expect("the chat takes dropped files");
+        // The drop signal takes its value wrapped in a GValue, as GTK sends it.
+        let dropped = gdk::FileList::from_array(&files).to_value();
+        let mut wrapped = glib::Value::from_type(unsafe { glib::translate::from_glib(glib::gobject_ffi::g_value_get_type()) });
+        unsafe { glib::gobject_ffi::g_value_set_boxed(glib::translate::ToGlibPtrMut::to_glib_none_mut(&mut wrapped).0, glib::translate::ToGlibPtr::<*const glib::gobject_ffi::GValue>::to_glib_none(&dropped).0 as *const _) };
+        assert!(target.emit_by_name::<bool>("drop", &[&wrapped, &0.0f64, &0.0f64]), "the drop is taken");
+        for _ in 0..50 {
+            settle();
+            if shown::<gtk::Picture>(&panel).len() >= super::chat_images::MAX_PER_MESSAGE {
+                break;
+            }
+        }
+        assert_eq!(shown::<gtk::Picture>(&panel).len(), super::chat_images::MAX_PER_MESSAGE, "four fit and the fifth is refused");
+        let attach = shown::<gtk::Button>(&panel).into_iter().find(|button| button.icon_name().is_some_and(|name| name == "list-add-symbolic")).unwrap();
+        assert!(!attach.is_sensitive(), "a full message takes no more");
+        std::fs::remove_dir_all(&folder).ok();
         window.destroy();
     }
 

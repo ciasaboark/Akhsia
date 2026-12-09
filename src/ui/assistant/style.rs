@@ -83,6 +83,9 @@ button.ai-jump.ai-jump-error { background-color: #e01b24; color: white; animatio
 .ai-dot { min-width: 7px; min-height: 7px; border-radius: 4px; background-color: currentColor; animation: ai-bounce 1.2s ease-in-out infinite; }
 .ai-dot.second { animation-delay: 0.15s; }
 .ai-dot.third { animation-delay: 0.3s; }
+.ai-drop-hint { margin: 6px; border-radius: 12px; border: 2px dashed alpha(@accent_bg_color, 0.7); background-color: alpha(@accent_bg_color, 0.14); }
+.ai-drop-hint.ai-drop-full { border-color: alpha(#f66151, 0.9); background-color: alpha(#f66151, 0.22); }
+.ai-drop-label { font-weight: bold; padding: 12px; }
 ";
 
 /// Adds the styles to the display, once.
