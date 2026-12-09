@@ -150,6 +150,8 @@ struct Choices {
 
 struct Widgets {
     gates: GateStrip,
+    /// The + button that attaches an image, which is off while the message is full.
+    attach: gtk::Button,
     /// The images attached to the message being written, above the text.
     staged: gtk::Box,
     items: gtk::Box,
@@ -354,6 +356,14 @@ impl Panel {
         let written = !buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).trim().is_empty() || !self.staged.borrow().is_empty();
         let ready = !self.choices.borrow().connections.is_empty();
         self.widgets.send.set_sensitive(written && ready);
+        // A message that already carries the most images takes no more, so the + button says so.
+        let full = self.staged.borrow().len() >= chat_images::MAX_PER_MESSAGE;
+        self.widgets.attach.set_sensitive(!full);
+        self.widgets.attach.set_tooltip_text(Some(&if full {
+            format!("A message can carry up to {} images", chat_images::MAX_PER_MESSAGE)
+        } else {
+            String::from("Attach an image")
+        }));
         // While a turn runs, Stop takes the place of Send, which joins it once something is written.
         let running = self.session.is_running();
         self.widgets.stop_shown.set_reveal_child(running);
@@ -1018,7 +1028,7 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
 
     let panel = Rc::new(Panel {
         session: session.clone(),
-        widgets: Widgets { gates, staged: staged.clone(), items, scrolled: scrolled.clone(), jump: jump.clone(), jump_button: jump_button.clone(), empty, set_up: set_up.clone(), progress, dots, status, connection, model: model.clone(), reasoning: reasoning.clone(), overflow, input: input.clone(), choice_box: choice_box.clone(), choice_list: choice_list.clone(), choice_scroll: choice_scroll.clone(), choice_layer: choice_layer.clone(), composer: writing.clone(), send: send.clone(), send_shown, stop_shown, hint, hint_shown, focus: focus.clone(), queued, queued_heading, queued_text },
+        widgets: Widgets { gates, attach: attach.clone(), staged: staged.clone(), items, scrolled: scrolled.clone(), jump: jump.clone(), jump_button: jump_button.clone(), empty, set_up: set_up.clone(), progress, dots, status, connection, model: model.clone(), reasoning: reasoning.clone(), overflow, input: input.clone(), choice_box: choice_box.clone(), choice_list: choice_list.clone(), choice_scroll: choice_scroll.clone(), choice_layer: choice_layer.clone(), composer: writing.clone(), send: send.clone(), send_shown, stop_shown, hint, hint_shown, focus: focus.clone(), queued, queued_heading, queued_text },
         views: RefCell::default(),
         completion: RefCell::new(None),
         completion_dismissed: Cell::new(false),
@@ -1982,6 +1992,43 @@ mod tests {
         buffer.insert_at_cursor("a");
         settle();
         assert_eq!(listed(&panel), Some(vec!["Sales".to_owned()]), "typing narrows the list and it stays open");
+        window.destroy();
+    }
+
+    #[gtk::test]
+    fn the_attach_button_is_off_while_a_message_has_the_most_images() {
+        use crate::assistant::session::gate_tests::{Fixture, retitle};
+        adw::init().unwrap();
+        crate::icons::register();
+        let fixture = Fixture::on(glib::MainContext::default(), vec![retitle(1, "A")]);
+        let panel = build(fixture.session.clone(), Rc::new(|| {}), Rc::new(|| {}), crate::ui::assistant::dock::AttachFolder::none(), &super::Chrome::new());
+        let window = gtk::Window::new();
+        window.set_child(Some(&panel));
+        window.set_default_size(super::super::dock::OPEN_WIDTH, 760);
+        window.present();
+        settle();
+        let attach = || shown::<gtk::Button>(&panel).into_iter().find(|button| button.icon_name().is_some_and(|name| name == "list-add-symbolic")).unwrap();
+        assert!(attach().is_sensitive(), "a message with no images can take one");
+        let input = shown::<gtk::TextView>(&panel).pop().unwrap();
+        let texture = gdk::MemoryTexture::new(2, 2, gdk::MemoryFormat::R8g8b8a8, &glib::Bytes::from_owned(vec![255u8; 16]), 8);
+        for expected in 1..=super::chat_images::MAX_PER_MESSAGE {
+            input.clipboard().set_texture(&texture);
+            settle();
+            let controllers = input.observe_controllers();
+            let _ = (0..controllers.n_items())
+                .filter_map(|index| controllers.item(index).and_downcast::<gtk::EventControllerKey>())
+                .filter(|keys| keys.propagation_phase() == gtk::PropagationPhase::Capture)
+                .any(|keys| keys.emit_by_name::<bool>("key-pressed", &[&gtk::glib::translate::IntoGlib::into_glib(gdk::Key::v), &0u32, &gdk::ModifierType::CONTROL_MASK]));
+            for _ in 0..50 {
+                settle();
+                if shown::<gtk::Picture>(&panel).len() >= expected {
+                    break;
+                }
+            }
+            assert_eq!(shown::<gtk::Picture>(&panel).len(), expected);
+        }
+        assert!(!attach().is_sensitive(), "a full message takes no more images");
+        assert_eq!(attach().tooltip_text().as_deref(), Some("A message can carry up to 4 images"));
         window.destroy();
     }
 
