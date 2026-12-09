@@ -526,6 +526,7 @@ impl Panel {
             // cut short to fit, with the whole of it on hover.
             let card = gtk::Box::new(gtk::Orientation::Vertical, 4);
             card.add_css_class("card");
+            card.add_css_class("ai-card");
             card.set_halign(gtk::Align::Start);
             card.set_margin_top(2);
             card.set_margin_bottom(2);
@@ -538,10 +539,6 @@ impl Panel {
                 .icon_name("window-close-symbolic")
                 .tooltip_text("Take this image off the message")
                 .css_classes(["flat", "circular"])
-                .halign(gtk::Align::End)
-                .valign(gtk::Align::Start)
-                .margin_top(4)
-                .margin_end(4)
                 .build();
             let id = item.image.id.clone();
             let weak = Rc::downgrade(self);
@@ -550,7 +547,10 @@ impl Panel {
                     panel.unstage(&id);
                 }
             });
-            thumb.add_overlay(&remove);
+            // The button sits on a white region in the card's top right corner, so that it shows over a dark picture too.
+            let corner = gtk::Box::builder().css_classes(["ai-card-corner"]).halign(gtk::Align::End).valign(gtk::Align::Start).build();
+            corner.append(&remove);
+            thumb.add_overlay(&corner);
             let label = gtk::Label::builder()
                 .label(&item.image.name)
                 .tooltip_text(&item.image.name)
@@ -943,7 +943,7 @@ impl PickedFile {
 /// Tells the user, in one alert, which picked files could not be added and why.
 /// A drop target for one kind of dropped value: a list of files, or a single file. It shows the hint while a drag is over
 /// the chat, and adds the files when they are dropped.
-fn drop_target(panel: &Rc<Panel>, hint: &super::drop_veil::DropVeil, hint_text: &gtk::Label) -> gtk::DropTarget {
+fn drop_target(panel: &Rc<Panel>, hint: &super::drop_veil::DropVeil, title: &gtk::Label) -> gtk::DropTarget {
     // One target takes both kinds of value. Two targets would let the single-file one take a list and keep only its first file.
     let target = gtk::DropTarget::new(glib::Type::INVALID, gdk::DragAction::COPY);
     target.set_types(&[gdk::FileList::static_type(), gio::File::static_type()]);
@@ -952,24 +952,12 @@ fn drop_target(panel: &Rc<Panel>, hint: &super::drop_veil::DropVeil, hint_text: 
         move || panel.upgrade().map(|panel| chat_images::MAX_PER_MESSAGE.saturating_sub(panel.staged.borrow().len())).unwrap_or(0)
     };
     target.connect_enter({
-        let (room_for, hint, hint_text) = (room_for.clone(), hint.clone(), hint_text.clone());
-        move |target, _, _| {
+        let (room_for, hint, title) = (room_for.clone(), hint.clone(), title.clone());
+        move |_, _, _| {
             let room = room_for();
-            hint.set_visible(true);
             hint.set_full(room == 0);
-            hint_text.set_label(&drop_hint_text(1, room));
-            // The files are counted as the drag comes in, so the hint can say how many there are.
-            if let Some(drop) = target.current_drop() {
-                let (hint, hint_text) = (hint.clone(), hint_text.clone());
-                let kind = if drop.formats().contains_type(gdk::FileList::static_type()) { gdk::FileList::static_type() } else { gio::File::static_type() };
-                glib::spawn_future_local(async move {
-                    if let Ok(value) = drop.read_value_future(kind, glib::Priority::DEFAULT).await
-                        && hint.is_visible()
-                    {
-                        hint_text.set_label(&drop_hint_text(files_from_value(&value).len(), room));
-                    }
-                });
-            }
+            title.set_label(&drop_title(room));
+            hint.reveal();
             if room == 0 { gdk::DragAction::empty() } else { gdk::DragAction::COPY }
         }
     });
@@ -979,12 +967,12 @@ fn drop_target(panel: &Rc<Panel>, hint: &super::drop_veil::DropVeil, hint_text: 
     });
     target.connect_leave({
         let hint = hint.clone();
-        move |_| hint.set_visible(false)
+        move |_| hint.conceal()
     });
     target.connect_drop({
         let (hint, panel) = (hint.clone(), Rc::downgrade(panel));
         move |_, value, _, _| {
-            hint.set_visible(false);
+            hint.conceal();
             let Some(panel) = panel.upgrade() else { return false };
             let files = files_from_value(value);
             let window = panel.widgets.input.root().and_downcast::<gtk::Window>();
@@ -1041,15 +1029,18 @@ fn card_thumbnail(texture: &gdk::Texture, png: &[u8]) -> gdk::Texture {
     }
 }
 
-/// What the hint over the chat says about dropped files: how many there are, or that the message has no room.
-fn drop_hint_text(files: usize, room: usize) -> String {
+/// The title of the veil over the chat: what dropping does, or that the message has no room for more images.
+fn drop_title(room: usize) -> String {
     if room == 0 {
         format!("A message can carry up to {} images", chat_images::MAX_PER_MESSAGE)
-    } else if files == 1 {
-        String::from("Add file to conversation")
     } else {
-        String::from("Add files to conversation")
+        String::from("Add images to the conversation")
     }
+}
+
+/// The help under the veil's title: the formats, and the limits.
+fn drop_help_text() -> String {
+    format!("Pictures such as PNG, JPEG, GIF or WebP. SVG is not supported. Up to {} images a message, {} MB each.", chat_images::MAX_PER_MESSAGE, chat_images::MAX_SOURCE_BYTES / (1024 * 1024))
 }
 
 /// The files in a dropped value, which is either a list of files or one file.
@@ -1441,15 +1432,18 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
     });
     // Files dropped anywhere on the chat are added to the message, while there is room for them. A translucent
     // layer says what dropping them would do, and turns pink when the message is full.
-    let hint_text = gtk::Label::builder().css_classes(["ai-drop-label"]).wrap(true).justify(gtk::Justification::Center).build();
-    let hint = super::drop_veil::DropVeil::new(&column, &hint_text);
+    let hint_title = gtk::Label::builder().label(&drop_title(chat_images::MAX_PER_MESSAGE)).css_classes(["ai-drop-label"]).wrap(true).justify(gtk::Justification::Center).build();
+    let hint_help = gtk::Label::builder().label(&drop_help_text()).css_classes(["dim-label"]).wrap(true).justify(gtk::Justification::Center).build();
+    let hint_content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).halign(gtk::Align::Center).valign(gtk::Align::Center).hexpand(true).vexpand(true).margin_start(24).margin_end(24).build();
+    hint_content.append(&hint_title);
+    hint_content.append(&hint_help);
+    let hint = super::drop_veil::DropVeil::new(&column, &hint_content);
     hint.add_css_class("ai-drop-hint");
     hint.set_hexpand(true);
     hint.set_vexpand(true);
-    hint.set_visible(false);
     hint.set_can_target(false);
     choice_layer.add_overlay(&hint);
-    choice_layer.add_controller(drop_target(&panel, &hint, &hint_text));
+    choice_layer.add_controller(drop_target(&panel, &hint, &hint_title));
     focus.connect_contains_focus_notify({
         let panel = Rc::downgrade(&panel);
         move |_| {
@@ -2184,6 +2178,18 @@ mod tests {
         window.destroy();
     }
 
+    /// Saves what a window draws to a PNG in the temporary folder, and returns its path.
+    fn screenshot(window: &gtk::Window, name: &str) -> std::path::PathBuf {
+        let paintable = gtk::WidgetPaintable::new(Some(window));
+        let snapshot = gtk::Snapshot::new();
+        paintable.snapshot(&snapshot, window.width() as f64, window.height() as f64);
+        let node = snapshot.to_node().expect("the window draws something");
+        let renderer = window.native().and_then(|native| native.renderer()).expect("the window is realised");
+        let path = std::env::temp_dir().join(name);
+        renderer.render_texture(node, None).save_to_png(&path).unwrap();
+        path
+    }
+
     #[gtk::test]
     fn the_drop_veil_shows_a_blurred_chat_under_a_white_wash() {
         use crate::assistant::session::gate_tests::{Fixture, retitle};
@@ -2210,16 +2216,8 @@ mod tests {
         assert!(veil.is_visible(), "a drag over the chat shows the veil");
         assert!(!veil.has_css_class("ai-drop-full"), "a message with room is not pink");
         // The veil as it is drawn, for a look at the blur and the wash.
-        let paintable = gtk::WidgetPaintable::new(Some(&window));
-        let snapshot = gtk::Snapshot::new();
-        paintable.snapshot(&snapshot, window.width() as f64, window.height() as f64);
-        if let Some(node) = snapshot.to_node() {
-            let renderer = window.native().and_then(|native| native.renderer()).expect("the window is realised");
-            let texture = renderer.render_texture(node, None);
-            let path = std::env::temp_dir().join("akhsia-drop-veil.png");
-            texture.save_to_png(&path).unwrap();
-            eprintln!("DROP VEIL SCREENSHOT {}", path.display());
-        }
+        let path = screenshot(&window, "akhsia-drop-veil.png");
+        eprintln!("DROP VEIL SCREENSHOT {}", path.display());
         window.destroy();
     }
 
@@ -2263,7 +2261,7 @@ mod tests {
         settle();
         let folder = std::env::temp_dir().join(format!("akhsia-paste-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&folder).unwrap();
-        let texture = gdk::MemoryTexture::new(2, 2, gdk::MemoryFormat::R8g8b8a8, &glib::Bytes::from_owned(vec![255u8; 16]), 8);
+        let texture = gdk::MemoryTexture::new(2, 2, gdk::MemoryFormat::R8g8b8a8, &glib::Bytes::from_owned([20u8, 20, 20, 255].repeat(4)), 8);
         let first = folder.join("first.png");
         let second = folder.join("second.png");
         texture.save_to_png(&first).unwrap();
@@ -2311,6 +2309,7 @@ mod tests {
             settle();
         }
         assert_eq!(shown::<gtk::Picture>(&panel).len(), 3, "text adds no picture");
+        eprintln!("CARDS SCREENSHOT {}", screenshot(&window, "akhsia-cards.png").display());
         assert!(input.buffer().char_count() > before, "the text is pasted into the composer");
         std::fs::remove_dir_all(&folder).ok();
         window.destroy();

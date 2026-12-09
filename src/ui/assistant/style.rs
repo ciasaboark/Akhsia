@@ -86,6 +86,9 @@ button.ai-jump.ai-jump-error { background-color: #e01b24; color: white; animatio
 .ai-drop-hint { margin: 6px; border-radius: 12px; border: 2px dashed alpha(@accent_bg_color, 0.7); }
 .ai-drop-hint.ai-drop-full { border-color: alpha(#f66151, 0.9); }
 .ai-drop-label { font-weight: bold; padding: 12px; }
+/* A card clips its picture to its rounded corners. The corner region with the remove button is white and rounded only at its bottom left. */
+.ai-card { overflow: hidden; }
+.ai-card-corner { background-color: rgba(255, 255, 255, 0.7); border-bottom-left-radius: 8px; padding: 2px; }
 ";
 
 /// Adds the styles to the display, once.
