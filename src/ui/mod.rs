@@ -11,6 +11,7 @@ pub(crate) mod dialog_header;
 #[cfg(test)]
 mod dialog_header_shots;
 mod error_dialog;
+mod focus;
 mod font_selector;
 pub(crate) mod date_format_reference;
 pub(crate) mod duration_format_reference;

@@ -1767,7 +1767,7 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
                 viewer.minimap_pane.set_visible(options.minimap);
                 let canvas = viewer.canvas.clone();
                 glib::idle_add_local_once(move || {
-                    canvas.grab_focus();
+                    crate::ui::focus::take_keyboard_if_free(canvas.upcast_ref());
                 });
                 if viewer.state.borrow().single != options.single {
                     viewer.set_single(options.single);
@@ -1982,7 +1982,7 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
     }
     let first_focus = canvas.clone();
     glib::idle_add_local_once(move || {
-        first_focus.grab_focus();
+        crate::ui::focus::take_keyboard_if_free(first_focus.upcast_ref());
     });
     root.upcast()
 }
