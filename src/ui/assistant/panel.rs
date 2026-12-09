@@ -496,18 +496,31 @@ impl Panel {
     }
 
     /// Adds picked files to the message being written: the images that fit, and a notice for the others.
-    fn add_files(self: &Rc<Self>, files: &[gio::File], parent: Option<&gtk::Window>) {
-        let picked: Vec<PickedFile> = files.iter().map(PickedFile::read).collect();
-        let names: Vec<(String, Result<(), chat_images::Refusal>)> = picked.iter().map(|file| (file.name.clone(), file.verdict.as_ref().map(|_| ()).map_err(|refusal| *refusal))).collect();
-        let choice = chat_images::choose_attachments(&names, self.staged.borrow().len());
-        for index in &choice.accepted {
-            if let Ok((texture, source)) = &picked[*index].verdict {
-                self.stage(texture.clone(), &picked[*index].name, Some(source.clone()));
+    /// Adds picked files to the message being written, one at a time, so that the chat can show that it is busy. The
+    /// refusals are shown together in one alert after the last file, and `done` runs then.
+    fn add_files(self: &Rc<Self>, files: Vec<gio::File>, parent: Option<gtk::Window>, done: impl FnOnce() + 'static) {
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let mut refused = Vec::new();
+            for file in files {
+                // Each file has a turn of the main loop of its own, so that a spinner keeps turning while they are read.
+                glib::timeout_future(std::time::Duration::from_millis(1)).await;
+                let Some(panel) = weak.upgrade() else { break };
+                let picked = PickedFile::read(&file);
+                let verdict = picked.verdict.as_ref().map(|_| ()).map_err(|refusal| *refusal);
+                let choice = chat_images::choose_attachments(&[(picked.name.clone(), verdict)], panel.staged.borrow().len());
+                if !choice.accepted.is_empty()
+                    && let Ok((texture, source)) = &picked.verdict
+                {
+                    panel.stage(texture.clone(), &picked.name, Some(source.clone()));
+                }
+                refused.extend(choice.refused);
             }
-        }
-        if !choice.refused.is_empty() {
-            show_refusals(parent, &choice.refused);
-        }
+            if !refused.is_empty() {
+                show_refusals(parent.as_ref(), &refused);
+            }
+            done();
+        });
     }
 
     /// Takes one picture off the message being written.
@@ -584,7 +597,7 @@ impl Panel {
             match clipboard_files(&clipboard).await {
                 Some(files) => {
                     let window = panel.widgets.input.root().and_downcast::<gtk::Window>();
-                    panel.add_files(&files, window.as_ref());
+                    panel.add_files(files, window, || {});
                 }
                 None => panel.widgets.input.buffer().paste_clipboard(&clipboard, None, true),
             }
@@ -943,44 +956,108 @@ impl PickedFile {
 /// Tells the user, in one alert, which picked files could not be added and why.
 /// A drop target for one kind of dropped value: a list of files, or a single file. It shows the hint while a drag is over
 /// the chat, and adds the files when they are dropped.
-fn drop_target(panel: &Rc<Panel>, hint: &super::drop_veil::DropVeil, title: &gtk::Label) -> gtk::DropTarget {
+fn drop_target(panel: &Rc<Panel>, hint: &super::drop_veil::DropVeil, pages: &DropPages) -> gtk::DropTarget {
     // One target takes both kinds of value. Two targets would let the single-file one take a list and keep only its first file.
     let target = gtk::DropTarget::new(glib::Type::INVALID, gdk::DragAction::COPY);
     target.set_types(&[gdk::FileList::static_type(), gio::File::static_type()]);
+    // Set while dropped files are being added, so that the veil stays up until the last one is done.
+    let busy = Rc::new(Cell::new(false));
     let room_for = {
         let panel = Rc::downgrade(panel);
         move || panel.upgrade().map(|panel| chat_images::MAX_PER_MESSAGE.saturating_sub(panel.staged.borrow().len())).unwrap_or(0)
     };
     target.connect_enter({
-        let (room_for, hint, title) = (room_for.clone(), hint.clone(), title.clone());
+        let (room_for, hint, pages, busy) = (room_for.clone(), hint.clone(), pages.clone(), busy.clone());
         move |_, _, _| {
+            if busy.get() {
+                return gdk::DragAction::empty();
+            }
             let room = room_for();
             hint.set_full(room == 0);
-            title.set_label(&drop_title(room));
+            pages.stack.set_visible_child_name(if room == 0 { "full" } else { "idle" });
             hint.reveal();
             if room == 0 { gdk::DragAction::empty() } else { gdk::DragAction::COPY }
         }
     });
     target.connect_motion({
-        let room_for = room_for.clone();
-        move |_, _, _| if room_for() == 0 { gdk::DragAction::empty() } else { gdk::DragAction::COPY }
+        let (room_for, busy) = (room_for.clone(), busy.clone());
+        move |_, _, _| if busy.get() || room_for() == 0 { gdk::DragAction::empty() } else { gdk::DragAction::COPY }
     });
     target.connect_leave({
-        let hint = hint.clone();
-        move |_| hint.conceal()
+        let (hint, busy) = (hint.clone(), busy.clone());
+        move |_| {
+            // Leaving after a drop is not the drag leaving: the veil goes when the files are done.
+            if !busy.get() {
+                hint.conceal();
+            }
+        }
     });
     target.connect_drop({
-        let (hint, panel) = (hint.clone(), Rc::downgrade(panel));
+        let (hint, panel, pages, busy) = (hint.clone(), Rc::downgrade(panel), pages.clone(), busy.clone());
         move |_, value, _, _| {
-            hint.conceal();
             let Some(panel) = panel.upgrade() else { return false };
-            let files = files_from_value(value);
+            if busy.get() || room_for_panel(&panel) == 0 {
+                hint.conceal();
+                return false;
+            }
+            busy.set(true);
+            hint.set_full(false);
+            pages.stack.set_visible_child_name("adding");
             let window = panel.widgets.input.root().and_downcast::<gtk::Window>();
-            panel.add_files(&files, window.as_ref());
+            let done = {
+                let (hint, busy) = (hint.clone(), busy.clone());
+                move || {
+                    busy.set(false);
+                    hint.conceal();
+                }
+            };
+            panel.add_files(files_from_value(value), window, done);
             true
         }
     });
     target
+}
+
+fn room_for_panel(panel: &Panel) -> usize {
+    chat_images::MAX_PER_MESSAGE.saturating_sub(panel.staged.borrow().len())
+}
+
+/// The pages the veil over the chat shows: what it takes, that files are being added, and that the message is full.
+#[derive(Clone)]
+struct DropPages {
+    stack: gtk::Stack,
+}
+
+/// Builds the veil's pages. Each is centred in the veil, with a picture icon at the top.
+fn drop_pages() -> DropPages {
+    let stack = gtk::Stack::builder().transition_type(gtk::StackTransitionType::Crossfade).transition_duration(150).halign(gtk::Align::Center).valign(gtk::Align::Center).hexpand(true).vexpand(true).build();
+    let page = |icon: &str, icon_class: &str, rows: &[gtk::Widget]| {
+        let picture = gtk::Image::builder().icon_name(icon).pixel_size(64).css_classes([icon_class]).build();
+        let page = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).halign(gtk::Align::Center).valign(gtk::Align::Center).margin_start(24).margin_end(24).build();
+        page.append(&picture);
+        for row in rows {
+            page.append(row);
+        }
+        page
+    };
+    let title = |text: &str| gtk::Label::builder().label(text).css_classes(["title-4"]).wrap(true).justify(gtk::Justification::Center).build();
+    let detail = |text: &str| gtk::Label::builder().label(text).css_classes(["dim-label"]).wrap(true).justify(gtk::Justification::Center).build();
+
+    let idle = page("image-x-generic-symbolic", "dim-label", &[title("Add images to the chat").upcast(), detail("Supported formats: PNG, JPEG, GIF, WEBP, TIFF.").upcast()]);
+    stack.add_named(&idle, Some("idle"));
+
+    let spinner = gtk::Spinner::builder().spinning(true).width_request(24).height_request(24).build();
+    let working = gtk::Box::builder().orientation(gtk::Orientation::Horizontal).spacing(10).halign(gtk::Align::Center).build();
+    working.append(&spinner);
+    working.append(&gtk::Label::builder().label("Adding images...").css_classes(["title-4"]).build());
+    let adding = page("image-x-generic-symbolic", "dim-label", &[working.upcast()]);
+    stack.add_named(&adding, Some("adding"));
+
+    let full = page("action-unavailable-symbolic", "error", &[title("Unable to add attachments").upcast(), detail("The message has the maximum number of attachments.").upcast()]);
+    stack.add_named(&full, Some("full"));
+
+    stack.set_visible_child_name("idle");
+    DropPages { stack }
 }
 
 /// The files on the clipboard: a list of files, or text made only of paths and file addresses to files that exist.
@@ -1029,19 +1106,6 @@ fn card_thumbnail(texture: &gdk::Texture, png: &[u8]) -> gdk::Texture {
     }
 }
 
-/// The title of the veil over the chat: what dropping does, or that the message has no room for more images.
-fn drop_title(room: usize) -> String {
-    if room == 0 {
-        format!("A message can carry up to {} images", chat_images::MAX_PER_MESSAGE)
-    } else {
-        String::from("Add images to the conversation")
-    }
-}
-
-/// The help under the veil's title: the formats, and the limits.
-fn drop_help_text() -> String {
-    format!("Pictures such as PNG, JPEG, GIF or WebP. SVG is not supported. Up to {} images a message, {} MB each.", chat_images::MAX_PER_MESSAGE, chat_images::MAX_SOURCE_BYTES / (1024 * 1024))
-}
 
 /// The files in a dropped value, which is either a list of files or one file.
 fn files_from_value(value: &glib::Value) -> Vec<gio::File> {
@@ -1426,24 +1490,20 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
                     remember(path);
                 }
                 let Some(panel) = weak.upgrade() else { return };
-                panel.add_files(&files, alert_parent.as_ref());
+                panel.add_files(files, alert_parent, || {});
             });
         }
     });
     // Files dropped anywhere on the chat are added to the message, while there is room for them. A translucent
     // layer says what dropping them would do, and turns pink when the message is full.
-    let hint_title = gtk::Label::builder().label(&drop_title(chat_images::MAX_PER_MESSAGE)).css_classes(["ai-drop-label"]).wrap(true).justify(gtk::Justification::Center).build();
-    let hint_help = gtk::Label::builder().label(&drop_help_text()).css_classes(["dim-label"]).wrap(true).justify(gtk::Justification::Center).build();
-    let hint_content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).halign(gtk::Align::Center).valign(gtk::Align::Center).hexpand(true).vexpand(true).margin_start(24).margin_end(24).build();
-    hint_content.append(&hint_title);
-    hint_content.append(&hint_help);
-    let hint = super::drop_veil::DropVeil::new(&column, &hint_content);
+    let pages = drop_pages();
+    let hint = super::drop_veil::DropVeil::new(&column, &pages.stack);
     hint.add_css_class("ai-drop-hint");
     hint.set_hexpand(true);
     hint.set_vexpand(true);
     hint.set_can_target(false);
     choice_layer.add_overlay(&hint);
-    choice_layer.add_controller(drop_target(&panel, &hint, &hint_title));
+    choice_layer.add_controller(drop_target(&panel, &hint, &pages));
     focus.connect_contains_focus_notify({
         let panel = Rc::downgrade(&panel);
         move |_| {
