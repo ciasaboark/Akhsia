@@ -736,8 +736,13 @@ impl Panel {
 
     /// Takes the highlighted choice: what was typed for it is replaced by the choice. Returns whether there was one.
     fn accept_choice(&self) -> bool {
-        let Some(completions) = self.completion.borrow().clone() else { return false };
         let index = self.widgets.choice_list.selected_row().map_or(0, |row| row.index() as usize);
+        self.accept_index(index)
+    }
+
+    /// Takes the choice at `index` of the list, as [`Self::accept_choice`] does for the highlighted one.
+    fn accept_index(&self, index: usize) -> bool {
+        let Some(completions) = self.completion.borrow().clone() else { return false };
         let Some(choice) = completions.choices.get(index) else { return false };
         let buffer = self.widgets.input.buffer();
         let cursor = buffer.cursor_position();
@@ -768,7 +773,8 @@ fn choice_row(choice: &completion::Choice) -> gtk::ListBoxRow {
         line.append(&gtk::Label::builder().label(&choice.label).xalign(0.0).width_chars(12).css_classes(["ai-choice-name"]).build());
         line.append(&gtk::Label::builder().label(&choice.summary).xalign(0.0).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::End).tooltip_text(&choice.summary).css_classes(["dim-label"]).build());
     }
-    gtk::ListBoxRow::builder().child(&line).hexpand(true).css_classes(["ai-choice"]).build()
+    // The rows do not take the keyboard, so that clicking one leaves the composer focused and the list open until it is taken.
+    gtk::ListBoxRow::builder().child(&line).hexpand(true).can_focus(false).css_classes(["ai-choice"]).build()
 }
 
 fn typing_dots() -> gtk::Box {
@@ -1331,6 +1337,15 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
         }
     });
     input.add_controller(keys);
+    // A click on a choice takes it, as Tab or Enter on the highlighted one does, and the composer keeps the keyboard.
+    choice_list.connect_row_activated({
+        let panel = Rc::downgrade(&panel);
+        move |_, row| {
+            if let Some(panel) = panel.upgrade() && panel.accept_index(row.index() as usize) {
+                panel.widgets.input.grab_focus();
+            }
+        }
+    });
     // The choices go when the composer loses the keyboard, so that they are not left over another window.
     let leaving = gtk::EventControllerFocus::new();
     leaving.connect_leave({
@@ -2130,6 +2145,32 @@ mod tests {
         buffer.insert_at_cursor("a");
         settle();
         assert_eq!(listed(&panel), Some(vec!["Sales".to_owned()]), "typing narrows the list and it stays open");
+        window.destroy();
+    }
+
+    #[gtk::test]
+    fn clicking_a_choice_takes_it_and_keeps_the_composer_focused() {
+        use crate::assistant::session::gate_tests::{Fixture, retitle};
+        adw::init().unwrap();
+        crate::icons::register();
+        let fixture = Fixture::on(glib::MainContext::default(), vec![retitle(1, "A")]);
+        let panel = build(fixture.session.clone(), Rc::new(|| {}), Rc::new(|| {}), crate::ui::assistant::dock::AttachFolder::none(), &super::Chrome::new());
+        let window = gtk::Window::new();
+        window.set_child(Some(&panel));
+        window.set_default_size(super::super::dock::OPEN_WIDTH, 760);
+        window.present();
+        settle();
+        let input = shown::<gtk::TextView>(&panel).pop().unwrap();
+        input.grab_focus();
+        input.buffer().set_text("/");
+        settle();
+        let list = shown::<gtk::ListBox>(&panel).into_iter().find(|list| list.css_classes().iter().any(|class| class == "ai-choices")).unwrap();
+        let row = list.row_at_index(1).expect("the command list has more than one choice");
+        assert!(!row.can_focus(), "a choice does not take the keyboard");
+        list.emit_by_name::<()>("row-activated", &[&row]);
+        settle();
+        assert_ne!(input.buffer().text(&input.buffer().start_iter(), &input.buffer().end_iter(), false).as_str(), "/", "the choice replaces what was typed");
+        assert!(input.has_focus(), "the composer keeps the keyboard");
         window.destroy();
     }
 
