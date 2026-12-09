@@ -1,8 +1,8 @@
 use std::collections::HashMap;
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 
 use log::warn;
 
+use crate::render_pool::{OutputTarget, Priority, RenderPool, Submission};
 use crate::ui::workspace::page_layout::renderer::preview::{
     ThumbnailBitmapV1, render_page_thumbnail_bitmap, thumbnail_bitmap_to_widget,
 };
@@ -38,31 +38,49 @@ enum PageThumbnailJobMessageV1 {
     },
 }
 
+/// One thumbnail job for the render pool, with the identity its result is matched by.
+struct PageThumbnailTaskV1 {
+    job_id: u64,
+    page_ref: PreviewPageRefV1,
+    request: crate::ui::workspace::page_layout::renderer::preview::PageThumbnailRenderRequestV1,
+}
+
+/// Renders one thumbnail job on a render worker.
+fn run_thumbnail_task(task: PageThumbnailTaskV1) -> PageThumbnailJobMessageV1 {
+    let request = task.request;
+    let result = render_page_thumbnail_bitmap(&request);
+    PageThumbnailJobMessageV1::Completed {
+        job_id: task.job_id,
+        page_ref: task.page_ref,
+        query_name: request.query_name,
+        query_uuid: request.query_uuid,
+        page_set_name: request.page_set_name,
+        page_number: request.page_index + 1,
+        result,
+    }
+}
+
 /// Tracks the browser thumbnail render queue and the currently visible tiles.
 pub(crate) struct ViewerThumbnailJobQueueV1 {
     /// Next job identifier assigned to a thumbnail request.
     next_job_id: u64,
     /// Latest pending job id for each visible page tile.
     pending_jobs: HashMap<PreviewPageRefV1, u64>,
-    /// Completed job messages waiting to be applied on the GTK thread.
-    receiver: Receiver<PageThumbnailJobMessageV1>,
-    /// Sender used by worker threads to publish thumbnail results.
-    sender: Sender<PageThumbnailJobMessageV1>,
+    /// The render workers that draw the thumbnails.
+    pool: RenderPool<PageThumbnailTaskV1, PageThumbnailJobMessageV1>,
 }
 
 impl ViewerThumbnailJobQueueV1 {
     /// Creates an empty thumbnail job queue.
     pub(crate) fn new() -> Self {
-        let (sender, receiver) = mpsc::channel();
         Self {
             next_job_id: 1,
             pending_jobs: HashMap::new(),
-            receiver,
-            sender,
+            pool: RenderPool::new(|_| Box::new(run_thumbnail_task as fn(PageThumbnailTaskV1) -> PageThumbnailJobMessageV1)),
         }
     }
 
-    /// Clears pending job ids while keeping the worker channel alive.
+    /// Clears pending job ids while keeping the render pool alive.
     pub(crate) fn reset(&mut self) {
         self.pending_jobs.clear();
     }
@@ -84,18 +102,11 @@ impl ViewerThumbnailJobQueueV1 {
         self.next_job_id = self.next_job_id.saturating_add(1);
         self.pending_jobs.insert(job.page_ref.clone(), job.job_id);
 
-        let sender = self.sender.clone();
-        std::thread::spawn(move || {
-            let result = render_page_thumbnail_bitmap(&request);
-            let _ = sender.send(PageThumbnailJobMessageV1::Completed {
-                job_id: job.job_id,
-                page_ref: job.page_ref,
-                query_name: request.query_name,
-                query_uuid: request.query_uuid,
-                page_set_name: request.page_set_name,
-                page_number: request.page_index + 1,
-                result,
-            });
+        self.pool.submit(Submission {
+            target: OutputTarget::Raster,
+            priority: Priority::Interactive,
+            cancel: None,
+            task: PageThumbnailTaskV1 { job_id: job.job_id, page_ref: job.page_ref, request },
         });
 
         job.job_id
@@ -129,9 +140,9 @@ impl ViewerThumbnailJobQueueV1 {
         &mut self,
         page_tiles: &HashMap<PreviewPageRefV1, std::rc::Rc<PageThumbnailTileV1>>,
     ) {
-        loop {
-            match self.receiver.try_recv() {
-                Ok(PageThumbnailJobMessageV1::Completed {
+        for message in self.pool.take_results() {
+            match message {
+                PageThumbnailJobMessageV1::Completed {
                     job_id,
                     page_ref,
                     query_name,
@@ -139,7 +150,7 @@ impl ViewerThumbnailJobQueueV1 {
                     page_set_name,
                     page_number,
                     result,
-                }) => {
+                } => {
                     if self.pending_job_id(&page_ref) != Some(job_id) {
                         continue;
                     }
@@ -160,7 +171,6 @@ impl ViewerThumbnailJobQueueV1 {
                     }
                     self.pending_jobs.remove(&page_ref);
                 }
-                Err(TryRecvError::Empty) | Err(TryRecvError::Disconnected) => break,
             }
         }
     }

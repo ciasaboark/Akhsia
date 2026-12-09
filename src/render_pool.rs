@@ -28,6 +28,7 @@ const IDLE_WORKER_LIFETIME: Duration = Duration::from_secs(10);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum OutputTarget {
     Raster,
+    Pdf,
 }
 
 /// How soon a task should run. Interactive tasks run before background ones, which is how a view stays responsive
@@ -65,6 +66,8 @@ struct State<T> {
     /// Workers kept running for each target even when nothing is waiting.
     minimum: usize,
     shutdown: bool,
+    /// Tasks whose work panicked. Their results never come, so owners check this as they wait.
+    failures: usize,
 }
 
 struct Shared<T> {
@@ -110,6 +113,14 @@ impl<T: Send + 'static, O: Send + 'static> RenderPool<T, O> {
         Self::with_limits(factory, processors, IDLE_WORKER_LIFETIME)
     }
 
+    /// A pool for a host with `processors` logical processors, so that at most `processors - 1` workers run.
+    pub(crate) fn with_processors(
+        factory: impl Fn(OutputTarget) -> Box<dyn FnMut(T) -> O + Send> + Send + Sync + 'static,
+        processors: usize,
+    ) -> Self {
+        Self::with_limits(factory, processors, IDLE_WORKER_LIFETIME)
+    }
+
     fn with_limits(
         factory: impl Fn(OutputTarget) -> Box<dyn FnMut(T) -> O + Send> + Send + Sync + 'static,
         processors: usize,
@@ -125,6 +136,7 @@ impl<T: Send + 'static, O: Send + 'static> RenderPool<T, O> {
                     workers: HashMap::new(),
                     minimum: 0,
                     shutdown: false,
+                    failures: 0,
                 }),
                 ready: Condvar::new(),
             }),
@@ -180,6 +192,16 @@ impl<T: Send + 'static, O: Send + 'static> RenderPool<T, O> {
     /// The results that have been produced since the last call, in the order they were produced.
     pub(crate) fn take_results(&self) -> Vec<O> {
         self.results.try_iter().collect()
+    }
+
+    /// Waits up to `timeout` for the next result. Nothing comes back when the wait ends first.
+    pub(crate) fn wait_result(&self, timeout: Duration) -> Option<O> {
+        self.results.recv_timeout(timeout).ok()
+    }
+
+    /// How many tasks have panicked. Their results never come.
+    pub(crate) fn failures(&self) -> usize {
+        lock(&self.shared).failures
     }
 
     #[cfg(test)]
@@ -248,9 +270,15 @@ fn worker_loop<T, O>(
                 }
             }
         };
-        let output = render(submission.task);
-        // The owner may have stopped listening, in which case the output is simply dropped.
-        let _ = results.send(output);
+        // A task that panics is counted as a failure; the worker itself carries on with the next task.
+        let output = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| render(submission.task)));
+        match output {
+            // The owner may have stopped listening, in which case the output is simply dropped.
+            Ok(output) => {
+                let _ = results.send(output);
+            }
+            Err(_) => lock(shared).failures += 1,
+        }
         lock(shared).busy -= 1;
     }
 }
@@ -318,6 +346,25 @@ mod tests {
         assert_eq!(collect(&pool, 1), [10]);
         thread::sleep(Duration::from_millis(50));
         assert!(pool.take_results().is_empty());
+    }
+
+    #[test]
+    fn a_task_that_panics_is_counted_and_the_others_still_finish() {
+        let factory = |_: OutputTarget| -> Box<dyn FnMut(u32) -> u32 + Send> {
+            Box::new(|value| {
+                assert_ne!(value, 0, "a task that panics");
+                value * 2
+            })
+        };
+        let mut pool = RenderPool::with_limits(factory, 4, IDLE_WORKER_LIFETIME);
+        pool.submit(submission(0, Priority::Interactive));
+        pool.submit(submission(5, Priority::Interactive));
+        assert_eq!(collect(&pool, 1), [10]);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while pool.failures() == 0 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(pool.failures(), 1);
     }
 
     #[test]

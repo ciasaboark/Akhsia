@@ -78,5 +78,6 @@ pub(crate) fn raster_worker_factory()
 -> impl Fn(OutputTarget) -> Box<dyn FnMut(RasterTask) -> RasterOutput + Send> + Send + Sync + 'static {
     |target| match target {
         OutputTarget::Raster => Box::new(run as fn(RasterTask) -> RasterOutput),
+        OutputTarget::Pdf => unreachable!("the page set viewer does not ask for PDF output"),
     }
 }

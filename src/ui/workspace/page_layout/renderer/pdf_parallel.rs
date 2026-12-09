@@ -5,13 +5,13 @@
 //! own on a worker thread, and the documents are then joined, in order, into one.
 
 use std::collections::BTreeMap;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use lopdf::{Document, Object, ObjectId};
 
 use crate::export::progress::{ExportStatus, ProgressSink};
+use crate::render_pool::{OutputTarget, Priority, RenderPool, Submission};
 use crate::locale_format::format_count;
 use crate::ui::workspace::page_layout::renderer::cairo_draw::{PdfPageEvent, render_plan_pages_to_pdf_observed};
 use crate::ui::workspace::page_layout::renderer::pdf::PdfExportError;
@@ -45,8 +45,8 @@ fn pages_per_part(pages: usize, workers: usize) -> usize {
 
 /// What an export of page sets tells the window: how far along the whole is, and how far each page set being
 /// worked on is.
-struct PdfProgress<'a> {
-    sink: &'a ProgressSink,
+struct PdfProgress {
+    sink: ProgressSink,
     state: Mutex<PdfProgressState>,
 }
 
@@ -65,8 +65,8 @@ struct SetProgress {
     done: usize,
 }
 
-impl<'a> PdfProgress<'a> {
-    fn new(plan: &PageRenderPlanV1, selected: &[usize], sink: &'a ProgressSink) -> Self {
+impl PdfProgress {
+    fn new(plan: &PageRenderPlanV1, selected: &[usize], sink: ProgressSink) -> Self {
         let page_sets = plan.page_sets();
         let mut set_of_sheet = vec![None; plan.pages.len()];
         for (set, pages) in page_sets.iter().enumerate() {
@@ -158,6 +158,7 @@ pub(crate) fn render_plan_pages_to_pdf_timed(
 }
 
 /// The same with the number of threads, and optionally the number of pages in each part, given.
+#[cfg_attr(not(test), allow(dead_code))]
 fn render_with(
     plan: &PageRenderPlanV1,
     page_indexes: Option<&[usize]>,
@@ -168,7 +169,32 @@ fn render_with(
     render_timed(plan, page_indexes, workers, part_size, sink).map(|(bytes, _)| bytes)
 }
 
-/// [`render_with`], also saying where the time went.
+/// One part of a PDF: the pages drawn into a document of its own, which is joined with the others afterwards.
+struct PdfPart {
+    index: usize,
+    plan: Arc<PageRenderPlanV1>,
+    pages: Vec<usize>,
+    progress: Arc<PdfProgress>,
+    sink: ProgressSink,
+}
+
+/// Draws one part into its document. The part is not begun once the export has been told to stop.
+fn draw_part(part: PdfPart) -> (usize, PartResult) {
+    if part.sink.is_cancelled() {
+        return (part.index, Err(error(crate::export::progress::CANCELLED_MESSAGE)));
+    }
+    let observe = |event: PdfPageEvent| part.progress.event(event);
+    let stop = || part.sink.is_cancelled();
+    (part.index, render_plan_pages_to_pdf_observed(&part.plan, Some(&part.pages), &observe, &stop))
+}
+
+/// The function each PDF worker runs its parts with.
+fn pdf_part_factory() -> impl Fn(OutputTarget) -> Box<dyn FnMut(PdfPart) -> (usize, PartResult) + Send> + Send + Sync + 'static {
+    |_| Box::new(draw_part as fn(PdfPart) -> (usize, PartResult))
+}
+
+/// [`render_with`], also saying where the time went. The parts are drawn by the render pool, which starts as many
+/// workers as the parts, the processors and the free memory allow, up to `workers`.
 fn render_timed(
     plan: &PageRenderPlanV1,
     page_indexes: Option<&[usize]>,
@@ -181,49 +207,56 @@ fn render_timed(
         None => (0..plan.pages.len()).collect(),
         Some(indexes) => indexes.iter().copied().filter(|index| *index < plan.pages.len()).collect(),
     };
-    let progress = PdfProgress::new(plan, &selected, sink);
+    let progress = Arc::new(PdfProgress::new(plan, &selected, sink.clone()));
     if sink.is_listening() {
         progress.sink.report(progress.state.lock().map(|state| state.status()).unwrap_or_default());
     }
-    let observe = |event: PdfPageEvent| progress.event(event);
-    let stop = || sink.is_cancelled();
     let per_part = part_size.unwrap_or_else(|| pages_per_part(selected.len(), workers));
-    let parts: Vec<&[usize]> = selected.chunks(per_part.max(1)).collect();
+    let parts: Vec<Vec<usize>> = selected.chunks(per_part.max(1)).map(<[usize]>::to_vec).collect();
     // One part is drawn as it always was, and so is nothing, which is an error to report.
     if parts.len() <= 1 || workers <= 1 {
+        let observe = |event: PdfPageEvent| progress.event(event);
+        let stop = || sink.is_cancelled();
         let bytes = render_plan_pages_to_pdf_observed(plan, page_indexes, &observe, &stop)?;
         let timings = PdfTimings { render: started.elapsed(), merge: Duration::ZERO, parts: 1, workers: 1 };
         return Ok((bytes, timings));
     }
 
-    let next = AtomicUsize::new(0);
-    let finished: Mutex<Vec<Option<PartResult>>> = Mutex::new((0..parts.len()).map(|_| None).collect());
-    std::thread::scope(|scope| {
-        for _ in 0..workers.min(parts.len()) {
-            scope.spawn(|| {
-                loop {
-                    let part = next.fetch_add(1, Ordering::SeqCst);
-                    let Some(pages) = parts.get(part) else { break };
-                    // Once told to stop, no part is begun, and one that is under way stops at its next page.
-                    if sink.is_cancelled() {
-                        break;
-                    }
-                    let bytes = render_plan_pages_to_pdf_observed(plan, Some(pages), &observe, &stop);
-                    if let Ok(mut finished) = finished.lock() {
-                        finished[part] = Some(bytes);
-                    }
-                }
-            });
+    // The pool is told how many processors there are, so that it runs no more than `workers` at once.
+    let mut pool = RenderPool::with_processors(pdf_part_factory(), workers + 1);
+    let plan = Arc::new(plan.clone());
+    for (index, pages) in parts.iter().enumerate() {
+        pool.submit(Submission {
+            target: OutputTarget::Pdf,
+            priority: Priority::Background,
+            cancel: None,
+            task: PdfPart {
+                index,
+                plan: plan.clone(),
+                pages: pages.clone(),
+                progress: progress.clone(),
+                sink: sink.clone(),
+            },
+        });
+    }
+    let mut finished: Vec<Option<PartResult>> = (0..parts.len()).map(|_| None).collect();
+    let mut received = 0;
+    while received < parts.len() {
+        // Once told to stop, the parts not begun are dropped with the pool, and the rest stop at their next page.
+        if sink.is_cancelled() {
+            return Err(error(crate::export::progress::CANCELLED_MESSAGE));
         }
-    });
-    if sink.is_cancelled() {
-        return Err(error(crate::export::progress::CANCELLED_MESSAGE));
+        if pool.failures() > 0 {
+            crate::crash_reporting::report("pdf.worker_stopped", "panicked");
+            return Err(error("a part was not drawn"));
+        }
+        if let Some((index, result)) = pool.wait_result(Duration::from_millis(20)) {
+            finished[index] = Some(result);
+            received += 1;
+        }
     }
     let mut documents = Vec::new();
-    for part in finished.into_inner().map_err(|_| {
-        crate::crash_reporting::report("pdf.worker_stopped", "poisoned");
-        error("a worker stopped")
-    })? {
+    for part in finished {
         documents.push(part.ok_or_else(|| {
             crate::crash_reporting::report("pdf.part_missing", "no_result");
             error("a part was not drawn")
@@ -232,7 +265,7 @@ fn render_timed(
     let rendered = started.elapsed();
     sink.report_line("Merging documents…");
     let merge_started = Instant::now();
-    let bytes = join_pdfs(documents, plan)?;
+    let bytes = join_pdfs(documents, plan.as_ref())?;
     let timings = PdfTimings {
         render: rendered,
         merge: merge_started.elapsed(),
@@ -507,7 +540,7 @@ mod tests {
         let plan = plan_of(9);
         let selected: Vec<usize> = (0..9).collect();
         let sink = ProgressSink::none();
-        let progress = PdfProgress::new(&plan, &selected, &sink);
+        let progress = PdfProgress::new(&plan, &selected, sink.clone());
         for sheet in 0..9 {
             progress.event(PdfPageEvent::Started(sheet));
         }
