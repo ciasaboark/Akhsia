@@ -222,6 +222,15 @@ thread_local! {
 }
 
 /// Returns the arrow cursor for a gutter: it points the way the selected data lies.
+/// Gives the keyboard to a table when nothing else in its window has it, which is all of the time that a table is
+/// built while another part of the window is being typed in.
+fn grab_focus_if_free(table: &gtk::Widget) {
+    let free = table.root().and_downcast::<gtk::Window>().is_none_or(|window| gtk::prelude::GtkWindowExt::focus(&window).is_none_or(|focus| &focus == table));
+    if free {
+        let _ = table.grab_focus();
+    }
+}
+
 fn gutter_cursor(direction: Direction) -> Option<gtk::gdk::Cursor> {
     GUTTER_CURSORS.with(|cache| {
         let mut cache = cache.borrow_mut();
@@ -546,12 +555,12 @@ pub(super) fn build(
     }
     canvas.install_pointer_input();
     canvas.install_keyboard_input();
-    // The table takes the keyboard when it appears, so copy and the zoom keys work at once.
+    // The table takes the keyboard when it appears, so copy and the zoom keys work at once. It does not take the keyboard
+    // from anything else in the window: a report is rebuilt while it runs, and that must not move focus out of the
+    // assistant's composer.
     spacer.connect_map(|spacer| {
         let spacer = spacer.clone();
-        glib::idle_add_local_once(move || {
-            let _ = spacer.grab_focus();
-        });
+        glib::idle_add_local_once(move || grab_focus_if_free(spacer.upcast_ref()));
     });
 
     let overlay = gtk::Overlay::new();
@@ -1362,5 +1371,34 @@ impl TableCanvas {
         SIZES.with(|memory| {
             memory.borrow_mut().insert(self.size_key, sizes);
         });
+    }
+}
+
+#[cfg(test)]
+mod focus_tests {
+    use super::*;
+
+    #[gtk::test]
+    fn a_table_that_appears_takes_the_keyboard_only_when_nothing_else_has_it() {
+        let window = gtk::Window::new();
+        let typing = gtk::TextView::new();
+        let table = gtk::Button::new();
+        let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        column.append(&typing);
+        column.append(&table);
+        window.set_child(Some(&column));
+        window.present();
+        for _ in 0..50 {
+            glib::MainContext::default().iteration(false);
+        }
+        let focused = || gtk::prelude::GtkWindowExt::focus(&window);
+        assert!(typing.grab_focus(), "the composer can take the keyboard");
+        assert_eq!(focused().as_ref(), Some(typing.upcast_ref::<gtk::Widget>()), "the composer has the keyboard before the table appears");
+        grab_focus_if_free(table.upcast_ref());
+        assert_eq!(focused().as_ref(), Some(typing.upcast_ref::<gtk::Widget>()), "a table that is rebuilt does not take the keyboard from the composer");
+        gtk::prelude::GtkWindowExt::set_focus(&window, None::<&gtk::Widget>);
+        grab_focus_if_free(table.upcast_ref());
+        assert_eq!(focused().as_ref(), Some(table.upcast_ref::<gtk::Widget>()), "with nothing focused, the table takes the keyboard");
+        window.destroy();
     }
 }
