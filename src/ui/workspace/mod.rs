@@ -774,6 +774,13 @@ impl WorkspaceHostComponent {
             return true;
         }
 
+        // Results arrive one query at a time while a batch runs. The pages are built once, when the batch is done, so
+        // that the tables are not rebuilt (and do not take the keyboard) after each query. The results still differ from
+        // the rendered ones afterwards, so that rebuild picks up everything.
+        if active_overlay_batch_view_model(&self.state).is_some() {
+            return false;
+        }
+
         let next_results = table_query_result_arcs(active_report);
         if let Some(changed_query_names) =
             self.changed_query_names_for_query_result_update(active_report, &next_results)
