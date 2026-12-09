@@ -553,6 +553,31 @@ impl Panel {
         self.widgets.staged.set_visible(!staged.is_empty());
     }
 
+    /// Pastes from the clipboard into the message. A picture is attached, files, or paths to files, are added, and
+    /// anything else is pasted as text. Returns whether the paste was taken over, so the composer does not paste it too.
+    fn paste_from_clipboard(self: &Rc<Self>) -> bool {
+        if self.widgets.input.clipboard().formats().contains_type(gdk::Texture::static_type()) {
+            return self.staged_clipboard_picture();
+        }
+        let clipboard = self.widgets.input.clipboard();
+        let formats = clipboard.formats();
+        if !(formats.contains_type(gdk::FileList::static_type()) || formats.contain_mime_type("text/uri-list") || formats.contains_type(String::static_type())) {
+            return false;
+        }
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let Some(panel) = weak.upgrade() else { return };
+            match clipboard_files(&clipboard).await {
+                Some(files) => {
+                    let window = panel.widgets.input.root().and_downcast::<gtk::Window>();
+                    panel.add_files(&files, window.as_ref());
+                }
+                None => panel.widgets.input.buffer().paste_clipboard(&clipboard, None, true),
+            }
+        });
+        true
+    }
+
     /// Attaches a picture from the clipboard, when the clipboard holds one. Returns whether it did.
     fn staged_clipboard_picture(self: &Rc<Self>) -> bool {
         let clipboard = self.widgets.input.clipboard();
@@ -947,6 +972,36 @@ fn drop_target(kind: glib::Type, panel: &Rc<Panel>, hint: &gtk::Box, hint_text: 
     target
 }
 
+/// The files on the clipboard: a list of files, or text made only of paths and file addresses to files that exist.
+/// Returns `None` when the clipboard holds anything else, so the text can be pasted as usual.
+async fn clipboard_files(clipboard: &gdk::Clipboard) -> Option<Vec<gio::File>> {
+    if clipboard.formats().contains_type(gdk::FileList::static_type())
+        && let Ok(value) = clipboard.read_value_future(gdk::FileList::static_type(), glib::Priority::DEFAULT).await
+    {
+        let files = files_from_value(&value);
+        if !files.is_empty() {
+            return Some(files);
+        }
+    }
+    let text = clipboard.read_text_future().await.ok().flatten()?;
+    let lines: Vec<&str> = text.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+    if lines.is_empty() {
+        return None;
+    }
+    lines.iter().map(|line| file_from_text(line)).collect()
+}
+
+/// The file that a line of text names: a file address, or an absolute path, possibly in quotes as Windows copies it.
+fn file_from_text(line: &str) -> Option<gio::File> {
+    let line = line.trim_matches('"');
+    if line.starts_with("file://") {
+        let file = gio::File::for_uri(line);
+        return file.query_exists(gio::Cancellable::NONE).then_some(file);
+    }
+    let path = std::path::Path::new(line);
+    (path.is_absolute() && path.is_file()).then(|| gio::File::for_path(path))
+}
+
 /// What the hint over the chat says about dropped files: how many there are, or that the message has no room.
 fn drop_hint_text(files: usize, room: usize) -> String {
     if room == 0 {
@@ -1257,11 +1312,11 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
                 }
                 return glib::Propagation::Stop;
             }
-            // Ctrl+V takes a picture from the clipboard; text is pasted as usual.
+            // Ctrl+V takes pictures and files from the clipboard; other text is pasted into the composer as usual.
             if key == gdk::Key::v
                 && modifiers.contains(gdk::ModifierType::CONTROL_MASK)
                 && let Some(panel) = panel.upgrade()
-                && panel.staged_clipboard_picture()
+                && panel.paste_from_clipboard()
             {
                 return glib::Propagation::Stop;
             }
@@ -2075,6 +2130,70 @@ mod tests {
         buffer.insert_at_cursor("a");
         settle();
         assert_eq!(listed(&panel), Some(vec!["Sales".to_owned()]), "typing narrows the list and it stays open");
+        window.destroy();
+    }
+
+    #[gtk::test]
+    fn ctrl_v_adds_copied_files_and_paths_to_files_and_pastes_other_text() {
+        use crate::assistant::session::gate_tests::{Fixture, retitle};
+        adw::init().unwrap();
+        crate::icons::register();
+        let fixture = Fixture::on(glib::MainContext::default(), vec![retitle(1, "A")]);
+        let panel = build(fixture.session.clone(), Rc::new(|| {}), Rc::new(|| {}), crate::ui::assistant::dock::AttachFolder::none(), &super::Chrome::new());
+        let window = gtk::Window::new();
+        window.set_child(Some(&panel));
+        window.set_default_size(super::super::dock::OPEN_WIDTH, 760);
+        window.present();
+        settle();
+        let folder = std::env::temp_dir().join(format!("akhsia-paste-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let texture = gdk::MemoryTexture::new(2, 2, gdk::MemoryFormat::R8g8b8a8, &glib::Bytes::from_owned(vec![255u8; 16]), 8);
+        let first = folder.join("first.png");
+        let second = folder.join("second.png");
+        texture.save_to_png(&first).unwrap();
+        texture.save_to_png(&second).unwrap();
+        let input = shown::<gtk::TextView>(&panel).pop().unwrap();
+        let press_ctrl_v = || {
+            let controllers = input.observe_controllers();
+            (0..controllers.n_items())
+                .filter_map(|index| controllers.item(index).and_downcast::<gtk::EventControllerKey>())
+                .filter(|keys| keys.propagation_phase() == gtk::PropagationPhase::Capture)
+                .any(|keys| keys.emit_by_name::<bool>("key-pressed", &[&gtk::glib::translate::IntoGlib::into_glib(gdk::Key::v), &0u32, &gdk::ModifierType::CONTROL_MASK]))
+        };
+        let wait_for = |count: usize| {
+            for _ in 0..50 {
+                settle();
+                if shown::<gtk::Picture>(&panel).len() >= count {
+                    break;
+                }
+            }
+        };
+        // A list of files, as a file manager copies it.
+        let list = gdk::FileList::from_array(&[gio::File::for_path(&first), gio::File::for_path(&second)]);
+        input.clipboard().set_content(Some(&gdk::ContentProvider::for_value(&list.to_value()))).unwrap();
+        settle();
+        assert!(press_ctrl_v(), "Ctrl+V takes the copied files");
+        wait_for(2);
+        assert_eq!(shown::<gtk::Picture>(&panel).len(), 2, "both copied files are attached");
+        // A path copied as text.
+        let third = folder.join("third.png");
+        texture.save_to_png(&third).unwrap();
+        input.clipboard().set_text(&format!("\"{}\"", third.display()));
+        settle();
+        assert!(press_ctrl_v(), "Ctrl+V takes a path to a file");
+        wait_for(3);
+        assert_eq!(shown::<gtk::Picture>(&panel).len(), 3, "the path names a picture that is attached");
+        // Ordinary text is not taken over: it is still pasted into the composer.
+        input.clipboard().set_text("just some words");
+        settle();
+        let before = input.buffer().char_count();
+        press_ctrl_v();
+        for _ in 0..20 {
+            settle();
+        }
+        assert_eq!(shown::<gtk::Picture>(&panel).len(), 3, "text adds no picture");
+        assert!(input.buffer().char_count() > before, "the text is pasted into the composer");
+        std::fs::remove_dir_all(&folder).ok();
         window.destroy();
     }
 
