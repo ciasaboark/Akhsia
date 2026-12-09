@@ -7,6 +7,7 @@ mod completion;
 mod connection_draft;
 mod connection_window;
 mod diff;
+mod drop_veil;
 pub(crate) mod dock;
 mod gate_strip;
 mod tag_flow;
