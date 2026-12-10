@@ -178,7 +178,6 @@
           <label for="system">Show downloads for</label>
           <select id="system">
             <option value="windows">Windows</option>
-            <option value="macos">macOS</option>
             <option value="linux">Linux</option>
           </select>
         </div>
@@ -197,7 +196,6 @@
       <noscript>
         <ul class="files">
           <li><span><span class="label">Windows</span> <span class="note">Installer and portable build</span></span> <a href="releases/">Open the releases folder</a></li>
-          <li><span><span class="label">macOS</span> <span class="note">Disk image</span></span> <a href="releases/">Open the releases folder</a></li>
           <li><span><span class="label">Linux</span> <span class="note">AppImage</span></span> <a href="releases/">Open the releases folder</a></li>
         </ul>
       </noscript>
@@ -239,12 +237,6 @@
         { label: "Portable", note: "Runs from a folder, without installing.", file: "akhsia-" + VERSION + "-windows-x64-portable.zip" }
       ]
     },
-    macos: {
-      name: "macOS",
-      files: [
-        { label: "Disk image", note: "Open the image and follow its instructions.", file: "akhsia-" + VERSION + "-macos.dmg" }
-      ]
-    },
     linux: {
       name: "Linux",
       files: [
@@ -258,7 +250,6 @@
     var platform = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || "";
     var agent = navigator.userAgent || "";
     if (/win/i.test(platform) || /Windows/i.test(agent)) return "windows";
-    if (/mac|iphone|ipad/i.test(platform) || /Macintosh|iPhone|iPad/i.test(agent)) return "macos";
     if (/linux|x11/i.test(platform) || (/Linux|X11/i.test(agent) && !/Android/i.test(agent))) return "linux";
     return null;
   }
