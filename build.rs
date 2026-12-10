@@ -36,6 +36,10 @@ fn embed_windows_version_info() {
     // by scripts\make-windows-icon.ps1.
     println!("cargo:rerun-if-changed=packaging/icons/akhsia.ico");
     resource.set_icon("packaging/icons/akhsia.ico");
+    // The manifest makes the program draw at each monitor's scale, so the page sets and icons are not stretched and
+    // blurred on a scaled display (issue #59).
+    println!("cargo:rerun-if-changed=packaging/windows/akhsia.manifest");
+    resource.set_manifest_file("packaging/windows/akhsia.manifest");
     resource
         .set("FileDescription", "Akhsia")
         .set("ProductName", "Akhsia")
