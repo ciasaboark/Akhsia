@@ -1,6 +1,6 @@
-"""Tests of the keyboard shortcut conversion in doc/hooks/shortcuts.py and of the check against the application.
+"""Tests of the keyboard shortcut conversion in docs/hooks/shortcuts.py and of the check against the application.
 
-Run from the project root: python3 -m unittest discover -s doc/tools -p "test_*.py"
+Run from the project root: python3 -m unittest discover -s docs/tools -p "test_*.py"
 """
 
 import importlib.util

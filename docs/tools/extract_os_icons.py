@@ -5,7 +5,7 @@ Each icon is written to pages/assets/ as a square PNG that is black where the ic
 The stylesheet uses it as a mask, so that the icon takes the colour of the text around it, in the light and the dark
 theme alike. The white of the penguin's belly becomes transparent.
 
-Usage (from the project root): python3 doc/tools/extract_os_icons.py
+Usage (from the project root): python3 docs/tools/extract_os_icons.py
 """
 
 from pathlib import Path

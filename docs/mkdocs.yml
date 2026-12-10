@@ -1,12 +1,16 @@
-# Akhsia documentation. Build from the project root with:
-#   mkdocs build -f doc/mkdocs.yml        (output in doc/site)
-#   mkdocs serve -f doc/mkdocs.yml        (live preview)
+# Akhsia documentation. Build from the project root with docs/build.sh, which writes the whole website to docs/site/.
+# The documentation itself is written to docs/site/docs/. To preview while writing:
+#   mkdocs serve -f docs/mkdocs.yml        (live preview)
 site_name: Akhsia Documentation
-site_url: https://docs.phobotic.io/akhsia/
+site_url: https://apps.phobotic.io/akhsia/docs/
 site_description: The tutorial and user manual for Akhsia, a desktop application for creating reports from a database.
 docs_dir: pages
-site_dir: site
+site_dir: site/docs
 strict: true
+
+# The name at the top of the documentation links back to the Akhsia home page.
+extra:
+  homepage: https://apps.phobotic.io/akhsia/
 
 theme:
   name: material
