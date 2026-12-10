@@ -11,10 +11,7 @@ pub(crate) fn test_connection(profile: ConnectionProfile, timeout: Duration) -> 
     let (sender, receiver) = mpsc::channel();
     std::thread::spawn(move || {
         let started = std::time::Instant::now();
-        let result = match profile.connection_type {
-            ConnectionType::Sqlite => test_sqlite(&profile, timeout),
-            ConnectionType::Odbc => super::odbc::test_connection(&profile, timeout),
-        };
+        let result = probe(&profile, timeout);
         crate::analytics::track(
             "connection_tested",
             serde_json::json!({
@@ -29,6 +26,14 @@ pub(crate) fn test_connection(profile: ConnectionProfile, timeout: Duration) -> 
         let _ = sender.send(result);
     });
     receiver
+}
+
+/// Connects once and lets go again. This blocks, and tells nobody.
+pub(crate) fn probe(profile: &ConnectionProfile, timeout: Duration) -> Result<(), String> {
+    match profile.connection_type {
+        ConnectionType::Sqlite => test_sqlite(profile, timeout),
+        ConnectionType::Odbc => super::odbc::test_connection(profile, timeout),
+    }
 }
 
 /// Opens an existing SQLite file in the requested mode and verifies a read without creating it.

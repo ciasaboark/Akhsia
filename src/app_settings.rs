@@ -57,6 +57,19 @@ pub(crate) struct AppSettings {
 pub(crate) struct WindowSettings {
     /// The main window.
     pub(crate) main: MainWindowSettings,
+    /// Where the AI assistant was last shown: beside the main window, or in its own window.
+    pub(crate) assistant_panel: AssistantPlacement,
+}
+
+/// Where the AI assistant panel is shown. The assistant button opens it there.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum AssistantPlacement {
+    /// Beside the contents of the main window.
+    #[default]
+    Docked,
+    /// In a window of its own.
+    Detached,
 }
 
 /// The size and the state of the main window when it was last used.
@@ -451,6 +464,10 @@ pub(crate) struct FileSettings {
     pub(crate) last_import_report_dir: Option<String>,
     /// Last folder used by File -> Export.
     pub(crate) last_export_dir: Option<String>,
+    /// Last folder the chat's + button opened to add an image from. Kept apart from the other folders, so that the
+    /// assistant's picker starts where the user last attached a file.
+    #[serde(default)]
+    pub(crate) last_assistant_attach_dir: Option<String>,
 }
 
 impl Default for FileSettings {
@@ -460,6 +477,7 @@ impl Default for FileSettings {
             last_save_report_dir: None,
             last_import_report_dir: None,
             last_export_dir: None,
+            last_assistant_attach_dir: None,
         }
     }
 }
@@ -737,6 +755,15 @@ impl PreferenceStore {
         self.persist()
     }
 
+    /// Replaces where the AI assistant was last shown, and writes the preferences file when that changed.
+    pub(crate) fn set_assistant_placement(&mut self, placement: AssistantPlacement) -> Result<(), String> {
+        if self.settings.window.assistant_panel == placement {
+            return Ok(());
+        }
+        self.settings.window.assistant_panel = placement;
+        self.persist()
+    }
+
     /// Writes the current settings tree to the configured preferences path.
     fn persist(&self) -> Result<(), String> {
         let Some(settings_dir) = self.path.parent() else {
@@ -766,8 +793,25 @@ impl PreferenceStore {
     }
 }
 
+/// One setting as it is written in the preferences file, found by its key.
+pub(crate) fn preference_json(settings: &AppSettings, key: &str) -> Option<serde_json::Value> {
+    let tree = serde_json::to_value(settings).ok()?;
+    tree.pointer(&format!("/{}", key.replace('.', "/"))).cloned()
+}
+
+/// The settings with one of them replaced by `value`, written as in the preferences file, together with the change
+/// that brings the saved settings there.
+pub(crate) fn with_preference_json(settings: &AppSettings, key: &str, value: &serde_json::Value) -> Result<(AppSettings, PreferenceValue), String> {
+    let mut tree = serde_json::to_value(settings).map_err(|error| error.to_string())?;
+    *tree.pointer_mut(&format!("/{}", key.replace('.', "/"))).ok_or("there is no such setting")? = value.clone();
+    let mut new: AppSettings = serde_json::from_value(tree).map_err(|error| error.to_string())?;
+    let change = get_preference_value(&new, key).ok_or("this setting cannot be changed")?;
+    // Some settings keep a value within bounds.
+    apply_preference_value(&mut new, key, change.clone())?;
+    Ok((new, change))
+}
+
 /// Returns one preference value from the typed settings tree.
-#[allow(dead_code)]
 fn get_preference_value(settings: &AppSettings, key: &str) -> Option<PreferenceValue> {
     match key {
         "scheduler.enabled" => Some(PreferenceValue::Bool(settings.scheduler.enabled)),
@@ -850,6 +894,9 @@ fn get_preference_value(settings: &AppSettings, key: &str) -> Option<PreferenceV
         )),
         "files.last_import_report_dir" => Some(PreferenceValue::OptionalString(
             settings.files.last_import_report_dir.clone(),
+        )),
+        "files.last_assistant_attach_dir" => Some(PreferenceValue::OptionalString(
+            settings.files.last_assistant_attach_dir.clone(),
         )),
         "files.last_export_dir" => Some(PreferenceValue::OptionalString(
             settings.files.last_export_dir.clone(),
@@ -1008,6 +1055,10 @@ fn apply_preference_value(
             settings.files.last_import_report_dir = value;
             Ok(())
         }
+        ("files.last_assistant_attach_dir", PreferenceValue::OptionalString(value)) => {
+            settings.files.last_assistant_attach_dir = value;
+            Ok(())
+        }
         ("files.last_export_dir", PreferenceValue::OptionalString(value)) => {
             settings.files.last_export_dir = value;
             Ok(())
@@ -1021,6 +1072,14 @@ pub(crate) fn resolve_export_dialog_initial_dir(saved_export_dir: Option<&str>) 
     saved_export_dir
         .and_then(|path| valid_absolute_directory_path(Path::new(path)))
         .or_else(|| glib::user_special_dir(UserDirectory::Documents))
+        .or_else(user_home_dir)
+}
+
+/// The folder the chat's + button starts in: the folder last attached from when it still exists, otherwise the user's
+/// home folder.
+pub(crate) fn resolve_assistant_attach_dir(saved_attach_dir: Option<&str>) -> Option<PathBuf> {
+    saved_attach_dir
+        .and_then(|path| valid_absolute_directory_path(Path::new(path)))
         .or_else(user_home_dir)
 }
 
@@ -1079,6 +1138,7 @@ fn is_known_preference_key(key: &str) -> bool {
             | "files.last_save_report_dir"
             | "files.last_import_report_dir"
             | "files.last_export_dir"
+            | "files.last_assistant_attach_dir"
     )
 }
 
@@ -1280,6 +1340,21 @@ mod tests {
         fs::remove_file(path).unwrap();
     }
 
+    /// The assistant opens where it was last shown, docked beside the window unless it was detached.
+    #[test]
+    fn the_assistant_placement_is_remembered() {
+        assert_eq!(super::AppSettings::default().window.assistant_panel, super::AssistantPlacement::Docked);
+        let json = r#"{"window": {"assistant_panel": "detached"}}"#;
+        assert_eq!(super::parse_settings_json(json).expect("loads").window.assistant_panel, super::AssistantPlacement::Detached);
+        let path = std::env::temp_dir().join(format!("akhsia-assistant-window-{}.json", uuid::Uuid::new_v4()));
+        let mut store = PreferenceStore::open_at(path.clone()).unwrap();
+        store.set_assistant_placement(super::AssistantPlacement::Detached).unwrap();
+        assert_eq!(PreferenceStore::open_at(path.clone()).unwrap().settings().window.assistant_panel, super::AssistantPlacement::Detached);
+        store.set_assistant_placement(super::AssistantPlacement::Docked).unwrap();
+        assert_eq!(PreferenceStore::open_at(path.clone()).unwrap().settings().window.assistant_panel, super::AssistantPlacement::Docked);
+        fs::remove_file(path).unwrap();
+    }
+
     /// The analytics ID is made once, kept, and replaced only when the user asks for a new one.
     #[test]
     fn the_analytics_id_is_made_at_the_start_kept_and_replaced_on_request() {
@@ -1364,7 +1439,7 @@ mod tests {
         AppSettings, ColorPickerTab, ColorSettings, ColorSpaceSetting, ExportDialogSettings,
         ExportFormat, ExportPanelSettings, ExportSettingValue, NullDisplayMode, PreferenceStore,
         PreferenceValue, SavedColor, TableMinimapMode, TextStyleConfig,
-        resolve_export_dialog_initial_dir,
+        resolve_assistant_attach_dir, resolve_export_dialog_initial_dir,
     };
     use std::fs;
     use std::path::Path;
@@ -1946,5 +2021,15 @@ mod tests {
         assert_eq!(store.settings().reports.default_author.name, "Jane");
         assert_eq!(store.settings().formats.null_display, NullDisplayMode::Blank);
         assert_eq!(store.settings().formats.numbers, crate::formatting::NumberFormat::default());
+    }
+
+    /// The + button starts where the user last attached from, and from home when that folder has gone.
+    #[test]
+    fn the_chat_attach_folder_is_remembered_and_falls_back_to_home() {
+        let existing = std::env::temp_dir();
+        assert_eq!(resolve_assistant_attach_dir(Some(existing.to_str().unwrap())), Some(existing));
+        let gone = std::env::temp_dir().join(format!("akhsia-gone-{}", uuid::Uuid::new_v4()));
+        assert_eq!(resolve_assistant_attach_dir(Some(gone.to_str().unwrap())), super::user_home_dir());
+        assert_eq!(resolve_assistant_attach_dir(None), super::user_home_dir());
     }
 }

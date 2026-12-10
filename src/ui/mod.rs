@@ -1,4 +1,5 @@
 mod about_window;
+pub(crate) mod assistant;
 pub(crate) mod analytics_prompt;
 pub(crate) mod blueprint;
 mod blueprint_smoke_test;
@@ -10,7 +11,9 @@ pub(crate) mod dialog_header;
 #[cfg(test)]
 mod dialog_header_shots;
 mod error_dialog;
+mod focus;
 mod font_selector;
+pub(crate) mod shortcuts_dialog;
 pub(crate) mod date_format_reference;
 pub(crate) mod duration_format_reference;
 pub(crate) mod number_format_reference;
@@ -22,6 +25,7 @@ mod main_toolbar;
 pub(crate) mod toolbar_dividers;
 mod manage_connections;
 mod manage_prompts;
+mod report_attachments_window;
 mod menu_bar;
 pub(crate) mod missing_connection_dialog;
 mod new_report_dialog;
@@ -47,6 +51,8 @@ use crate::state::ReportLayout;
 
 pub(crate) use about_window::show_about_window;
 pub(crate) use blueprint::manage_connections::odbc_connection_editor::main_panel_odbc_keywords;
+pub(crate) use blueprint::manage_connections::odbc_connection_editor::{ConnectionFieldChoice, connection_field_choices, installed_odbc_drivers};
+pub(crate) use manage_connections::connection_windows_open;
 pub(crate) use desktop_integration::show_desktop_integration_prompt;
 pub(crate) use error_dialog::{ERROR_DIALOG_STYLE_CLASS, install_error_dialog_css};
 pub(crate) use main_toolbar::{MainToolbarComponent, MainToolbarInput};
@@ -56,11 +62,11 @@ pub(crate) use menu_bar::{MenuBarComponent, MenuBarInput, MenuBarOutput, MenuBar
 pub(crate) use new_report_dialog::compute_report_editor_query_diff;
 pub(crate) use new_report_dialog::{
     EditReportDraft, NewReportDraft, ReportDialogInitialTab, ReportEditorQueryDiffV2,
-    SqlCompletionMetadataProvider, apply_editor_style_scheme, show_edit_query_dialog_at_tab,
+    SqlCompletionMetadataProvider, apply_editor_style_scheme, query_parts_from_rendered_text, show_edit_query_dialog_at_tab,
     show_imported_report_dialog, show_new_report_dialog, sql_execution_review_reasons,
     unsafe_sql_statement_names,
 };
-pub(crate) use preferences_window::show_preferences_window;
+pub(crate) use preferences_window::{request_highlight as request_preferences_highlight, request_section as request_preferences_section, show_preferences_window};
 pub(crate) use prompt_runner::show_prompt_runner_window;
 pub(crate) use shell::{ShellComponent, ShellInput, ShellOutput};
 pub(crate) use status_bar::{StatusBarComponent, StatusBarInput, StatusBarOutput};
@@ -101,11 +107,15 @@ pub(crate) enum ShellCommand {
     ManagePrompts,
     /// Opens the template manager, which does not need a report.
     ManageTemplates,
+    /// Shows the pictures the report holds, to view, add and delete them.
+    ReportAttachments,
     ShowPrompt,
     Connect,
     Disconnect,
     ConnectionInfo,
     Manual,
+    /// Opens the keyboard shortcuts dialog, which covers the whole app.
+    KeyboardShortcuts,
     About,
     ActivateWindow(u64),
     SelectSchema(Option<String>),

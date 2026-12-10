@@ -1054,9 +1054,14 @@ pub(crate) fn draw_page(cr: &cairo::Context, plan: &PageRenderPlanV1, page: &Pag
                 draw_current_date(cr, &context, current_date, &widget.bounds);
             }
             (PageRenderWidgetKindV1::Line, PageObjectKindV1::Line(line)) => draw_line(cr, line),
-            (PageRenderWidgetKindV1::ImageFrame, PageObjectKindV1::ImageFrame(frame)) => {
-                draw_image(cr, &context, plan, frame, &widget.bounds);
-            }
+            (PageRenderWidgetKindV1::ImageFrame, PageObjectKindV1::ImageFrame(frame)) => match redaction::treatment(Content::Picture) {
+                Treatment::Show => draw_image(cr, &context, plan, frame, &widget.bounds),
+                Treatment::Skeleton => {
+                    let rect = rect_points(&widget.bounds);
+                    redaction::draw_chart_skeleton(cr, rect.x, rect.y, rect.width, rect.height);
+                }
+                Treatment::Hide => {}
+            },
             (PageRenderWidgetKindV1::Watermark, PageObjectKindV1::Watermark(watermark)) => {
                 draw_watermark(cr, &context, watermark, &widget.bounds);
             }

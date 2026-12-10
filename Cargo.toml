@@ -6,7 +6,7 @@ build = "build.rs"
 license = "BSD-3-Clause"
 
 [workspace]
-members = ["crates/akhsia-core", "crates/akhsia-thumbnail-windows"]
+members = ["crates/akhsia-ai", "crates/akhsia-core", "crates/akhsia-thumbnail-windows"]
 
 [features]
 portable_config = []
@@ -18,7 +18,9 @@ name = "akhsia-thumbnailer"
 path = "src/bin/akhsia_thumbnailer.rs"
 
 [dependencies]
+akhsia-ai = { path = "crates/akhsia-ai" }
 akhsia-core = { path = "crates/akhsia-core" }
+async-trait = "0.1"
 # Local sockets (a named pipe on Windows, a Unix socket elsewhere): a second launch hands its files to the first.
 interprocess = "2"
 cfb = "0.10"
@@ -34,6 +36,7 @@ log = "0.4"
 blake3 = "1"
 odbc-api = "30.1.0"
 regex = "1"
+pulldown-cmark = { version = "0.13", default-features = false }
 relm4 = { version = "0.10", features = ["macros", "libadwaita"] }
 relm4-macros = "0.10"
 adw = { package = "libadwaita", version = "0.8.1", features = ["v1_7"] }

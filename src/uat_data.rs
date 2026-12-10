@@ -107,6 +107,8 @@ fn write_template_uat_data() {
             height: Some(32),
             data_base64: relm4::gtk::glib::base64_encode(&banner_bytes).to_string(),
             original_filename: Some(String::from("C:/Users/jane/Pictures/banner.webp")),
+            source_file_hash: None,
+            added_ms: None,
         },
     );
     // An image no widget uses: it must not end up in a template.
@@ -123,6 +125,8 @@ fn write_template_uat_data() {
             height: Some(16),
             data_base64: relm4::gtk::glib::base64_encode(&spare_bytes).to_string(),
             original_filename: Some(String::from("unused.webp")),
+            source_file_hash: None,
+            added_ms: None,
         },
     );
 
@@ -391,4 +395,116 @@ fn write_report_with_newer_widgets() {
         crate::akh_wrapper::RecoveryConfigV1::default(),
     )
     .expect("the rewritten report is written");
+}
+
+/// Writes `heavy.akh` to `UAT_OUT`: a query of about fifteen hundred generated rows, a line chart over them and a
+/// dithered photograph, so that the page set viewer has real drawing to do when it is zoomed and panned. Run it
+/// like the tests above.
+#[test]
+#[ignore]
+fn write_heavy_uat_report() {
+    use crate::state::{
+        ChartObjectV1, ChartSeriesV1, ChartTypeV1, DitherAlgorithmV1, DitherParamsV1, ImageRenderMethodV1,
+        ImageRenderV1, QueryColumnSourceV1, ROLE_CATEGORIES, ROLE_VALUES,
+    };
+    let output = PathBuf::from(std::env::var("UAT_OUT").expect("UAT_OUT names the file to write"));
+
+    let sql = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1500) \
+               SELECT i AS id, 'Customer ' || i AS customer, (i * 37) % 997 AS amount, \
+               'Region ' || (i % 7) AS region, 'Status ' || (i % 3) AS status, (i * i) % 211 AS score FROM n";
+    let query = ReportQuery {
+        query_uuid: ReportQuery::new_uuid(),
+        name: String::from("Heavy"),
+        sql_variant: String::from("Generic SQL"),
+        query_text: sql.to_string(),
+        query_parts: QueryPart::from_query_text(sql.to_string()),
+        connection_name: Some(String::from("Sales DB")),
+    };
+    let query_id = query.query_uuid.to_string();
+
+    // Noise has no smooth areas, so dithering it takes real work.
+    let photo = image::RgbaImage::from_fn(1200, 800, |x, y| {
+        let noise = (x.wrapping_mul(2_654_435_761).wrapping_add(y.wrapping_mul(40_503)) >> 8) as u8;
+        image::Rgba([noise, (x * 255 / 1200) as u8, (y * 255 / 800) as u8, 255])
+    });
+    let photo_bytes = encode_webp(photo.as_raw(), 1200, 800, None).unwrap();
+    let photo_hash = image_source_hash(&photo_bytes);
+    let mut attachments = ReportAttachmentsV1::default();
+    attachments.attachments.insert(
+        photo_hash.clone(),
+        ReportAttachmentV1 {
+            source_hash: photo_hash.clone(),
+            kind: ReportAttachmentKindV1::Image,
+            mime_type: String::from("image/webp"),
+            width: Some(1200),
+            height: Some(800),
+            data_base64: relm4::gtk::glib::base64_encode(&photo_bytes).to_string(),
+            original_filename: Some(String::from("photo.webp")),
+            source_file_hash: None,
+            added_ms: None,
+        },
+    );
+
+    let mut summary = PageDefinitionV1::new_default(String::from("set-a"), String::from("Customer Ledger"));
+    summary.query_id = Some(query_id.clone());
+    summary.setup = Some(PageSetupV1::default_letter_portrait());
+    let mut layout = PageLayoutV1::default();
+    layout.page_definitions = vec![summary];
+
+    let mut table = QueryTableObjectV1::new();
+    for (index, name) in ["id", "customer", "amount", "region", "status", "score"].into_iter().enumerate() {
+        let mut column = QueryTableColumnV1::field(format!("col-{index}"), name.to_string(), name.to_string());
+        column.width = if name == "id" { 40.0 } else { 88.0 };
+        table.columns.push(column);
+    }
+
+    let mut series = ChartSeriesV1 { id: String::from("amount"), query_id: query_id.clone(), ..Default::default() };
+    series.set_column(ROLE_CATEGORIES, Some(QueryColumnSourceV1::Field { source_id: None, name: String::from("id") }));
+    series.set_column(ROLE_VALUES, Some(QueryColumnSourceV1::Field { source_id: None, name: String::from("amount") }));
+    let chart = ChartObjectV1 { chart_type: Some(ChartTypeV1::Line), series: vec![series], ..Default::default() };
+
+    let photo_frame = PageObjectKindV1::ImageFrame(ImageFrameObjectV1 {
+        asset_id: None,
+        source: ImageSourceV1::Embedded { attachment_hash: photo_hash },
+        background_color: None,
+        opacity_percent: 100,
+        fit_mode: Default::default(),
+        render: ImageRenderV1 {
+            method: ImageRenderMethodV1::Dither(DitherParamsV1 {
+                algorithm: DitherAlgorithmV1::FloydSteinberg,
+                color: true,
+                palette_colors: 16,
+            }),
+            dpi: 300,
+        },
+    });
+    layout.objects = vec![
+        PageObjectV1::new(String::from("title"), String::from("set-a"), rect(36.0, 30.0, 360.0, 28.0),
+            PageObjectKindV1::TextFrame(TextFrameObjectV1::report_title_widget())),
+        PageObjectV1::new(String::from("table"), String::from("set-a"), rect(36.0, 80.0, 540.0, 300.0),
+            PageObjectKindV1::QueryTable(QueryTableFrameObjectV1 { query_id: query_id.clone(), table })),
+        PageObjectV1::new(String::from("chart"), String::from("set-a"), rect(36.0, 400.0, 540.0, 300.0),
+            PageObjectKindV1::Chart(chart)),
+        PageObjectV1::new(String::from("photo"), String::from("set-a"), rect(36.0, 720.0, 240.0, 160.0), photo_frame),
+    ];
+
+    let report = ReportDefinition {
+        title: String::from("Heavy Layout Fixture"),
+        description: Some(String::from("Text, a chart and a dithered image, for judging the page viewer")),
+        author: None,
+        sql_variant: query.sql_variant.clone(),
+        query_text: query.query_text.clone(),
+        query_parts: query.query_parts.clone(),
+        safe_mode: true,
+        connection_name: Some(String::from("Sales DB")),
+        queries: vec![query],
+        selected_schema: None,
+        layout: ReportLayout::Page,
+        page_layout: Some(layout),
+        assets: ReportAssetsV1::default(),
+        attachments,
+        zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
+        prompts: Vec::new(),
+    };
+    save_report(&output, &report, None).expect("the heavy report is saved");
 }

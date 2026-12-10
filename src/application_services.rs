@@ -71,6 +71,13 @@ impl ApplicationServices {
                     if let Ok(directory) = directory {
                         install_template_catalog(&startup_services, directory.join("templates"));
                     }
+                    let assistant = crate::assistant::service::AssistantService::new(
+                        startup_services.database(),
+                        startup_services.runtime.handle().clone(),
+                    );
+                    crate::assistant::service::install(assistant.clone());
+                    // Off the startup path, as it asks the database and perhaps the providers.
+                    gtk::glib::idle_add_local_once(move || assistant.start_upkeep());
                     let (events, receiver) = std::sync::mpsc::channel();
                     let task = startup_services
                         .runtime

@@ -123,6 +123,7 @@ pub(crate) fn build_page_layout_widget(
         factory,
         initial_page_set_id: RefCell::new(initial_page_set_id),
     });
+    LIVE_HOSTS.with(|hosts| hosts.borrow_mut().insert(report_id, Rc::downgrade(&host)));
     restore_remembered_screen(&host);
     root.upcast()
 }
@@ -168,6 +169,42 @@ thread_local! {
         RefCell::new(std::collections::HashMap::new());
 }
 
+/// What a report's page-layout view is showing, for the assistant: the screen, and the id of the page set when one is
+/// being edited.
+pub(crate) fn screen_of(report_id: u64) -> (&'static str, Option<String>) {
+    REMEMBERED_SCREENS.with(|screens| match screens.borrow().get(&report_id) {
+        Some(RememberedScreen::PageSetList) => ("page set selector", None),
+        Some(RememberedScreen::Editor { page_id }) => ("page set editor", Some(page_id.clone())),
+        Some(RememberedScreen::Viewer) | None => ("page set view", None),
+    })
+}
+
+thread_local! {
+    /// The page-layout view last built for each report.
+    static LIVE_HOSTS: RefCell<std::collections::HashMap<u64, std::rc::Weak<PageLayoutHost>>> =
+        RefCell::new(std::collections::HashMap::new());
+    /// A page set to show when the view of its report is next built.
+    static REQUESTED_PAGE_SET: RefCell<Option<(u64, String)>> = const { RefCell::new(None) };
+}
+
+/// Shows the pages of one page set of a report: at once when the report's view is on screen, otherwise when it is
+/// next built.
+pub(crate) fn show_page_set(report_id: u64, page_id: &str) {
+    use relm4::gtk::prelude::WidgetExt;
+    let host = LIVE_HOSTS.with(|hosts| hosts.borrow().get(&report_id).and_then(std::rc::Weak::upgrade));
+    match host.filter(|host| host.root.is_mapped()) {
+        Some(host) => show_pages_of(&host, page_id),
+        None => REQUESTED_PAGE_SET.with(|requested| *requested.borrow_mut() = Some((report_id, page_id.to_owned()))),
+    }
+}
+
+fn show_pages_of(host: &Rc<PageLayoutHost>, page_id: &str) {
+    let index = host.page_sets.borrow().iter().position(|page_set| page_set.page_id == page_id);
+    if index.is_some() {
+        show_page_layout_preview(host, index);
+    }
+}
+
 /// Records which screen a report's page-layout view is showing.
 fn remember_screen(report_id: u64, screen: RememberedScreen) {
     REMEMBERED_SCREENS.with(|screens| {
@@ -177,6 +214,15 @@ fn remember_screen(report_id: u64, screen: RememberedScreen) {
 
 /// Shows the screen the user was last on, or the viewer for a report not shown before.
 fn restore_remembered_screen(host: &Rc<PageLayoutHost>) {
+    let requested = REQUESTED_PAGE_SET.with(|requested| {
+        requested.borrow_mut().take_if(|(report_id, _)| *report_id == host.report_id)
+    });
+    if let Some((_, page_id)) = requested {
+        if host.page_sets.borrow().iter().any(|page_set| page_set.page_id == page_id) {
+            show_pages_of(host, &page_id);
+            return;
+        }
+    }
     let remembered = REMEMBERED_SCREENS.with(|screens| screens.borrow().get(&host.report_id).cloned());
     match remembered {
         Some(RememberedScreen::PageSetList) => show_page_set_list_screen(host),
@@ -200,6 +246,7 @@ fn restore_remembered_screen(host: &Rc<PageLayoutHost>) {
 }
 
 pub(crate) use editor::{
+    record_outside_edit,
     mark_active_page_editor_saved, redo_active_page_editor, undo_active_page_editor,
 };
 

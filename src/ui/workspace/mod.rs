@@ -125,6 +125,8 @@ pub(crate) struct WorkspaceHostComponent {
     /// What the report's own settings put on screen: its title, and each query's name, UUID and
     /// database name. A change rebuilds the view so widgets that show them stay current.
     rendered_report_texts: Option<ReportTexts>,
+    /// The count of changes made to the shown report from outside its view, such as by the assistant.
+    rendered_outside_revision: u64,
     /// Which static overlay card is on screen. A card that has not changed is left alone, so it
     /// is not rebuilt, and so does not flicker or lose its "Show more" state, on every update.
     rendered_overlay_card: Option<OverlayCardKey>,
@@ -144,6 +146,8 @@ pub(crate) struct WorkspaceHostComponent {
 pub(crate) enum WorkspaceInput {
     /// Replaces the rendered workspace snapshot with the latest application state.
     SyncState(AppState),
+    /// Opens the window that shows the active report's pictures.
+    ShowReportAttachments,
     /// Requests a retry of the active report query after an inline failure.
     RetryActiveReport,
     /// Cancels the active in-flight refresh.
@@ -321,6 +325,7 @@ impl SimpleComponent for WorkspaceHostComponent {
             rendered_header_style: None,
             rendered_body_style: None,
             rendered_report_texts: None,
+            rendered_outside_revision: 0,
             rendered_overlay_card: None,
             rendered_active_query_index: None,
             rendered_query_results: Vec::new(),
@@ -352,6 +357,9 @@ impl SimpleComponent for WorkspaceHostComponent {
     /// Replaces the workspace snapshot when application state changes.
     fn update(&mut self, message: Self::Input, sender: ComponentSender<Self>) {
         match message {
+            WorkspaceInput::ShowReportAttachments => {
+                self.show_report_attachments(&sender);
+            }
             WorkspaceInput::SyncState(state) => {
                 self.state = state;
                 self.refresh_view();
@@ -511,6 +519,60 @@ impl SimpleComponent for WorkspaceHostComponent {
 }
 
 impl WorkspaceHostComponent {
+    /// Opens the report attachments window for the active report. Its changes go back through the workspace, so they
+    /// are saved with the report like any other page edit.
+    fn show_report_attachments(&self, sender: &ComponentSender<Self>) {
+        let Some(report) = self.state.active_report() else {
+            return;
+        };
+        let report_id = report.id;
+        let report_file_path = report.file_path().map(Path::to_path_buf);
+        let mut embedded_uses: std::collections::BTreeMap<String, Vec<String>> = std::collections::BTreeMap::new();
+        let mut linked: Vec<crate::ui::report_attachments_window::LinkedPicture> = Vec::new();
+        if let Some(layout) = report.report.page_layout.as_ref() {
+            for object in &layout.objects {
+                let crate::state::PageObjectKindV1::ImageFrame(frame) = &object.kind else {
+                    continue;
+                };
+                let page_name = layout
+                    .page_definitions
+                    .iter()
+                    .find(|page| page.id == object.page_id)
+                    .map(|page| page.name.clone())
+                    .unwrap_or_else(|| object.page_id.clone());
+                let used_by = format!("{} on page set {page_name}", object.id);
+                match &frame.source {
+                    crate::state::ImageSourceV1::Embedded { attachment_hash } => {
+                        embedded_uses.entry(attachment_hash.clone()).or_default().push(used_by);
+                    }
+                    crate::state::ImageSourceV1::Linked { path } => {
+                        let label = crate::image_support::get_image_display_path(path, report_file_path.as_deref());
+                        match linked.iter_mut().find(|known| known.label == label) {
+                            Some(known) => known.used_by.push(used_by),
+                            None => linked.push(crate::ui::report_attachments_window::LinkedPicture {
+                                source: frame.source.clone(),
+                                label,
+                                used_by: vec![used_by],
+                            }),
+                        }
+                    }
+                }
+            }
+        }
+        let view = crate::ui::report_attachments_window::AttachmentsView {
+            attachments: report.report.attachments.clone(),
+            embedded_uses,
+            linked,
+            report_file_path,
+        };
+        let parent = relm4::main_application().active_window();
+        let input_sender = sender.input_sender().clone();
+        let on_change: std::rc::Rc<dyn Fn(crate::state::ReportAttachmentsV1)> = std::rc::Rc::new(move |attachments| {
+            input_sender.emit(WorkspaceInput::PageAttachmentsChanged { report_id, attachments });
+        });
+        crate::ui::report_attachments_window::present(parent.as_ref(), view, on_change);
+    }
+
     /// Rebuilds the active workspace presentation from the latest application state.
     fn refresh_view(&mut self) {
         // The alternating row background is a preference; the tables redraw when it changes.
@@ -650,6 +712,7 @@ impl WorkspaceHostComponent {
         self.rendered_header_style = Some(self.state.view_table_header_style());
         self.rendered_body_style = Some(self.state.view_table_body_style());
         self.rendered_report_texts = Some(ReportTexts::of(&self.state, active_report));
+        self.rendered_outside_revision = active_report.outside_revision;
         self.rendered_active_query_index = Some(active_report.active_query_index);
         self.rendered_query_results = table_query_result_arcs(active_report);
         self.rendered_query_stack = content.query_stack;
@@ -705,6 +768,17 @@ impl WorkspaceHostComponent {
 
         if self.rendered_report_texts.as_ref() != Some(&ReportTexts::of(&self.state, active_report)) {
             return true;
+        }
+
+        if self.rendered_outside_revision != active_report.outside_revision {
+            return true;
+        }
+
+        // Results arrive one query at a time while a batch runs. The pages are built once, when the batch is done, so
+        // that the tables are not rebuilt (and do not take the keyboard) after each query. The results still differ from
+        // the rendered ones afterwards, so that rebuild picks up everything.
+        if active_overlay_batch_view_model(&self.state).is_some() {
+            return false;
         }
 
         let next_results = table_query_result_arcs(active_report);

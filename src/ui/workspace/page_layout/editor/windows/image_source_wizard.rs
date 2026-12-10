@@ -221,6 +221,28 @@ fn prompt_image_source_choice_dialog_at(
     };
 
     let encoding = Rc::new(EmbedEncoding::for_source(&mime_type, &bytes));
+    // Whether the copy the choices would store is already in the report, which adding it would replace.
+    let replaces: Rc<dyn Fn() -> bool> = {
+        let attachments = attachments.clone();
+        let selected_resize_preset = selected_resize_preset.clone();
+        let selected_custom_dimensions = selected_custom_dimensions.clone();
+        let source_hash = source_hash.clone();
+        let mime_type = mime_type.clone();
+        let original_filename = original_filename.clone();
+        let decoded = decoded.clone();
+        Rc::new(move || {
+            let (width, height) = embedded_size(
+                &mime_type,
+                original_filename.as_deref(),
+                &decoded,
+                &selected_resize_preset.borrow(),
+                selected_custom_dimensions.get(),
+            );
+            let key = crate::image_support::embedded_copy_key(&source_hash, width, height);
+            attachments.borrow().attachments.contains_key(&key)
+        })
+    };
+
     let finalize_embedded_selection: Rc<dyn Fn()> = {
         let encoding = encoding.clone();
         let attachments = attachments.clone();
@@ -236,10 +258,7 @@ fn prompt_image_source_choice_dialog_at(
             let preset = selected_resize_preset.borrow().clone();
             // A vector image is kept as it is. Everything else is re-encoded as WebP, lossless
             // unless the lossy option is on, at the chosen size.
-            let is_svg = mime_type.to_ascii_lowercase().contains("svg")
-                || original_filename
-                    .as_deref()
-                    .is_some_and(|name| name.to_ascii_lowercase().ends_with(".svg"));
+            let is_svg = is_svg_source(&mime_type, original_filename.as_deref());
             let (attachment_bytes, attachment_mime_type, width, height) = if is_svg {
                 (bytes.clone(), mime_type.clone(), decoded.width, decoded.height)
             } else {
@@ -269,30 +288,24 @@ fn prompt_image_source_choice_dialog_at(
                 )
             };
 
-            let attachment = {
-                let mut attachments = attachments.borrow_mut();
-                if let Some(existing) = attachments.attachments.get(&source_hash) {
-                    existing.clone()
-                } else {
-                    let attachment = ReportAttachmentV1 {
-                        source_hash: source_hash.clone(),
-                        kind: ReportAttachmentKindV1::Image,
-                        mime_type: attachment_mime_type,
-                        width: Some(width),
-                        height: Some(height),
-                        data_base64: gtk::glib::base64_encode(&attachment_bytes).to_string(),
-                        original_filename: original_filename.clone(),
-                    };
-                    attachments
-                        .attachments
-                        .insert(source_hash.clone(), attachment.clone());
-                    attachment
-                }
+            // The copy is kept under the original file and its size, so one at the same size replaces the copy there.
+            let key = crate::image_support::embedded_copy_key(&source_hash, width, height);
+            let attachment = ReportAttachmentV1 {
+                source_hash: key.clone(),
+                kind: ReportAttachmentKindV1::Image,
+                mime_type: attachment_mime_type,
+                width: Some(width),
+                height: Some(height),
+                data_base64: gtk::glib::base64_encode(&attachment_bytes).to_string(),
+                original_filename: original_filename.clone(),
+                source_file_hash: Some(source_hash.clone()),
+                added_ms: Some(crate::assistant::service::now_millis()),
             };
+            attachments.borrow_mut().attachments.insert(key.clone(), attachment.clone());
             let label = image_attachment_display_name(&attachment);
             apply_selection(
                 ImageSourceV1::Embedded {
-                    attachment_hash: source_hash.clone(),
+                    attachment_hash: key,
                 },
                 label,
             );
@@ -320,6 +333,7 @@ fn prompt_image_source_choice_dialog_at(
         &encoding,
         &step_stack,
         finalize_embedded_selection.clone(),
+        replaces.clone(),
     );
     stack.add_named(&source_page, Some("source"));
     stack.add_named(&resize_page, Some("resize"));
@@ -646,6 +660,7 @@ fn build_image_resize_page(
     encoding: &Rc<EmbedEncoding>,
     stack: &gtk::Stack,
     finalize_embedded_selection: Rc<dyn Fn()>,
+    replaces: Rc<dyn Fn() -> bool>,
 ) -> (gtk::Box, gtk::Button, gtk::Button, gtk::Button) {
     let page = gtk::Box::new(gtk::Orientation::Vertical, 14);
     page.set_margin_top(18);
@@ -1077,15 +1092,56 @@ fn build_image_resize_page(
     }
     {
         let stack = stack.clone();
+        let replaces = replaces.clone();
         add_button.connect_clicked(move |_| {
-            finalize_embedded_selection();
-            if let Some(root) = stack
-                .root()
-                .and_then(|root| root.downcast::<gtk::Window>().ok())
-            {
-                root.close();
+            let finish: Rc<dyn Fn()> = {
+                let stack = stack.clone();
+                let finalize_embedded_selection = finalize_embedded_selection.clone();
+                Rc::new(move || {
+                    finalize_embedded_selection();
+                    if let Some(root) = stack.root().and_then(|root| root.downcast::<gtk::Window>().ok()) {
+                        root.close();
+                    }
+                })
+            };
+            if replaces() {
+                let parent = stack.root().and_then(|root| root.downcast::<gtk::Window>().ok());
+                confirm_replacement(parent.as_ref(), finish);
+            } else {
+                finish();
             }
         });
+    }
+
+    // The button says what it will do: a copy that would replace one in the report is labelled as a replacement.
+    let refresh_add_label: Rc<dyn Fn()> = {
+        let add_button = add_button.clone();
+        let replaces = replaces.clone();
+        Rc::new(move || {
+            if replaces() {
+                add_button.set_label("Replace Image");
+                add_button.remove_css_class("suggested-action");
+                add_button.add_css_class("destructive-action");
+            } else {
+                add_button.set_label("Add Image");
+                add_button.remove_css_class("destructive-action");
+                add_button.add_css_class("suggested-action");
+            }
+        })
+    };
+    refresh_add_label();
+    // Connected after the controls' own handlers, so that they have already changed the size when this runs.
+    {
+        let refresh = refresh_add_label.clone();
+        preset_combo.connect_changed(move |_| refresh());
+    }
+    {
+        let refresh = refresh_add_label.clone();
+        width_spin.connect_value_changed(move |_| refresh());
+    }
+    {
+        let refresh = refresh_add_label.clone();
+        height_spin.connect_value_changed(move |_| refresh());
     }
 
     (page, back_button, cancel_button, add_button)
@@ -1231,6 +1287,46 @@ pub(crate) fn estimate_embedded_png_bytes_from_dimensions(width: u32, height: u3
 }
 
 /// Encodes one decoded image into resized PNG bytes.
+/// Whether the picture is a vector image, which is kept as it is rather than re-encoded.
+fn is_svg_source(mime_type: &str, original_filename: Option<&str>) -> bool {
+    mime_type.to_ascii_lowercase().contains("svg") || original_filename.is_some_and(|name| name.to_ascii_lowercase().ends_with(".svg"))
+}
+
+/// The size an embedded copy has for the resize choices made: a vector image keeps its size, and anything else takes
+/// the size chosen.
+fn embedded_size(
+    mime_type: &str,
+    original_filename: Option<&str>,
+    decoded: &crate::image_support::DecodedImageV1,
+    preset: &str,
+    custom_dimensions: (u32, u32),
+) -> (u32, u32) {
+    if is_svg_source(mime_type, original_filename) {
+        return (decoded.width, decoded.height);
+    }
+    resize_target_dimensions(preset, decoded.width, decoded.height, custom_dimensions)
+}
+
+/// Asks before a copy replaces one the report already holds at the same size. Cancel leaves everything as it was.
+fn confirm_replacement(parent: Option<&gtk::Window>, confirmed: Rc<dyn Fn()>) {
+    use relm4::adw::prelude::*;
+    let dialog = relm4::adw::AlertDialog::new(
+        Some("Replace Image?"),
+        Some("The report already has this picture at this size. Replacing it changes every picture frame that shows it. Other sizes of the picture are not affected."),
+    );
+    dialog.add_response("cancel", "Cancel");
+    dialog.add_response("replace", "Replace Image");
+    dialog.set_response_appearance("replace", relm4::adw::ResponseAppearance::Destructive);
+    dialog.set_default_response(Some("cancel"));
+    dialog.set_close_response("cancel");
+    dialog.connect_response(None, move |_, response| {
+        if response == "replace" {
+            confirmed();
+        }
+    });
+    dialog.present(parent);
+}
+
 fn embedded_image_bytes(
     decoded: &crate::image_support::DecodedImageV1,
     target_width: u32,
@@ -1462,4 +1558,29 @@ fn install_escape_to_close(window: &gtk::Window) {
         gtk::glib::Propagation::Proceed
     });
     window.add_controller(key_controller);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn picture(width: u32, height: u32) -> crate::image_support::DecodedImageV1 {
+        crate::image_support::DecodedImageV1 { width, height, rgba: vec![0; (width * height * 4) as usize] }
+    }
+
+    #[test]
+    fn a_vector_picture_keeps_its_size_and_a_raster_takes_the_size_chosen() {
+        let decoded = picture(800, 600);
+        assert_eq!(embedded_size("image/svg+xml", None, &decoded, "Custom", (100, 100)), (800, 600));
+        assert_eq!(embedded_size("image/png", Some("logo.SVG"), &decoded, "Custom", (100, 100)), (800, 600));
+        assert_eq!(embedded_size("image/png", Some("logo.png"), &decoded, "Custom", (400, 300)), (400, 300));
+        assert_eq!(embedded_size("image/png", Some("logo.png"), &decoded, "Use original size", (1, 1)), (800, 600));
+    }
+
+    #[test]
+    fn only_svg_files_are_recognised_as_vector_pictures() {
+        assert!(is_svg_source("image/svg+xml", None));
+        assert!(is_svg_source("application/octet-stream", Some("drawing.svg")));
+        assert!(!is_svg_source("image/png", Some("svgs-are-not-this.png")));
+    }
 }

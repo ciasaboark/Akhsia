@@ -33,5 +33,11 @@ pub(crate) fn register() {
     gtk::Window::set_default_icon_name(APP_ICON_NAME);
 }
 
+/// The paper airplane that sends a message to it.
+pub(crate) const AI_SEND_ICON_NAME: &str = "ai-send-symbolic";
+
+/// The icon of the AI assistant.
+pub(crate) const AI_ICON_NAME: &str = "ai-sparkles-symbolic";
+
 /// Name of the application icon bundled at several sizes under `icons/<size>/apps/`.
 const APP_ICON_NAME: &str = "com.akhsia.desktop";

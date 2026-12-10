@@ -85,6 +85,8 @@ fn normalize_legacy_image_sources(report: &mut ReportDefinition) {
                     height,
                     data_base64: asset.data_base64.clone(),
                     original_filename: asset.original_filename.clone(),
+                    source_file_hash: None,
+                    added_ms: None,
                 },
             );
         }
@@ -2463,6 +2465,8 @@ mod tests {
                 height: None,
                 data_base64: "referenced-data".to_string(),
                 original_filename: None,
+                source_file_hash: None,
+                added_ms: None,
             },
         );
         attachments.attachments.insert(
@@ -2475,6 +2479,8 @@ mod tests {
                 height: None,
                 data_base64: "unreferenced-data".to_string(),
                 original_filename: None,
+                source_file_hash: None,
+                added_ms: None,
             },
         );
 
@@ -2556,6 +2562,8 @@ mod tests {
                 height: None,
                 data_base64: "logo-data".to_string(),
                 original_filename: None,
+                source_file_hash: None,
+                added_ms: None,
             },
         );
         let mut body = serde_json::json!({
@@ -2585,6 +2593,8 @@ mod tests {
                 height: None,
                 data_base64: "shared-data".to_string(),
                 original_filename: None,
+                source_file_hash: None,
+                added_ms: None,
             },
         );
 
@@ -2683,6 +2693,8 @@ mod tests {
                 height: None,
                 data_base64: "embedded-data".to_string(),
                 original_filename: None,
+                source_file_hash: None,
+                added_ms: None,
             },
         );
 
@@ -3008,6 +3020,8 @@ mod tests {
                 height: Some(1),
                 data_base64: String::from("AAAA"),
                 original_filename: None,
+                source_file_hash: None,
+                added_ms: None,
             },
         );
         assert_eq!(cleanup_unreferenced_attachments(&report).attachments.len(), 1);

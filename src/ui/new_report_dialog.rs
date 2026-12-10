@@ -3482,7 +3482,7 @@ fn current_draft(
 }
 
 /// Converts editor-visible SQL into structured query parts using known prompt names.
-fn query_parts_from_rendered_text(query_text: &str, prompt_names: &[String]) -> Vec<QueryPart> {
+pub(crate) fn query_parts_from_rendered_text(query_text: &str, prompt_names: &[String]) -> Vec<QueryPart> {
     let mut parts = Vec::new();
     let mut text_start = 0;
     let mut search_start = 0;

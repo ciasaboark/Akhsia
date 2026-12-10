@@ -75,6 +75,7 @@ pub(crate) fn validate_page_layout(layout: &PageLayoutV1) -> Vec<PageLayoutValid
 pub(crate) fn validate_page_layout_with_references(
     layout: &PageLayoutV1,
     assets: &ReportAssetsV1,
+    attachments: &crate::state::ReportAttachmentsV1,
     query_uuids: &[uuid::Uuid],
 ) -> Vec<PageLayoutValidationError> {
     let mut errors = validate_page_layout(layout);
@@ -92,7 +93,7 @@ pub(crate) fn validate_page_layout_with_references(
                     field: "objects.image_frame.source.embedded".to_string(),
                     message: "image attachment hash is required".to_string(),
                 });
-            } else if assets.find_image(asset_id).is_none() {
+            } else if assets.find_image(asset_id).is_none() && !attachments.attachments.contains_key(asset_id) {
                 errors.push(PageLayoutValidationError {
                     field: "objects.image_frame.source.embedded".to_string(),
                     message: "missing image asset".to_string(),
@@ -257,7 +258,7 @@ mod tests {
             }),
         ));
 
-        let errors = validate_page_layout_with_references(&layout, &ReportAssetsV1::default(), &[]);
+        let errors = validate_page_layout_with_references(&layout, &ReportAssetsV1::default(), &Default::default(), &[]);
 
         let error = errors
             .iter()
@@ -299,7 +300,7 @@ mod tests {
         ));
         let assets = ReportAssetsV1::default();
 
-        let errors = validate_page_layout_with_references(&layout, &assets, &[]);
+        let errors = validate_page_layout_with_references(&layout, &assets, &Default::default(), &[]);
 
         let error = errors
             .iter()
@@ -330,7 +331,7 @@ mod tests {
             }),
         ));
         let assets = ReportAssetsV1::default();
-        let errors = validate_page_layout_with_references(&layout, &assets, &[]);
+        let errors = validate_page_layout_with_references(&layout, &assets, &Default::default(), &[]);
 
         let error = errors
             .iter()
@@ -485,6 +486,8 @@ mod tests {
                 height: None,
                 data_base64: "data".to_string(),
                 original_filename: None,
+                source_file_hash: None,
+                added_ms: None,
             },
         );
 
@@ -510,6 +513,8 @@ mod tests {
                 height: None,
                 data_base64: "data".to_string(),
                 original_filename: None,
+                source_file_hash: None,
+                added_ms: None,
             },
         );
 
@@ -534,6 +539,8 @@ mod tests {
                 height: None,
                 data_base64: "data".to_string(),
                 original_filename: None,
+                source_file_hash: None,
+                added_ms: None,
             },
         );
 
@@ -636,6 +643,8 @@ mod tests {
                 height: None,
                 data_base64: "data".to_string(),
                 original_filename: None,
+                source_file_hash: None,
+                added_ms: None,
             },
         );
 

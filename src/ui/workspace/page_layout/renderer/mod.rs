@@ -5,6 +5,7 @@ pub(crate) mod chart_draw;
 pub(crate) mod chart_placeholder;
 pub(crate) mod grid_viewer;
 pub(crate) mod image_processing;
+pub(crate) mod raster_worker;
 pub(crate) mod output;
 pub(crate) mod page_selection;
 pub(crate) mod page_set_intro;

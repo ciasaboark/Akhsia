@@ -104,7 +104,9 @@ pub(crate) fn build_image_frame_inspector(
     ));
     let clear_button = gtk::Button::with_label("Clear");
     let browse: Rc<RefCell<Option<Rc<dyn Fn(Option<gtk::Window>)>>>> = Rc::new(RefCell::new(None));
-    let browse_button = gtk::Button::with_label("Browse");
+    // Two buttons: one picks a picture the report already holds, the other starts from a file on disk.
+    let choose_report_button = gtk::Button::with_label("From Report…");
+    let browse_button = gtk::Button::with_label("From File…");
     {
         let objects = objects.clone();
         let file_label = file_label.clone();
@@ -352,6 +354,61 @@ pub(crate) fn build_image_frame_inspector(
             }
         })
     };
+    // The picture a report already holds: choosing one sets the frame to that copy, as a file already in the report would.
+    let pick_from_report: Rc<dyn Fn(Option<gtk::Window>)> = {
+        let objects = objects.clone();
+        let history = history.clone();
+        let history_changed = history_changed.clone();
+        let objects_changed = objects_changed.clone();
+        let object_id = object_id.clone();
+        let file_label = file_label.clone();
+        let attachments = attachments.clone();
+        let attachments_changed = attachments_changed.clone();
+        let canvas = canvas.clone();
+        Rc::new(move |parent| {
+            let snapshot = attachments.borrow().clone();
+            let on_pick: Rc<dyn Fn(String)> = {
+                let objects = objects.clone();
+                let history = history.clone();
+                let history_changed = history_changed.clone();
+                let objects_changed = objects_changed.clone();
+                let object_id = object_id.clone();
+                let file_label = file_label.clone();
+                let attachments = attachments.clone();
+                let attachments_changed = attachments_changed.clone();
+                let canvas = canvas.clone();
+                Rc::new(move |hash: String| {
+                    let label = attachments
+                        .borrow()
+                        .attachments
+                        .get(&hash)
+                        .map(crate::ui::workspace::page_layout::common::image::image_attachment_display_name)
+                        .unwrap_or_default();
+                    update_image_frame(
+                        &objects,
+                        &history,
+                        &history_changed,
+                        &objects_changed,
+                        &object_id,
+                        |frame| {
+                            frame.source = ImageSourceV1::Embedded { attachment_hash: hash.clone() };
+                            frame.asset_id = None;
+                        },
+                    );
+                    file_label.set_label(&label);
+                    attachments_changed();
+                    canvas.queue_draw();
+                })
+            };
+            crate::ui::report_attachments_window::pick_picture(parent.as_ref(), snapshot, on_pick);
+        })
+    };
+    {
+        let pick_from_report = pick_from_report.clone();
+        choose_report_button.connect_clicked(move |button| {
+            pick_from_report(button.root().and_then(|root| root.downcast::<gtk::Window>().ok()));
+        });
+    }
     {
         let open_browser = open_browser.clone();
         browse_button.connect_clicked(move |button| {
@@ -383,6 +440,7 @@ pub(crate) fn build_image_frame_inspector(
     file_row.append(&broken_link);
     file_row.append(&spacer);
     file_row.append(&clear_button);
+    file_row.append(&choose_report_button);
     file_row.append(&browse_button);
     let file_group = adw::PreferencesGroup::builder().title("File").build();
     file_group.add(&card_row(&file_text));

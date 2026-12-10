@@ -307,6 +307,8 @@ pub(crate) struct AppModel {
     approved_execution_queries: HashMap<(u64, u64, usize), crate::query_execution::ApprovedQuery>,
     /// Revokes requests even after they have moved out of the pending payload map.
     query_cancellations: HashMap<u64, Vec<crate::query_execution::QueryCancellation>>,
+    /// Reports whose run the assistant started and that have not ended. Only these are cancelled when it is stopped.
+    assistant_runs: std::collections::BTreeSet<u64>,
     pending_execution_connection_order: HashMap<(u64, u64), VecDeque<String>>,
     pending_save_flow: Option<PendingSaveFlow>,
     /// Reports whose user agreed to save widgets from a newer version in this version's format.
@@ -328,11 +330,15 @@ pub(crate) enum NewerWidgetSaveResume {
     SaveFlow,
 }
 
+mod assistant_access;
+
 /// Describes the application-level messages received from child components.
 #[derive(Debug)]
 pub(crate) enum AppInput {
     /// Reports an event produced by the shell subtree.
     Shell(ShellOutput),
+    /// Does something for the AI assistant with the state of the app.
+    Assistant(assistant_access::AssistantErrand),
     /// Reports a command triggered by an application-level accelerator.
     Command(ShellCommand),
     /// Creates a new in-memory report from the dialog draft.
@@ -389,6 +395,10 @@ pub(crate) enum AppInput {
     ExitFromTray,
     /// The main window was resized or maximized, or the other way round.
     MainWindowChanged(crate::app_settings::MainWindowSettings),
+    /// The AI assistant panel moved between beside the main window and its own window.
+    AssistantPlacementChanged(crate::app_settings::AssistantPlacement),
+    /// A file was attached from the chat's + button, so its folder is remembered for the next attach.
+    AssistantAttachedFile(PathBuf),
     /// Completes the asynchronous scheduled-job check before the normal dirty-report flow.
     SchedulerExitChecked(Result<bool, String>),
     /// Confirms application exit after the scheduler warning.
@@ -520,6 +530,32 @@ enum UnsafeReportReason {
 
 #[cfg(test)]
 mod tests {
+    #[relm4::gtk::test]
+    fn the_main_window_leaves_escape_to_a_focus_that_wants_it() {
+        use relm4::gtk::{self, gdk, prelude::*};
+        let window = gtk::ApplicationWindow::builder().build();
+        let (sender, _receiver) = relm4::channel::<super::AppInput>();
+        super::install_main_window_keyboard_handler(&window, sender);
+        let input = gtk::TextView::new();
+        window.set_child(Some(&input));
+        window.present();
+        input.grab_focus();
+        // Whether the window keeps the key to itself.
+        let kept = || {
+            let controllers = window.observe_controllers();
+            (0..controllers.n_items())
+                .filter_map(|index| controllers.item(index).and_downcast::<gtk::EventControllerKey>())
+                .filter(|keys| keys.propagation_phase() == gtk::PropagationPhase::Capture)
+                .any(|keys| keys.emit_by_name::<bool>("key-pressed", &[&gtk::glib::translate::IntoGlib::into_glib(gdk::Key::Escape), &0u32, &gdk::ModifierType::empty()]))
+        };
+        assert!(kept());
+        input.add_css_class(crate::ui::assistant::TAKES_ESCAPE);
+        assert!(!kept());
+        input.remove_css_class(crate::ui::assistant::TAKES_ESCAPE);
+        assert!(kept());
+        window.destroy();
+    }
+
     use relm4::gtk;
 
     /// Shared, inactive and query-specific connections retain ownership until their last report closes.
@@ -1311,6 +1347,8 @@ mod tests {
                 height: Some(80),
                 data_base64: "data".to_string(),
                 original_filename: Some("image.png".to_string()),
+                source_file_hash: None,
+                added_ms: None,
             },
         );
         let open_report = OpenReportState::new(
@@ -1901,7 +1939,8 @@ impl SimpleComponent for AppModel {
         root.set_font_map(Some(&pangocairo::FontMap::default()));
         // Like every other Akhsia window, draw our own title bar and window buttons
         // instead of the host's native ones, so themes can style them.
-        root.set_titlebar(Some(&gtk::HeaderBar::new()));
+        let header = gtk::HeaderBar::new();
+        root.set_titlebar(Some(&header));
         let accelerators = install_accelerators(&root, sender.input_sender().clone());
         register_accelerators(&root);
 
@@ -1959,6 +1998,8 @@ impl SimpleComponent for AppModel {
             .forward(sender.input_sender(), AppInput::Shell);
 
         let state_window_at_start = state.settings.window.main;
+        let state_assistant_placement = state.settings.window.assistant_panel;
+        let state_assistant_attach_dir = state.settings.files.last_assistant_attach_dir.clone();
         let mut model = AppModel {
             services,
             scheduler_exit_pending: false,
@@ -1980,6 +2021,7 @@ impl SimpleComponent for AppModel {
             pending_execution_batches: HashMap::new(),
             approved_execution_queries: HashMap::new(),
             query_cancellations: HashMap::new(),
+            assistant_runs: std::collections::BTreeSet::new(),
             pending_execution_connection_order: HashMap::new(),
             pending_save_flow: None,
             newer_widget_save_confirmed: HashSet::new(),
@@ -2011,7 +2053,47 @@ impl SimpleComponent for AppModel {
         // The shell sits in an overlay, so that cards can slide in over the whole window.
         let window_overlay = gtk::Overlay::new();
         window_overlay.set_child(Some(model.shell.widget()));
-        root.set_child(Some(&window_overlay));
+        match crate::assistant::service::current() {
+            Some(assistant) => {
+                let input = sender.input_sender().clone();
+                let open_settings: Rc<dyn Fn()> = Rc::new(move || {
+                    crate::ui::request_preferences_section("AI Assistant");
+                    input.emit(AppInput::Command(ShellCommand::Preferences));
+                });
+                let placement = {
+                    let input = sender.input_sender().clone();
+                    crate::ui::assistant::dock::PanelPlacement {
+                        initial: state_assistant_placement,
+                        remember: Rc::new(move |placement| input.emit(AppInput::AssistantPlacementChanged(placement))),
+                    }
+                };
+                let attach_folder = {
+                    let folder = Rc::new(RefCell::new(state_assistant_attach_dir.clone()));
+                    let input = sender.input_sender().clone();
+                    crate::ui::assistant::dock::AttachFolder {
+                        remembered: folder.clone(),
+                        remember: Rc::new(move |path: PathBuf| {
+                            if let Some(parent) = path.parent().filter(|parent| parent.is_dir()) {
+                                *folder.borrow_mut() = Some(parent.display().to_string());
+                            }
+                            input.emit(AppInput::AssistantAttachedFile(path));
+                        }),
+                    }
+                };
+                root.set_child(Some(&crate::ui::assistant::dock::attach(
+                    &assistant,
+                    Rc::new(assistant_access::toolbox(sender.input_sender().clone())),
+                    &root,
+                    &header,
+                    &window_overlay,
+                    model.window_tracker.extra_width(),
+                    open_settings,
+                    attach_folder,
+                    placement,
+                )));
+            }
+            None => root.set_child(Some(&window_overlay)),
+        }
         model
             .services
             .attach_shell(&root, sender.input_sender().clone());
@@ -2170,6 +2252,7 @@ impl SimpleComponent for AppModel {
                     self.remember_file_dialog_parent("files.last_export_dir", &path);
                 }
             }
+            AppInput::Assistant(errand) => errand.run(self, &sender),
             AppInput::EditReportQuery { report_id, draft } => {
                 self.edit_report_query(report_id, draft, &sender);
             }
@@ -2187,6 +2270,14 @@ impl SimpleComponent for AppModel {
             }
             AppInput::MainWindowChanged(main) => {
                 if let Err(error) = self.preference_store.set_main_window(main) {
+                    eprintln!("{error}");
+                }
+            }
+            AppInput::AssistantAttachedFile(path) => {
+                self.remember_file_dialog_parent("files.last_assistant_attach_dir", &path);
+            }
+            AppInput::AssistantPlacementChanged(placement) => {
+                if let Err(error) = self.preference_store.set_assistant_placement(placement) {
                     eprintln!("{error}");
                 }
             }
@@ -2253,26 +2344,9 @@ impl SimpleComponent for AppModel {
                 self.resolve_exit_dirty_reports(decision, &sender);
             }
             AppInput::ConnectionProfilesUpdated(connection_profiles) => {
-                let reconnect_profiles = access_mode_reconnect_profiles(
-                    &self.state.connection_profiles,
-                    &connection_profiles,
-                    &self.state.connection_runtime_states,
-                );
-                if let Err(error) = self
-                    .preference_store
-                    .set_connection_profiles(connection_profiles.clone())
-                {
+                if let Err(error) = self.replace_connections(connection_profiles, &sender) {
                     eprintln!("{error}");
                 }
-                self.apply_connection_profile_updates(connection_profiles);
-                self.connection_manager
-                    .sync_profiles(&self.state.connection_profiles);
-                for profile in reconnect_profiles {
-                    self.connect_profile(profile, &sender);
-                }
-                self.sql_metadata_cache.borrow_mut().invalidate_all();
-                self.sync_shell_state();
-                self.sync_accelerators();
             }
             AppInput::ExecutionUpdate(event) => {
                 self.apply_execution_update(event, &sender);
@@ -2344,33 +2418,12 @@ impl SimpleComponent for AppModel {
                 }
             }
             AppInput::PreferenceChanged { key, value } => {
-                if key == "scheduler.start_at_login" {
-                    if let PreferenceValue::Bool(enabled) = &value {
-                        if let Err(error) = crate::login_start::set_enabled(*enabled) {
-                            show_error_dialog(&self.shell_root_window(), "Login Startup", &error);
-                            return;
-                        }
-                    }
-                }
-                if let Err(error) = self.preference_store.set(&key, value) {
+                if let Err(error) = self.change_preference(&key, value) {
                     if key == "scheduler.start_at_login" {
-                        let _ = crate::login_start::set_enabled(
-                            self.state.settings.scheduler.start_at_login,
-                        );
+                        show_error_dialog(&self.shell_root_window(), "Login Startup", &error);
+                    } else {
+                        eprintln!("{error}");
                     }
-                    eprintln!("{error}");
-                } else {
-                    self.state.settings = self.preference_store.settings().clone();
-                    if key.starts_with("analytics.") {
-                        crate::crash_reporting::apply(&self.state.settings.analytics);
-                        crate::analytics::apply(&self.state.settings.analytics);
-                        if key == "analytics.enabled" {
-                            crate::analytics::settings_snapshot(&self.state.settings);
-                            crate::analytics::environment_snapshot();
-                        }
-                    }
-                    crate::formatting::set_app_formats(self.state.settings.formats.clone());
-                    self.sync_shell_state();
                 }
             }
             AppInput::InstallDesktopIntegration => match install_desktop_integration() {
@@ -2407,6 +2460,49 @@ impl SimpleComponent for AppModel {
 }
 
 impl AppModel {
+    /// Saves one changed preference and puts it into effect.
+    fn change_preference(&mut self, key: &str, value: PreferenceValue) -> Result<(), String> {
+        if key == "scheduler.start_at_login"
+            && let PreferenceValue::Bool(enabled) = &value
+        {
+            crate::login_start::set_enabled(*enabled)?;
+        }
+        if let Err(error) = self.preference_store.set(key, value) {
+            if key == "scheduler.start_at_login" {
+                let _ = crate::login_start::set_enabled(self.state.settings.scheduler.start_at_login);
+            }
+            return Err(error);
+        }
+        self.state.settings = self.preference_store.settings().clone();
+        if key.starts_with("analytics.") {
+            crate::crash_reporting::apply(&self.state.settings.analytics);
+            crate::analytics::apply(&self.state.settings.analytics);
+            if key == "analytics.enabled" {
+                crate::analytics::settings_snapshot(&self.state.settings);
+                crate::analytics::environment_snapshot();
+            }
+        }
+        crate::formatting::set_app_formats(self.state.settings.formats.clone());
+        self.sync_shell_state();
+        Ok(())
+    }
+
+    /// Saves a new list of connections and puts it into effect, even when saving fails.
+    fn replace_connections(&mut self, connection_profiles: Vec<ConnectionProfile>, sender: &ComponentSender<Self>) -> Result<(), String> {
+        let reconnect_profiles =
+            access_mode_reconnect_profiles(&self.state.connection_profiles, &connection_profiles, &self.state.connection_runtime_states);
+        let saved = self.preference_store.set_connection_profiles(connection_profiles.clone());
+        self.apply_connection_profile_updates(connection_profiles);
+        self.connection_manager.sync_profiles(&self.state.connection_profiles);
+        for profile in reconnect_profiles {
+            self.connect_profile(profile, sender);
+        }
+        self.sql_metadata_cache.borrow_mut().invalidate_all();
+        self.sync_shell_state();
+        self.sync_accelerators();
+        saved
+    }
+
     /// Applies connection definition edits and immediately updates open reports.
     fn apply_connection_profile_updates(&mut self, connection_profiles: Vec<ConnectionProfile>) {
         let previous_profiles = self.state.connection_profiles.clone();
@@ -2982,7 +3078,7 @@ impl AppModel {
                 }
             }
             ShellCommand::ActivateWindow(report_id) => {
-                self.state.active_report_id = Some(report_id);
+                self.state.show_report(report_id);
                 self.state.selected_report_elements.clear();
                 self.sync_shell_state();
             }
@@ -3027,6 +3123,9 @@ impl AppModel {
             }
             ShellCommand::About => {
                 show_about_window(&self.shell_root_window());
+            }
+            ShellCommand::KeyboardShortcuts => {
+                crate::ui::shortcuts_dialog::present(&self.shell_root_window());
             }
             ShellCommand::Preferences => {
                 let input_sender = sender.input_sender().clone();
@@ -3382,7 +3481,7 @@ impl AppModel {
         );
 
         self.state.loaded_reports.push(report);
-        self.state.active_report_id = Some(report_id);
+        self.state.show_report(report_id);
         self.state.selected_report_elements.clear();
         self.sync_report_connection_usage();
         self.sync_shell_state();
@@ -3716,7 +3815,7 @@ impl AppModel {
             return false;
         };
 
-        self.state.active_report_id = Some(report_id);
+        self.state.show_report(report_id);
         self.state.selected_report_elements.clear();
         self.sync_shell_state();
         self.sync_accelerators();
@@ -3784,7 +3883,7 @@ impl AppModel {
         );
 
         self.state.loaded_reports.push(report);
-        self.state.active_report_id = Some(report_id);
+        self.state.show_report(report_id);
         self.state.selected_report_elements.clear();
         self.sync_report_connection_usage();
         self.sync_shell_state();
@@ -4177,7 +4276,10 @@ impl AppModel {
         self.state
             .loaded_reports
             .retain(|report| report.id != report_id);
-        self.state.active_report_id = self.state.loaded_reports.first().map(|report| report.id);
+        match self.state.loaded_reports.first().map(|report| report.id) {
+            Some(first) => self.state.show_report(first),
+            None => self.state.active_report_id = None,
+        }
         self.state.selected_report_elements.clear();
         self.sync_report_connection_usage();
         self.sync_shell_state();
@@ -4228,7 +4330,7 @@ impl AppModel {
             .map(|index| (index + 1) % self.state.loaded_reports.len())
             .unwrap_or(0);
 
-        self.state.active_report_id = Some(self.state.loaded_reports[next_index].id);
+        self.state.show_report(self.state.loaded_reports[next_index].id);
         self.state.selected_report_elements.clear();
     }
 
@@ -5778,6 +5880,14 @@ fn install_escape_to_close_window(window: &gtk::Window) {
     window.add_controller(key_controller);
 }
 
+/// Whether the focus is somewhere that has a use of its own for Escape at the moment, which the window must let it have.
+fn focused_widget_takes_escape(window: &gtk::Widget) -> bool {
+    window
+        .downcast_ref::<gtk::Window>()
+        .and_then(gtk::prelude::GtkWindowExt::focus)
+        .is_some_and(|focus| focus.has_css_class(crate::ui::assistant::TAKES_ESCAPE))
+}
+
 /// Installs main-window table selection keyboard handling.
 fn install_main_window_keyboard_handler(
     window: &gtk::ApplicationWindow,
@@ -5786,7 +5896,7 @@ fn install_main_window_keyboard_handler(
     let key_controller = gtk::EventControllerKey::new();
     key_controller.set_propagation_phase(gtk::PropagationPhase::Capture);
     key_controller.connect_key_pressed(move |controller, key, _, modifiers| {
-        if key == gdk::Key::Escape {
+        if key == gdk::Key::Escape && !controller.widget().is_some_and(|widget| focused_widget_takes_escape(&widget)) {
             input_sender.emit(AppInput::ClearReportSelection);
             glib::Propagation::Stop
         } else if modifiers.contains(crate::platform::primary_modifier())
@@ -6436,6 +6546,7 @@ fn feature_name(command: &ShellCommand) -> Option<&'static str> {
         ShellCommand::ManageSchedules => "manage_schedules",
         ShellCommand::ManagePrompts => "manage_prompts",
         ShellCommand::ManageTemplates => "manage_templates",
+        ShellCommand::ReportAttachments => "report_attachments",
         ShellCommand::CopyWithFormatting => "copy_with_formatting",
         ShellCommand::CopyRawValues => "copy_raw_values",
         ShellCommand::Manual => "manual",
@@ -6756,6 +6867,7 @@ fn register_accelerators(_window: &gtk::ApplicationWindow) {
     application.set_accels_for_action("app.accel-edit-query", &["<Primary><Shift>e"]);
     application.set_accels_for_action("app.accel-show-prompt", &["<Primary><Shift>p"]);
     application.set_accels_for_action("app.accel-refresh-data", &["F5"]);
+    application.set_accels_for_action("app.assistant-halt", &["F12"]);
     application.set_accels_for_action("app.accel-about", &["F1"]);
     application.set_accels_for_action("app.accel-cycle-next-report", &["<Primary>Tab"]);
     application.set_accels_for_action("app.accel-table-layout", &["<Alt>1"]);
@@ -6769,6 +6881,15 @@ fn install_accelerators(
     input_sender: relm4::Sender<AppInput>,
 ) -> AppAccelerators {
     let application = relm4::main_application();
+
+    // Stops the assistant's running turn from any window of the app, dialogs included. With no turn running it does nothing.
+    let halt = gio::SimpleAction::new("assistant-halt", None);
+    halt.connect_activate(|_, _| {
+        if let Some(assistant) = crate::assistant::service::current() {
+            assistant.halt_running();
+        }
+    });
+    application.add_action(&halt);
 
     AppAccelerators {
         new_action: install_accelerator_action(
