@@ -129,6 +129,9 @@ impl Host for ChannelHost {
 
 struct Running {
     canceller: Canceller,
+    /// Stops the turn as the Stop button does. It is held here so that a turn can be halted from anywhere in the app,
+    /// and it is dropped with the turn, which also ends the session it keeps.
+    halt: Rc<dyn Fn()>,
     /// Looked at where a call is carried out, so that none starts after the turn was stopped.
     cancelled: Cancelled,
     /// A message the turn was interrupted for, to be sent as soon as it has ended.
@@ -743,11 +746,17 @@ impl ChatSession {
         let (canceller, cancelled) = cancellation();
         let steering = Steering::default();
         let model = selection.model_id(stored).unwrap_or_default();
+        let halt: Rc<dyn Fn()> = {
+            let session = self.clone();
+            Rc::new(move || session.stop())
+        };
+        self.service.register_halt(Rc::downgrade(&halt));
         let generation = {
             let mut state = self.state.borrow_mut();
             state.generation += 1;
             state.running = Some(Running {
                 canceller,
+                halt,
                 cancelled: cancelled.clone(),
                 send_after: None,
                 steering: steering.clone(),

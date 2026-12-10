@@ -45,6 +45,8 @@ pub(crate) fn current() -> Option<AssistantService> {
 struct Shared {
     statuses: RefCell<HashMap<String, Status>>,
     listeners: RefCell<Vec<Weak<dyn Fn()>>>,
+    /// Stops each running turn. A halt is dropped with its turn, so a dead one is skipped.
+    halts: RefCell<Vec<Weak<dyn Fn()>>>,
     /// Whether the user last left the box for remembering an approval unticked. It starts out ticked.
     not_remembering: Cell<bool>,
     /// Counts the times remembered approvals were taken back as a whole.
@@ -149,6 +151,24 @@ impl AssistantService {
     /// Calls `listener` after anything about the assistant's setup changes, for as long as the caller keeps it.
     pub(crate) fn listen(&self, listener: &Rc<dyn Fn()>) {
         self.shared.listeners.borrow_mut().push(Rc::downgrade(listener));
+    }
+
+    /// Keeps a running turn's halt, so that it can be stopped without the window it was started from.
+    pub(crate) fn register_halt(&self, halt: Weak<dyn Fn()>) {
+        self.shared.halts.borrow_mut().push(halt);
+    }
+
+    /// Stops every running turn, as its Stop button does. Returns whether there was one.
+    pub(crate) fn halt_running(&self) -> bool {
+        let halts: Vec<Rc<dyn Fn()>> = {
+            let mut held = self.shared.halts.borrow_mut();
+            held.retain(|halt| halt.strong_count() > 0);
+            held.iter().filter_map(Weak::upgrade).collect()
+        };
+        for halt in &halts {
+            halt();
+        }
+        !halts.is_empty()
     }
 
     pub(crate) fn changed(&self) {

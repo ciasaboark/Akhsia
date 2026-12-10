@@ -6864,6 +6864,7 @@ fn register_accelerators(_window: &gtk::ApplicationWindow) {
     application.set_accels_for_action("app.accel-edit-query", &["<Primary><Shift>e"]);
     application.set_accels_for_action("app.accel-show-prompt", &["<Primary><Shift>p"]);
     application.set_accels_for_action("app.accel-refresh-data", &["F5"]);
+    application.set_accels_for_action("app.assistant-halt", &["F12"]);
     application.set_accels_for_action("app.accel-about", &["F1"]);
     application.set_accels_for_action("app.accel-cycle-next-report", &["<Primary>Tab"]);
     application.set_accels_for_action("app.accel-table-layout", &["<Alt>1"]);
@@ -6877,6 +6878,15 @@ fn install_accelerators(
     input_sender: relm4::Sender<AppInput>,
 ) -> AppAccelerators {
     let application = relm4::main_application();
+
+    // Stops the assistant's running turn from any window of the app, dialogs included. With no turn running it does nothing.
+    let halt = gio::SimpleAction::new("assistant-halt", None);
+    halt.connect_activate(|_, _| {
+        if let Some(assistant) = crate::assistant::service::current() {
+            assistant.halt_running();
+        }
+    });
+    application.add_action(&halt);
 
     AppAccelerators {
         new_action: install_accelerator_action(

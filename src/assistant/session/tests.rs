@@ -233,6 +233,16 @@ fn stopping_ends_a_turn_and_a_new_conversation_empties_it() {
 }
 
 #[test]
+fn a_running_turn_is_halted_from_the_service_without_a_window() {
+    let fixture = Fixture::new(vec![Step::Hang]);
+    fixture.send("Hi");
+    assert!(fixture.session.is_running());
+    assert!(fixture.session.service().halt_running(), "the running turn is found");
+    fixture.wait_until(|session| !session.is_running());
+    assert!(!fixture.session.service().halt_running(), "nothing is left to halt once it has ended");
+}
+
+#[test]
 fn nothing_is_sent_while_the_assistant_is_off() {
     let fixture = Fixture::new(Vec::new());
     fixture.session.service().update_preferences(|preferences| preferences.enabled = false).unwrap();
