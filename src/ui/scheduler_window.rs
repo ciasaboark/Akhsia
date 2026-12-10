@@ -550,10 +550,7 @@ impl SchedulerView {
             self.columns[3].add_widget(&status);
             grid.attach(&status, 3, 0, 1, 1);
 
-            let toggle = gtk::Switch::builder()
-                .active(job.enabled)
-                .valign(gtk::Align::Center)
-                .build();
+            let toggle = job_toggle(job.enabled);
             toggle.set_tooltip_text(Some("Enable this schedule"));
             self.columns[4].add_widget(&toggle);
             grid.attach(&toggle, 4, 0, 1, 1);
@@ -1249,6 +1246,33 @@ fn reveal_target(
 mod tests {
     use adw::prelude::*;
 
+    /// A job's switch keeps its natural size when its column is widened by the heading above it (issue #61).
+    #[relm4::gtk::test]
+    fn the_job_switch_is_not_stretched_by_a_wider_heading() {
+        adw::init().unwrap();
+        let columns = relm4::gtk::SizeGroup::new(relm4::gtk::SizeGroupMode::Horizontal);
+        let grid = super::job_table_grid();
+        let heading = relm4::gtk::Label::new(Some("A much wider heading than the switch"));
+        columns.add_widget(&heading);
+        grid.attach(&heading, 0, 0, 1, 1);
+        let toggle = super::job_toggle(true);
+        columns.add_widget(&toggle);
+        grid.attach(&toggle, 0, 1, 1, 1);
+        // A wide window leaves spare width, which an expanding neighbour takes and a fill-aligned switch would stretch into.
+        let spare = relm4::gtk::Label::new(Some("spare"));
+        spare.set_hexpand(true);
+        grid.attach(&spare, 0, 2, 1, 1);
+        let window = relm4::gtk::Window::builder().default_width(1000).build();
+        window.set_child(Some(&grid));
+        window.present();
+        for _ in 0..50 {
+            relm4::gtk::glib::MainContext::default().iteration(false);
+        }
+        let (natural, _, _, _) = toggle.measure(relm4::gtk::Orientation::Horizontal, -1);
+        assert!(toggle.width() <= natural, "the switch is {} wide, more than its natural {natural}", toggle.width());
+        window.destroy();
+    }
+
     /// Automatic refresh must remove rows without removing the centered empty-state widget.
     #[relm4::gtk::test]
     fn empty_state_survives_repeated_refreshes() {
@@ -1663,6 +1687,12 @@ fn detail_schedule(rule: &crate::scheduler::recurrence::ScheduleRule) -> String 
         }
     }
     rule.description().unwrap_or_else(|error| error)
+}
+
+/// The switch that enables a job. It is centred in its column: the column is as wide as its heading, and a switch that
+/// filled that width would be stretched into an oblong knob (issue #61).
+fn job_toggle(enabled: bool) -> gtk::Switch {
+    gtk::Switch::builder().active(enabled).halign(gtk::Align::Center).valign(gtk::Align::Center).build()
 }
 
 /// Shares the same geometry between fixed job headers and scrolling rows.
