@@ -1,15 +1,33 @@
+<div align="center">
+
+<img src="docs/pages/assets/akhsia-icon.png" alt="Akhsia" width="128">
+
 # Akhsia
 
-Akhsia is a desktop reporting tool for reports built on SQL-backed data. Connect a database, write the queries, and lay the results out as pages you can export, print or run on a schedule.
+**Reports from your database, ready to print.**
 
-- **Website:** <https://apps.phobotic.io/akhsia/>
-- **Documentation:** <https://apps.phobotic.io/akhsia/docs/>
-- **Install:** see [INSTALL.md](INSTALL.md)
-- **Build from source:** see [BUILDING.md](BUILDING.md)
+[Website](https://apps.phobotic.io/akhsia/) · [Documentation](https://apps.phobotic.io/akhsia/docs/) · [Install](INSTALL.md) · [Build from source](BUILDING.md)
 
-## The website and documentation
+</div>
 
-The website is built into `docs/site/` by running `docs/build.sh`. The home page is `docs/landing/index.html`, and the documentation is written in `docs/pages/` with MkDocs. Upload the contents of `docs/site/` to the web root. See `docs/requirements.txt` for the tools the build needs.
+Akhsia is a desktop reporting tool for SQL-backed data. A report keeps its queries, its prompts, its page layout and its schedule together, so it can be run again later without being rebuilt.
+
+![The Akhsia main window](docs/pages/manual/main-window/images/main-window.png)
+
+## Features
+
+- **Connect** to SQLite and ODBC databases, and ask for values with prompts.
+- **Design** pages for print: tables, charts, titles, page numbers and images, with page sets you can save as templates.
+- **Share** a report as PDF, CSV or Excel, print it, or run it on a schedule.
+- **Optional AI assistant** that works with your reports. It is off until you turn it on.
+
+## Getting started
+
+Download the latest release from the [website](https://apps.phobotic.io/akhsia/), then follow [INSTALL.md](INSTALL.md). To build Akhsia yourself, see [BUILDING.md](BUILDING.md).
+
+## Documentation
+
+The tutorial and user manual are on the [documentation site](https://apps.phobotic.io/akhsia/docs/). The sources are in [`docs/pages/`](docs/pages/), written for MkDocs. To build the whole website, including the home page, run `docs/build.sh`. It writes everything to `docs/site/`, which is what gets uploaded to the web root. The tools the build needs are listed in [`docs/requirements.txt`](docs/requirements.txt).
 
 ## Licence
 
