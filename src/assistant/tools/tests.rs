@@ -931,6 +931,16 @@ fn what_running_would_do_is_part_of_a_run_gate() {
 }
 
 #[test]
+fn finding_a_connections_schemas_does_not_end_a_run_permission() {
+    let (mut bench, input) = permitting();
+    let before = offered(&bench, "run_report", &input).unwrap();
+    // Schema discovery fills in a connection's schemas after the user has already allowed a run.
+    bench.app.state.connection_profiles[0].schemas_fetched = true;
+    bench.app.state.connection_profiles[0].schemas.push(serde_json::from_value(json!({"name": "public"})).unwrap());
+    assert!(before.same_as(&offered(&bench, "run_report", &input).unwrap()), "the permission should still match");
+}
+
+#[test]
 fn a_call_let_through_is_not_carried_out_once_it_needs_something_else() {
     let (bench, input) = permitting();
     let allowed = offered(&bench, "run_report", &input).unwrap();
