@@ -12,7 +12,10 @@
 
 Akhsia is a desktop reporting tool for SQL-backed data. A report keeps its queries, its prompts, its page layout and its schedule together, so it can be run again later without being rebuilt.
 
-![The Akhsia main window](docs/pages/manual/main-window/images/main-window.png)
+<p align="center">
+  <img src="docs/readme/table-view.png" alt="A report's query results in a table" width="378">
+  <img src="docs/readme/charts.png" alt="A bar chart being laid out on a printed page" width="378">
+</p>
 
 ## Features
 
