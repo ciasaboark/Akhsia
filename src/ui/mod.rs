@@ -13,6 +13,7 @@ mod dialog_header_shots;
 mod error_dialog;
 mod focus;
 mod font_selector;
+pub(crate) mod shortcuts_dialog;
 pub(crate) mod date_format_reference;
 pub(crate) mod duration_format_reference;
 pub(crate) mod number_format_reference;
@@ -113,6 +114,8 @@ pub(crate) enum ShellCommand {
     Disconnect,
     ConnectionInfo,
     Manual,
+    /// Opens the keyboard shortcuts dialog, which covers the whole app.
+    KeyboardShortcuts,
     About,
     ActivateWindow(u64),
     SelectSchema(Option<String>),

@@ -3124,6 +3124,9 @@ impl AppModel {
             ShellCommand::About => {
                 show_about_window(&self.shell_root_window());
             }
+            ShellCommand::KeyboardShortcuts => {
+                crate::ui::shortcuts_dialog::present(&self.shell_root_window());
+            }
             ShellCommand::Preferences => {
                 let input_sender = sender.input_sender().clone();
                 show_preferences_window(

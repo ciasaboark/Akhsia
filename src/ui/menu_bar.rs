@@ -384,6 +384,12 @@ impl SimpleComponent for MenuBarComponent {
         );
         install_command_action(
             &action_group,
+            "keyboard-shortcuts",
+            sender.input_sender(),
+            ShellCommand::KeyboardShortcuts,
+        );
+        install_command_action(
+            &action_group,
             "about",
             sender.input_sender(),
             ShellCommand::About,
@@ -983,6 +989,7 @@ fn rebuild_window_menu(
 fn build_help_menu() -> gio::Menu {
     let menu = gio::Menu::new();
     append_menu_action(&menu, "_Manual", "menu.manual");
+    append_menu_action(&menu, "_Keyboard Shortcuts", "menu.keyboard-shortcuts");
     let section = gio::Menu::new();
     menu.append_section(None, &section);
     append_menu_action_with_accel(&menu, "_About Akhsia", "menu.about", "F1");
