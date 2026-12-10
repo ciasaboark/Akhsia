@@ -27,6 +27,9 @@ Impromptu/
 # Auto-generated files.
 src/generated/
 
-# Built documentation
-doc/site/
+# Built website (docs/build.sh)
+docs/site/
 __pycache__/
+
+# Stale output from before the website moved to docs/ (safe to delete)
+doc/site/

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Writes the sample database that the tutorial uses: doc/pages/tutorial/files/sample-shop.sqlite.
+"""Writes the sample database that the tutorial uses: docs/pages/tutorial/files/sample-shop.sqlite.
 
 The data describes a small, made-up shop, "Harbor Street Goods". It is generated from a fixed seed, so running this
-again writes the same file. Usage (from the project root): python3 doc/tools/make_sample_database.py
+again writes the same file. Usage (from the project root): python3 docs/tools/make_sample_database.py
 """
 
 import random

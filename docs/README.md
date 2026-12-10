@@ -6,9 +6,9 @@ The tutorial and user manual, written in Markdown and built into a static site w
 ## Build
 
 ```
-pip install -r doc/requirements.txt
-mkdocs serve -f doc/mkdocs.yml            # live preview at http://127.0.0.1:8000
-mkdocs build -f doc/mkdocs.yml            # writes the site to doc/site
+pip install -r docs/requirements.txt
+mkdocs serve -f docs/mkdocs.yml            # live preview at http://127.0.0.1:8000
+mkdocs build -f docs/mkdocs.yml            # writes the site to docs/site
 ```
 
 Icons are written as `:material-download:`; Material's icon search lists the names.
@@ -39,8 +39,8 @@ Cmd on macOS. Add an `os:` entry only where a system really differs.
 Keep the file in step with the application:
 
 ```
-python3 doc/tools/check_shortcuts.py                                 # compares with src/app.rs
-python3 -m unittest discover -s doc/tools -p "test_*.py"             # runs the tests
+python3 docs/tools/check_shortcuts.py                                 # compares with src/app.rs
+python3 -m unittest discover -s docs/tools -p "test_*.py"             # runs the tests
 ```
 
 ## Screenshots and the sample database

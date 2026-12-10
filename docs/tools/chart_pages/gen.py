@@ -1,7 +1,7 @@
-"""Writes the pages of the chart types of the manual: doc/pages/manual/page-set-editor/widgets/charts/<type>.md.
+"""Writes the pages of the chart types of the manual: docs/pages/manual/page-set-editor/widgets/charts/<type>.md.
 
 The settings tables come from the application's own table of options (see options.py), and the text of each type is in
-content.py. The overview page, charts/index.md, is written by hand. Usage: python3 doc/tools/chart_pages/gen.py
+content.py. The overview page, charts/index.md, is written by hand. Usage: python3 docs/tools/chart_pages/gen.py
 """
 import sys, pathlib
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))

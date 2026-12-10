@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Checks that doc/data/shortcuts.yml lists the same keyboard shortcuts as the application.
+"""Checks that docs/data/shortcuts.yml lists the same keyboard shortcuts as the application.
 
 Reads the `set_accels_for_action("app.accel-...", &["..."])` calls in src/app.rs. Exits with 1, and says what differs,
 when a shortcut is missing from the file, is only in the file, or is written differently.
 
-Usage: python3 doc/tools/check_shortcuts.py
+Usage: python3 docs/tools/check_shortcuts.py
 """
 
 import re
