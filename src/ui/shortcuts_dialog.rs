@@ -15,8 +15,27 @@ pub(crate) fn present(parent: &gtk::ApplicationWindow) {
         }
         dialog.add(section);
     }
+    // The dialog takes a share of the window's height and scrolls its list, so that it never runs off the screen.
+    dialog.set_follows_content_size(false);
+    dialog.set_content_height(height_for(parent.height()));
     dialog.present(Some(parent));
 }
+
+/// The height of the dialog for a window of `window_height`: a share of it, with a floor for a window that is small.
+/// Before the window has a size, the height is a fixed one.
+fn height_for(window_height: i32) -> i32 {
+    if window_height <= 0 {
+        return UNSIZED_HEIGHT;
+    }
+    (f64::from(window_height) * DIALOG_SHARE).round().max(f64::from(MIN_HEIGHT)) as i32
+}
+
+/// The share of the main window's height that the dialog takes.
+const DIALOG_SHARE: f64 = 0.7;
+/// The least height of the dialog, so that a window made very small still shows some shortcuts.
+const MIN_HEIGHT: i32 = 360;
+/// The height used before the window has been given a size.
+const UNSIZED_HEIGHT: i32 = 700;
 
 /// The shortcuts, by section. Each is a name and an accelerator in GTK's form.
 const SECTIONS: &[(&str, &[(&str, &str)])] = &[
@@ -73,6 +92,14 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_dialog_takes_a_share_of_the_window_with_a_floor() {
+        assert_eq!(height_for(1000), 700);
+        assert_eq!(height_for(800), 560);
+        assert_eq!(height_for(300), MIN_HEIGHT, "a small window still gets the least height");
+        assert_eq!(height_for(0), UNSIZED_HEIGHT);
+    }
 
     #[gtk::test]
     fn every_shortcut_is_an_accelerator_gtk_can_read() {
