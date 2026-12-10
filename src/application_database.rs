@@ -434,7 +434,7 @@ mod tests {
                     .await
                     .unwrap()
                     .len(),
-                5
+                6
             );
             database.close().await.unwrap();
             let reopened = ApplicationDatabase::open(&directory).await.unwrap();
@@ -504,7 +504,7 @@ mod tests {
             let database = ApplicationDatabase::open(&directory).await.unwrap();
             // An installation from before templates and the assistant has the first migration only, so the
             // later ones are pending.
-            Migrator::down(database.connection(), Some(4)).await.unwrap();
+            Migrator::down(database.connection(), Some(5)).await.unwrap();
             database.close().await.unwrap();
             // A backup location failure must prevent the upgrade entirely,
             // rather than changing schema and reporting the backup error later.
