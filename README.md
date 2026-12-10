@@ -13,9 +13,10 @@
 Akhsia is a desktop reporting tool for SQL-backed data. A report keeps its queries, its prompts, its page layout and its schedule together, so it can be run again later without being rebuilt.
 
 <p align="center">
-  <img src="docs/readme/table-view.png" alt="A report's query results in a table" width="378">
-  <img src="docs/readme/charts.png" alt="A bar chart being laid out on a printed page" width="378">
+  <a href="docs/readme/table-view-full.png"><img src="docs/readme/table-view.png" alt="A report's query results in a table" width="378"></a>&emsp;&emsp;&emsp;<a href="docs/readme/charts-full.png"><img src="docs/readme/charts.png" alt="A bar chart being laid out on a printed page" width="378"></a>
 </p>
+
+<p align="center"><sub>Click a screenshot to see it at full size.</sub></p>
 
 ## Features
 
@@ -25,6 +26,8 @@ Akhsia is a desktop reporting tool for SQL-backed data. A report keeps its queri
 - **Optional AI assistant** that works with your reports. It is off until you turn it on.
 
 ## Getting started
+
+Akhsia is available for **Linux** and for **Windows 10 and 11**.
 
 Download the latest release from the [website](https://apps.phobotic.io/akhsia/), then follow [INSTALL.md](INSTALL.md). To build Akhsia yourself, see [BUILDING.md](BUILDING.md).
 
