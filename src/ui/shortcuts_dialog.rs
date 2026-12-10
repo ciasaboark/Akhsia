@@ -66,7 +66,7 @@ pub(crate) fn present(parent: &gtk::ApplicationWindow) {
         anchor.append(&list);
         content.append(&anchor);
 
-        let tab = gtk::ToggleButton::builder().label(*title).css_classes(["pill"]).build();
+        let tab = gtk::ToggleButton::builder().label(*title).css_classes(["pill", "shortcut-tab"]).build();
         match &first_tab {
             Some(first) => tab.set_group(Some(first)),
             None => {
@@ -142,6 +142,7 @@ fn height_for(window_height: i32) -> i32 {
 
 /// The style of the keys: a small raised box, as in the rest of the GNOME shortcut windows.
 const CSS: &str = "
+button.pill.shortcut-tab { min-height: 0; padding: 2px 10px; font-size: 90%; }
 .shortcut-keycap { padding: 2px 8px; border-radius: 6px; font-size: 90%; background-color: alpha(currentColor, 0.08); border: 1px solid alpha(currentColor, 0.15); }
 ";
 
