@@ -82,6 +82,12 @@ pub trait Provider: Send + Sync {
     /// The models that can be chosen. This spends no tokens, so it also serves as the status check.
     async fn list_models(&self) -> Result<Vec<ModelInfo>, ProviderError>;
 
+    /// Checks that the connection works, for the test a user asks for, and returns the models it offers. This may
+    /// send a small request, which spends a few tokens, where listing does not; by default it only lists.
+    async fn test(&self) -> Result<Vec<ModelInfo>, ProviderError> {
+        self.list_models().await
+    }
+
     /// Sends one request and returns the whole response, reporting its parts as they arrive.
     async fn stream(&self, request: Request, events: &mut EventSink<'_>) -> Result<Response, ProviderError>;
 

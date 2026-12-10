@@ -4,9 +4,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use adw::prelude::*;
-use akhsia_ai::connection::{Connection, ConnectionKind};
+use akhsia_ai::connection::{Connection, ConnectionKind, Deployment};
 use akhsia_ai::model::ReasoningLevel;
 use akhsia_ai::provider::ModelInfo;
+use akhsia_ai::providers::azure_openai::models_of;
 use relm4::gtk;
 use relm4::gtk::glib;
 
@@ -62,6 +63,13 @@ fn model_ids(editing: &Editing) -> Vec<String> {
         ids.insert(0, chosen.clone());
     }
     ids
+}
+
+/// Offers the models of the deployments as they are typed, which is what an Azure resource offers.
+fn refresh_deployment_models(widgets: &Widgets, editing: &Rc<RefCell<Editing>>) {
+    let models = models_of(&editing.borrow().draft.deployments);
+    editing.borrow_mut().models = models;
+    show_models(widgets, editing);
 }
 
 /// Fills the model and reasoning lists from what is being edited.
@@ -138,9 +146,100 @@ fn credentials_group(editing: &Rc<RefCell<Editing>>) -> adw::PreferencesGroup {
             group.add(&key);
             group.set_description(Some("The key is stored on this computer, in a file only you can read. It is not encrypted."));
         }
+        ConnectionKind::AzureOpenAi => {
+            let name = adw::EntryRow::builder().title("Name").build();
+            entry(&name, &draft.name, editing, |draft, text| draft.name = text);
+            group.add(&name);
+            let address = adw::EntryRow::builder().title("Resource address").build();
+            entry(&address, &draft.server, editing, |draft, text| draft.server = text);
+            group.add(&address);
+            let key = adw::PasswordEntryRow::builder().title("API key").build();
+            entry(&key, &draft.api_key, editing, |draft, text| draft.api_key = text);
+            group.add(&key);
+            group.set_description(Some(
+                "The address of your Azure OpenAI resource, such as https://<resource>.openai.azure.com/openai/v1/. The key is stored on this computer, in a file only you can read. It is not encrypted.",
+            ));
+        }
         // Filled in once the rest of the window exists.
         ConnectionKind::OpenAiSignIn => {}
     }
+    group
+}
+
+/// Lists the deployments of an Azure resource, each with its name and the model it runs. Rows are rebuilt when one is
+/// added or removed, so the rows always match what is being edited.
+fn deployment_rows(group: &adw::PreferencesGroup, rows: &Rc<RefCell<Vec<gtk::Widget>>>, editing: &Rc<RefCell<Editing>>, widgets: &Widgets) {
+    for row in rows.borrow_mut().drain(..) {
+        group.remove(&row);
+    }
+    let count = editing.borrow().draft.deployments.len();
+    for index in 0..count {
+        let Deployment { name, model } = editing.borrow().draft.deployments[index].clone();
+        let name_row = adw::EntryRow::builder().title("Deployment name").build();
+        name_row.set_text(&name);
+        let model_row = adw::EntryRow::builder().title("Model it runs").build();
+        model_row.set_text(&model);
+        let remove = gtk::Button::builder().icon_name("user-trash-symbolic").valign(gtk::Align::Center).tooltip_text("Remove this deployment").css_classes(["flat"]).build();
+        name_row.add_suffix(&remove);
+        name_row.connect_changed({
+            let (editing, widgets) = (editing.clone(), widgets.clone());
+            move |row| {
+                editing.borrow_mut().draft.deployments[index].name = row.text().to_string();
+                refresh_deployment_models(&widgets, &editing);
+            }
+        });
+        model_row.connect_changed({
+            let (editing, widgets) = (editing.clone(), widgets.clone());
+            move |row| {
+                editing.borrow_mut().draft.deployments[index].model = row.text().to_string();
+                refresh_deployment_models(&widgets, &editing);
+            }
+        });
+        remove.connect_clicked({
+            let (group, rows, editing, widgets) = (group.clone(), rows.clone(), editing.clone(), widgets.clone());
+            move |_| {
+                editing.borrow_mut().draft.deployments.remove(index);
+                refresh_deployment_models(&widgets, &editing);
+                deployment_rows(&group, &rows, &editing, &widgets);
+            }
+        });
+        group.add(&name_row);
+        group.add(&model_row);
+        rows.borrow_mut().push(name_row.upcast());
+        rows.borrow_mut().push(model_row.upcast());
+    }
+}
+
+/// The deployments of an Azure resource, with a button to add one.
+fn deployments_group(editing: &Rc<RefCell<Editing>>, widgets: &Widgets) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::builder()
+        .title("Deployments")
+        .description("Name each deployment as it is named in your Azure resource, and say which model it runs. The model decides what the assistant can do with the deployment.")
+        .build();
+    let add = gtk::Button::builder().label("Add Deployment").css_classes(["flat", "caption"]).valign(gtk::Align::Center).build();
+    group.set_header_suffix(Some(&add));
+    let rows: Rc<RefCell<Vec<gtk::Widget>>> = Rc::new(RefCell::new(Vec::new()));
+    deployment_rows(&group, &rows, editing, widgets);
+    add.connect_clicked({
+        let (group, rows, editing, widgets) = (group.clone(), rows.clone(), editing.clone(), widgets.clone());
+        move |_| {
+            editing.borrow_mut().draft.deployments.push(Deployment::default());
+            deployment_rows(&group, &rows, &editing, &widgets);
+        }
+    });
+    group
+}
+
+/// What an Azure resource says about the data sent to it. Taken from Microsoft's data privacy terms, as researched
+/// for the connection; it is shown beside the form so that the user knows before sending anything.
+fn privacy_group() -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::builder().title("Your Data").build();
+    let row = adw::ActionRow::builder()
+        .title("Where your prompts go")
+        .subtitle("Microsoft does not use your prompts to train its base models. Content that is flagged may be stored for human review. Where data is processed depends on the deployment type: a Global deployment may process it in any geography where its model is deployed.")
+        .subtitle_lines(0)
+        .build();
+    group.add(&row);
     group
 }
 
@@ -152,9 +251,15 @@ pub(super) fn show(parent: Option<&gtk::Window>, service: &AssistantService, con
     let used = service.usage(&connection.id);
     let draft = ConnectionDraft::of(&connection, &secrets);
     let limits = connection.limits;
-    let title = if is_new { format!("Add {}", connection.kind.title()) } else { connection.title() };
+    let title = if is_new { format!("Add {}", connection.kind.offered_title()) } else { connection.title() };
     let id = connection.id.clone();
+    let kind = connection.kind;
     let editing = Rc::new(RefCell::new(Editing { base: connection, secrets, draft: draft.clone(), models, is_new }));
+    if kind == ConnectionKind::AzureOpenAi {
+        // The models of an Azure resource are the deployments, so they are offered as they are typed.
+        let models = models_of(&editing.borrow().draft.deployments);
+        editing.borrow_mut().models = models;
+    }
 
     let window = adw::Window::builder().title(&title).default_width(560).default_height(680).modal(true).build();
     window.set_transient_for(parent);
@@ -170,6 +275,8 @@ pub(super) fn show(parent: Option<&gtk::Window>, service: &AssistantService, con
 
     let defaults = adw::PreferencesGroup::builder().title("Defaults for New Conversations").build();
     let load = gtk::Button::builder().label("Load models").css_classes(["flat", "caption"]).valign(gtk::Align::Center).build();
+    // An Azure resource offers the deployments as they are typed, so there is nothing to load.
+    load.set_visible(kind != ConnectionKind::AzureOpenAi);
     defaults.set_header_suffix(Some(&load));
     let widgets = Widgets {
         model: adw::ComboRow::builder().title("Model").build(),
@@ -180,6 +287,10 @@ pub(super) fn show(parent: Option<&gtk::Window>, service: &AssistantService, con
         reasoning: adw::ComboRow::builder().title("Reasoning level").build(),
         result: gtk::Label::builder().wrap(true).xalign(0.0).selectable(true).visible(false).build(),
     };
+    if kind == ConnectionKind::AzureOpenAi {
+        page.add(&deployments_group(&editing, &widgets));
+        page.add(&privacy_group());
+    }
     widgets.model_warning.add_prefix(&gtk::Image::from_icon_name("dialog-warning-symbolic"));
     let thinking = adw::SwitchRow::builder().title("Show thinking").active(draft.show_thinking).build();
     defaults.add(&widgets.model);

@@ -81,7 +81,7 @@ fn available_kinds(connections: &[StoredConnection]) -> Vec<ConnectionKind> {
 }
 
 fn available_row(service: &AssistantService, kind: ConnectionKind) -> adw::ActionRow {
-    let row = adw::ActionRow::builder().title(kind.title()).subtitle(kind.description()).use_markup(false).build();
+    let row = adw::ActionRow::builder().title(kind.offered_title()).subtitle(kind.description()).use_markup(false).build();
     let add = gtk::Button::builder()
         .label(if kind.allows_several() { "Add Connection" } else { "Set Up Now" })
         .valign(gtk::Align::Center)
@@ -380,10 +380,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_ollama_and_openai_compatible_stay_on_offer_once_set_up() {
+    fn only_the_kinds_that_allow_several_stay_on_offer_once_set_up() {
         let stored = |kind| StoredConnection { connection: Connection::new("a", kind, "x"), models: Vec::new() };
-        assert_eq!(available_kinds(&[]).len(), 5);
+        assert_eq!(available_kinds(&[]).len(), 6);
         let left = available_kinds(&[stored(ConnectionKind::Claude), stored(ConnectionKind::Ollama)]);
-        assert_eq!(left, vec![ConnectionKind::OpenAiApiKey, ConnectionKind::OpenAiSignIn, ConnectionKind::Ollama, ConnectionKind::OpenAiCompatible]);
+        assert_eq!(left, vec![ConnectionKind::OpenAiApiKey, ConnectionKind::OpenAiSignIn, ConnectionKind::Ollama, ConnectionKind::OpenAiCompatible, ConnectionKind::AzureOpenAi]);
     }
 }

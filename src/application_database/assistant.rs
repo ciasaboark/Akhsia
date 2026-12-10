@@ -9,7 +9,7 @@
 
 use std::path::Path;
 
-use akhsia_ai::connection::{Connection, ConnectionDefaults, ConnectionKind, Secret};
+use akhsia_ai::connection::{Deployment, Connection, ConnectionDefaults, ConnectionKind, Secret};
 use akhsia_ai::limits::{CallLimits, TokenLimits, TokenTotals};
 use akhsia_ai::model::{ReasoningLevel, Usage};
 use akhsia_ai::provider::ModelInfo;
@@ -95,6 +95,44 @@ impl MigrationTrait for AssistantChanges {
 
 /// Several connections of the OpenAI Compatible kind may exist too, each under its own name.
 pub(super) struct AssistantKinds;
+
+/// Azure OpenAI resources, each with the deployments the user named in it. Several may exist, each under its own name.
+pub(super) struct AssistantAzureOpenAi;
+
+impl MigrationName for AssistantAzureOpenAi {
+    fn name(&self) -> &str {
+        "m20261210_000006_assistant_azure_openai"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for AssistantAzureOpenAi {
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        for sql in [
+            "ALTER TABLE ai_connections ADD COLUMN deployments_json TEXT NOT NULL DEFAULT '[]'",
+            "DROP INDEX ai_connections_single",
+            "DROP INDEX ai_connections_name",
+            "CREATE UNIQUE INDEX ai_connections_single ON ai_connections(kind) WHERE kind NOT IN ('ollama', 'openai_compatible', 'azure_openai')",
+            "CREATE UNIQUE INDEX ai_connections_name ON ai_connections(kind, lower(trim(name))) WHERE kind IN ('ollama', 'openai_compatible', 'azure_openai')",
+        ] {
+            manager.get_connection().execute_unprepared(sql).await?;
+        }
+        Ok(())
+    }
+
+    /// The deployments column is left in place, as an older version ignores it.
+    async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        for sql in [
+            "DROP INDEX ai_connections_single",
+            "DROP INDEX ai_connections_name",
+            "CREATE UNIQUE INDEX ai_connections_single ON ai_connections(kind) WHERE kind NOT IN ('ollama', 'openai_compatible')",
+            "CREATE UNIQUE INDEX ai_connections_name ON ai_connections(kind, lower(trim(name))) WHERE kind IN ('ollama', 'openai_compatible')",
+        ] {
+            manager.get_connection().execute_unprepared(sql).await?;
+        }
+        Ok(())
+    }
+}
 
 impl MigrationName for AssistantKinds {
     fn name(&self) -> &str {
@@ -264,6 +302,7 @@ fn read_connection(row: &QueryResult) -> Result<Option<StoredConnection>, DbErr>
             show_thinking: row.try_get::<i64>("", "show_thinking")? != 0,
         },
         limits: TokenLimits { daily: limit("daily_limit")?, monthly: limit("monthly_limit")? },
+        deployments: serde_json::from_str(&row.try_get::<String>("", "deployments_json")?).unwrap_or_default(),
     };
     let models: String = row.try_get("", "models_json")?;
     Ok(Some(StoredConnection { connection, models: serde_json::from_str(&models).unwrap_or_default() }))
@@ -320,8 +359,8 @@ impl ApplicationDatabase {
         transaction
             .execute_raw(Statement::from_sql_and_values(
                 DbBackend::Sqlite,
-                "INSERT INTO ai_connections(id, kind, name, base_url, account, default_model, default_reasoning, show_thinking, daily_limit, monthly_limit, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
-                 ON CONFLICT(id) DO UPDATE SET name = excluded.name, base_url = excluded.base_url, account = excluded.account, default_model = excluded.default_model, default_reasoning = excluded.default_reasoning, show_thinking = excluded.show_thinking, daily_limit = excluded.daily_limit, monthly_limit = excluded.monthly_limit",
+                "INSERT INTO ai_connections(id, kind, name, base_url, account, default_model, default_reasoning, show_thinking, daily_limit, monthly_limit, deployments_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+                 ON CONFLICT(id) DO UPDATE SET name = excluded.name, base_url = excluded.base_url, account = excluded.account, default_model = excluded.default_model, default_reasoning = excluded.default_reasoning, show_thinking = excluded.show_thinking, daily_limit = excluded.daily_limit, monthly_limit = excluded.monthly_limit, deployments_json = excluded.deployments_json",
                 [
                     connection.id.clone().into(),
                     connection.kind.id().into(),
@@ -333,6 +372,7 @@ impl ApplicationDatabase {
                     i64::from(connection.defaults.show_thinking).into(),
                     limit(connection.limits.daily),
                     limit(connection.limits.monthly),
+                    serde_json::to_string(&connection.deployments).map_err(text)?.into(),
                     now.into(),
                 ],
             ))

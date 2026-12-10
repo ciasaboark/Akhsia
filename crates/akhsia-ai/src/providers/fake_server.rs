@@ -21,6 +21,11 @@ impl Answer {
         Self::ok(events.iter().map(|event| format!("event: x\r\ndata: {event}\r\n\r\n")).collect::<String>())
     }
 
+    /// A JSON answer with the given status, such as an error.
+    pub(crate) fn status(status: u16, body: serde_json::Value) -> Self {
+        Self { status, body: body.to_string() }
+    }
+
     /// One JSON value on each line.
     pub(crate) fn lines(lines: &[serde_json::Value]) -> Self {
         Self::ok(lines.iter().map(|line| format!("{line}\n")).collect::<String>())
@@ -38,6 +43,34 @@ pub(crate) struct Received {
 pub(crate) struct FakeServer {
     pub url: String,
     received: Arc<Mutex<Vec<Received>>>,
+}
+
+impl Received {
+    /// The path of the request, without its query.
+    pub(crate) fn path(&self) -> String {
+        self.target().0.to_owned()
+    }
+
+    /// The query of the request, when it has one.
+    pub(crate) fn query(&self) -> Option<String> {
+        self.target().1.map(str::to_owned)
+    }
+
+    /// The value of a header, found without regard to case.
+    pub(crate) fn header(&self, name: &str) -> Option<String> {
+        self.head.lines().skip(1).find_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            key.trim().eq_ignore_ascii_case(name).then(|| value.trim().to_owned())
+        })
+    }
+
+    fn target(&self) -> (&str, Option<&str>) {
+        let target = self.head.lines().next().and_then(|line| line.split_whitespace().nth(1)).unwrap_or_default();
+        match target.split_once('?') {
+            Some((path, query)) => (path, Some(query)),
+            None => (target, None),
+        }
+    }
 }
 
 impl FakeServer {

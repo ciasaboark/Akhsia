@@ -29,6 +29,34 @@ fn the_assistant_is_off_until_turned_on() {
     });
 }
 
+/// Azure resources keep their deployments, and several may be set up, each under its own name, as the other kinds
+/// that allow several do; a name used twice is refused.
+#[test]
+fn azure_resources_keep_their_deployments_and_may_be_several() {
+    with_database(async |database| {
+        let deployments = vec![Deployment { name: "prod-mini".into(), model: "gpt-5-mini".into() }, Deployment { name: "plain".into(), model: "gpt-4o".into() }];
+        let prod = Connection { base_url: Some("https://acme.openai.azure.com".into()), deployments: deployments.clone(), ..Connection::new("a", ConnectionKind::AzureOpenAi, "Prod") };
+        let secrets = StoredSecrets { api_key: Secret::new("azure-key"), ..StoredSecrets::default() };
+        database.save_ai_connection(&prod, Some(&secrets), 1).await.unwrap();
+        let other = Connection { base_url: Some("https://other.openai.azure.com".into()), deployments: deployments.clone(), ..Connection::new("b", ConnectionKind::AzureOpenAi, "Test") };
+        database.save_ai_connection(&other, Some(&secrets), 2).await.unwrap();
+        let twin = Connection { base_url: Some("https://third.openai.azure.com".into()), deployments, ..Connection::new("c", ConnectionKind::AzureOpenAi, "prod") };
+        assert!(database.save_ai_connection(&twin, Some(&secrets), 3).await.is_err(), "a name used twice is refused");
+
+        let stored = database.ai_connections().await.unwrap();
+        assert_eq!(stored.len(), 2);
+        assert_eq!(stored[0].connection, prod, "the deployments come back as they were saved");
+        assert_eq!(database.ai_secrets("a").await.unwrap().api_key.expose(), "azure-key");
+
+        // Changing the deployments is saved, and nothing else changes.
+        let mut renamed = prod.clone();
+        renamed.deployments.pop();
+        database.save_ai_connection(&renamed, None, 4).await.unwrap();
+        assert_eq!(database.ai_connections().await.unwrap()[0].connection.deployments.len(), 1);
+        assert_eq!(database.ai_secrets("a").await.unwrap().api_key.expose(), "azure-key");
+    });
+}
+
 #[test]
 fn connections_keep_their_settings_and_secrets_go_with_them() {
     with_database(async |database| {

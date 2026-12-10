@@ -23,6 +23,9 @@ const NOT_CHAT: [&str; 9] = ["audio", "realtime", "image", "tts", "transcribe", 
 pub enum Auth {
     ApiKey,
     SignIn,
+    /// An Azure OpenAI resource: the same Responses API, with the key sent in an `api-key` header. Azure's
+    /// documentation for it does not mention `parallel_tool_calls`, so that is not sent.
+    AzureKey,
 }
 
 pub struct OpenAi {
@@ -49,7 +52,7 @@ impl OpenAi {
 }
 
 /// What is known from a model's name; the model list says nothing about abilities.
-fn model_info(id: &str, name: &str) -> ModelInfo {
+pub(super) fn model_info(id: &str, name: &str) -> ModelInfo {
     let reasons = id.starts_with("gpt-5") || id.starts_with("gpt-6") || (id.starts_with('o') && id[1..].starts_with(|c: char| c.is_ascii_digit()));
     ModelInfo {
         id: id.to_owned(),
@@ -65,7 +68,7 @@ fn is_chat_model(id: &str) -> bool {
     known && !NOT_CHAT.iter().any(|part| id.contains(part))
 }
 
-fn input(messages: &[Message], origin: &str, auth: Auth) -> Vec<Value> {
+pub(super) fn input(messages: &[Message], origin: &str, auth: Auth) -> Vec<Value> {
     let mut input = Vec::new();
     for message in messages {
         // A response of this model goes back exactly as it came, reasoning included.
@@ -109,7 +112,7 @@ fn input(messages: &[Message], origin: &str, auth: Auth) -> Vec<Value> {
     input
 }
 
-fn body(request: &Request, origin: &str, auth: Auth) -> Value {
+pub(super) fn body(request: &Request, origin: &str, auth: Auth) -> Value {
     let mut body = json!({
         "model": request.model,
         "instructions": request.system,
@@ -127,7 +130,7 @@ fn body(request: &Request, origin: &str, auth: Auth) -> Value {
             })
             .collect();
         body["tools"] = match auth {
-            Auth::ApiKey => Value::Array(tools),
+            Auth::ApiKey | Auth::AzureKey => Value::Array(tools),
             Auth::SignIn => json!([{"type": "namespace", "name": NAMESPACE, "description": "Tools of the Akhsia application.", "tools": tools}]),
         };
         // One tool call per response, as the agent carries them out one at a time. The sign-in service takes no such setting.
@@ -151,7 +154,7 @@ fn body(request: &Request, origin: &str, auth: Auth) -> Value {
     body
 }
 
-fn usage(response: &Value) -> Usage {
+pub(super) fn usage(response: &Value) -> Usage {
     let usage = &response["usage"];
     let cached = usage["input_tokens_details"]["cached_tokens"].as_u64().unwrap_or(0);
     Usage {
@@ -162,7 +165,7 @@ fn usage(response: &Value) -> Usage {
     }
 }
 
-fn failure(error: &Value, secrets: &[&str]) -> ProviderError {
+pub(super) fn failure(error: &Value, secrets: &[&str]) -> ProviderError {
     let code = error["code"].as_str().unwrap_or_default();
     let kind = match code {
         "subscription_sharing_usage_limit_exceeded" | "rate_limit_exceeded" | "insufficient_quota" => ErrorKind::RateLimited,
@@ -174,7 +177,7 @@ fn failure(error: &Value, secrets: &[&str]) -> ProviderError {
 }
 
 /// Builds the response from the finished output items.
-fn response(items: Vec<Value>, usage: Usage, cut: Option<StopReason>, origin: String) -> Response {
+pub(super) fn response(items: Vec<Value>, usage: Usage, cut: Option<StopReason>, origin: String) -> Response {
     let mut blocks = Vec::new();
     let mut refused = false;
     for item in &items {
@@ -228,7 +231,7 @@ impl Provider for OpenAi {
         let list = http::json(self.request(reqwest::Method::GET, "/v1/models")?, &secrets).await?;
         let missing = || ProviderError::protocol("The model list is missing");
         match self.auth {
-            Auth::ApiKey => {
+            Auth::ApiKey | Auth::AzureKey => {
                 let data = list["data"].as_array().ok_or_else(missing)?;
                 let mut ids: Vec<&str> = data.iter().filter_map(|model| model["id"].as_str()).filter(|id| is_chat_model(id)).collect();
                 ids.sort_unstable();
@@ -252,9 +255,16 @@ impl Provider for OpenAi {
         let secrets = [self.token.expose()];
         let origin = self.origin_of(&request.model);
         let call = self.request(reqwest::Method::POST, "/v1/responses")?.body(body(&request, &origin, self.auth).to_string());
-        let mut lines = Lines::new(http::send(call, &secrets).await?);
+        let lines = Lines::new(http::send(call, &secrets).await?);
+        answer(lines, origin, &secrets, events).await
+    }
+}
+
+/// Reads the events of one response, as OpenAI and Azure OpenAI both send them, into the whole response.
+pub(super) async fn answer(mut lines: Lines, origin: String, secrets: &[&str], events: &mut EventSink<'_>) -> Result<Response, ProviderError> {
+    {
         let mut items = Vec::new();
-        while let Some(event) = lines.next_event(&secrets).await? {
+        while let Some(event) = lines.next_event(secrets).await? {
             let delta = || event["delta"].as_str().unwrap_or_default().to_owned();
             match event["type"].as_str().unwrap_or_default() {
                 "response.output_text.delta" | "response.refusal.delta" => events(StreamEvent::Text(delta())),
@@ -272,12 +282,12 @@ impl Provider for OpenAi {
                     };
                     return Ok(response(items, usage(&event["response"]), Some(cut), origin));
                 }
-                "response.failed" => return Err(failure(&event["response"]["error"], &secrets)),
-                "error" => return Err(failure(event.get("error").unwrap_or(&event), &secrets)),
+                "response.failed" => return Err(failure(&event["response"]["error"], secrets)),
+                "error" => return Err(failure(event.get("error").unwrap_or(&event), secrets)),
                 _ => {}
             }
         }
-        Err(ProviderError::new(ErrorKind::Unreachable, "The connection closed before the answer ended", &secrets))
+        Err(ProviderError::new(ErrorKind::Unreachable, "The connection closed before the answer ended", secrets))
     }
 }
 

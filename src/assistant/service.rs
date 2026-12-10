@@ -91,6 +91,7 @@ fn secret_of(kind: ConnectionKind, secrets: &StoredSecrets) -> Secret {
         ConnectionKind::OpenAiSignIn => secrets.access_token.clone(),
         // An optional token, which such a server may not need.
         ConnectionKind::Ollama | ConnectionKind::OpenAiCompatible => secrets.api_key.clone(),
+        ConnectionKind::AzureOpenAi => secrets.api_key.clone(),
     }
 }
 
@@ -310,7 +311,7 @@ impl AssistantService {
                     return access.provider(connection).await?.list_models().await;
                 }
                 let secret = secret_of(connection.kind, &secrets);
-                providers(&connection, secret).list_models().await
+                providers(&connection, secret).test().await
             })
             .await
             .unwrap_or_else(|_| Err(ProviderError::protocol("The check stopped unexpectedly.")))

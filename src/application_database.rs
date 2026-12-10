@@ -277,7 +277,7 @@ impl MigratorTrait for Migrator {
     /// existing installation can actually need. A branch edits its own migration while it is in
     /// development; developers reset their local database when that happens.
     fn migrations() -> Vec<Box<dyn MigrationTrait>> {
-        vec![Box::new(InitialSchema), Box::new(TemplatesSchema), Box::new(assistant::AssistantSchema), Box::new(assistant::AssistantChanges), Box::new(assistant::AssistantKinds)]
+        vec![Box::new(InitialSchema), Box::new(TemplatesSchema), Box::new(assistant::AssistantSchema), Box::new(assistant::AssistantChanges), Box::new(assistant::AssistantKinds), Box::new(assistant::AssistantAzureOpenAi)]
     }
 }
 
