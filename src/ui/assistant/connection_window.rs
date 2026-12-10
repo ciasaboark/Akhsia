@@ -166,80 +166,117 @@ fn credentials_group(editing: &Rc<RefCell<Editing>>) -> adw::PreferencesGroup {
     group
 }
 
-/// Lists the deployments of an Azure resource, each with its name and the model it runs. Rows are rebuilt when one is
-/// added or removed, so the rows always match what is being edited.
-fn deployment_rows(group: &adw::PreferencesGroup, rows: &Rc<RefCell<Vec<gtk::Widget>>>, editing: &Rc<RefCell<Editing>>, widgets: &Widgets) {
-    for row in rows.borrow_mut().drain(..) {
-        group.remove(&row);
+/// What the deployments list needs to rebuild itself after a change.
+#[derive(Clone)]
+struct DeploymentList {
+    group: adw::PreferencesGroup,
+    rows: Rc<RefCell<Vec<adw::ActionRow>>>,
+    editing: Rc<RefCell<Editing>>,
+    widgets: Widgets,
+    parent: gtk::Window,
+}
+
+/// Asks for a deployment's name and the model it runs. `current` is the deployment being edited, or `None` for a new
+/// one. Save stays off until both are filled in; the values are trimmed before they are passed on.
+fn deployment_dialog(parent: &gtk::Window, current: Option<Deployment>, on_save: impl Fn(Deployment) + 'static) {
+    let editing_one = current.is_some();
+    let start = current.unwrap_or_default();
+    let (heading, accept, accept_label) = if editing_one { ("Edit Deployment", "save", "Save") } else { ("Add Deployment", "add", "Add") };
+    let dialog = adw::MessageDialog::new(Some(parent), Some(heading), Some("Use the name and model exactly as your Azure resource shows them."));
+    let name = adw::EntryRow::builder().title("Deployment name").build();
+    name.set_text(&start.name);
+    let model = adw::EntryRow::builder().title("Model it runs").build();
+    model.set_text(&start.model);
+    let fields = adw::PreferencesGroup::new();
+    fields.add(&name);
+    fields.add(&model);
+    dialog.set_extra_child(Some(&fields));
+    dialog.add_responses(&[("cancel", "Cancel"), (accept, accept_label)]);
+    dialog.set_response_appearance(accept, adw::ResponseAppearance::Suggested);
+    dialog.set_default_response(Some(accept));
+    dialog.set_close_response("cancel");
+    let check: Rc<dyn Fn()> = {
+        let (dialog, name, model) = (dialog.clone(), name.clone(), model.clone());
+        Rc::new(move || dialog.set_response_enabled(accept, !name.text().trim().is_empty() && !model.text().trim().is_empty()))
+    };
+    check();
+    name.connect_changed({
+        let check = check.clone();
+        move |_| check()
+    });
+    model.connect_changed(move |_| check());
+    dialog.connect_response(None, move |_, response| {
+        if response == accept {
+            on_save(Deployment { name: name.text().trim().to_owned(), model: model.text().trim().to_owned() });
+        }
+    });
+    dialog.present();
+}
+
+/// Rebuilds the deployments list, with one row each: the deployment's name, the model it runs, and buttons to edit or
+/// remove it. The rows always match what is being edited.
+fn rebuild_deployments(list: &DeploymentList) {
+    for row in list.rows.borrow_mut().drain(..) {
+        list.group.remove(&row);
     }
-    let count = editing.borrow().draft.deployments.len();
+    let count = list.editing.borrow().draft.deployments.len();
     for index in 0..count {
-        let Deployment { name, model } = editing.borrow().draft.deployments[index].clone();
-        let name_row = adw::EntryRow::builder().title("Deployment name").build();
-        name_row.set_text(&name);
-        let model_row = adw::EntryRow::builder().title("Model it runs").build();
-        model_row.set_text(&model);
+        let Deployment { name, model } = list.editing.borrow().draft.deployments[index].clone();
+        let row = adw::ActionRow::builder()
+            .title(if name.trim().is_empty() { "Unnamed deployment" } else { name.as_str() })
+            .subtitle(if model.trim().is_empty() { "No model yet" } else { model.as_str() })
+            .use_markup(false)
+            .build();
+        let edit = gtk::Button::builder().icon_name("document-edit-symbolic").valign(gtk::Align::Center).tooltip_text("Edit this deployment").css_classes(["flat"]).build();
         let remove = gtk::Button::builder().icon_name("user-trash-symbolic").valign(gtk::Align::Center).tooltip_text("Remove this deployment").css_classes(["flat"]).build();
-        name_row.add_suffix(&remove);
-        name_row.connect_changed({
-            let (editing, widgets) = (editing.clone(), widgets.clone());
-            move |row| {
-                editing.borrow_mut().draft.deployments[index].name = row.text().to_string();
-                refresh_deployment_models(&widgets, &editing);
-            }
-        });
-        model_row.connect_changed({
-            let (editing, widgets) = (editing.clone(), widgets.clone());
-            move |row| {
-                editing.borrow_mut().draft.deployments[index].model = row.text().to_string();
-                refresh_deployment_models(&widgets, &editing);
+        row.add_suffix(&edit);
+        row.add_suffix(&remove);
+        edit.connect_clicked({
+            let list = list.clone();
+            move |_| {
+                let current = list.editing.borrow().draft.deployments[index].clone();
+                let list = list.clone();
+                deployment_dialog(&list.parent.clone(), Some(current), move |deployment| {
+                    list.editing.borrow_mut().draft.deployments[index] = deployment;
+                    deployments_changed(&list);
+                });
             }
         });
         remove.connect_clicked({
-            let (group, rows, editing, widgets) = (group.clone(), rows.clone(), editing.clone(), widgets.clone());
+            let list = list.clone();
             move |_| {
-                editing.borrow_mut().draft.deployments.remove(index);
-                refresh_deployment_models(&widgets, &editing);
-                deployment_rows(&group, &rows, &editing, &widgets);
+                list.editing.borrow_mut().draft.deployments.remove(index);
+                deployments_changed(&list);
             }
         });
-        group.add(&name_row);
-        group.add(&model_row);
-        rows.borrow_mut().push(name_row.upcast());
-        rows.borrow_mut().push(model_row.upcast());
+        list.group.add(&row);
+        list.rows.borrow_mut().push(row);
     }
 }
 
-/// The deployments of an Azure resource, with a button to add one.
-fn deployments_group(editing: &Rc<RefCell<Editing>>, widgets: &Widgets) -> adw::PreferencesGroup {
+/// Brings the model list and the deployments list up to date after a deployment was added, changed or removed.
+fn deployments_changed(list: &DeploymentList) {
+    refresh_deployment_models(&list.widgets, &list.editing);
+    rebuild_deployments(list);
+}
+
+/// The deployments of an Azure resource, with a button that asks for a new one in a dialog.
+fn deployments_group(parent: &gtk::Window, editing: &Rc<RefCell<Editing>>, widgets: &Widgets) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder()
         .title("Deployments")
-        .description("Name each deployment as it is named in your Azure resource, and say which model it runs. The model decides what the assistant can do with the deployment.")
+        .description("Each deployment is named as it is in your Azure resource, with the model it runs. The model decides what the assistant can do with it.")
         .build();
     let add = gtk::Button::builder().label("Add Deployment").css_classes(["flat", "caption"]).valign(gtk::Align::Center).build();
     group.set_header_suffix(Some(&add));
-    let rows: Rc<RefCell<Vec<gtk::Widget>>> = Rc::new(RefCell::new(Vec::new()));
-    deployment_rows(&group, &rows, editing, widgets);
-    add.connect_clicked({
-        let (group, rows, editing, widgets) = (group.clone(), rows.clone(), editing.clone(), widgets.clone());
-        move |_| {
-            editing.borrow_mut().draft.deployments.push(Deployment::default());
-            deployment_rows(&group, &rows, &editing, &widgets);
-        }
+    let list = DeploymentList { group: group.clone(), rows: Rc::new(RefCell::new(Vec::new())), editing: editing.clone(), widgets: widgets.clone(), parent: parent.clone() };
+    rebuild_deployments(&list);
+    add.connect_clicked(move |_| {
+        let list = list.clone();
+        deployment_dialog(&list.parent.clone(), None, move |deployment| {
+            list.editing.borrow_mut().draft.deployments.push(deployment);
+            deployments_changed(&list);
+        });
     });
-    group
-}
-
-/// What an Azure resource says about the data sent to it. Taken from Microsoft's data privacy terms, as researched
-/// for the connection; it is shown beside the form so that the user knows before sending anything.
-fn privacy_group() -> adw::PreferencesGroup {
-    let group = adw::PreferencesGroup::builder().title("Your Data").build();
-    let row = adw::ActionRow::builder()
-        .title("Where your prompts go")
-        .subtitle("Microsoft does not use your prompts to train its base models. Content that is flagged may be stored for human review. Where data is processed depends on the deployment type: a Global deployment may process it in any geography where its model is deployed.")
-        .subtitle_lines(0)
-        .build();
-    group.add(&row);
     group
 }
 
@@ -288,8 +325,7 @@ pub(super) fn show(parent: Option<&gtk::Window>, service: &AssistantService, con
         result: gtk::Label::builder().wrap(true).xalign(0.0).selectable(true).visible(false).build(),
     };
     if kind == ConnectionKind::AzureOpenAi {
-        page.add(&deployments_group(&editing, &widgets));
-        page.add(&privacy_group());
+        page.add(&deployments_group(window.upcast_ref(), &editing, &widgets));
     }
     widgets.model_warning.add_prefix(&gtk::Image::from_icon_name("dialog-warning-symbolic"));
     let thinking = adw::SwitchRow::builder().title("Show thinking").active(draft.show_thinking).build();
