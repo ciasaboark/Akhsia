@@ -39,8 +39,17 @@ fn run_state(app: &dyn AppAccess, report: &OpenReportState) -> Option<String> {
     if queries.iter().any(|(_, _, profile)| profile.allow_writes) {
         return None;
     }
-    let queries: Vec<String> = queries.iter().map(|(name, sql, profile)| format!("{name:?}{sql:?}{profile:?}")).collect();
+    let queries: Vec<String> = queries.iter().map(|(name, sql, profile)| format!("{name:?}{sql:?}{:?}", run_profile(profile))).collect();
     Some(hash(&format!("{queries:?}{:?}{:?}{:?}", report.report.prompts, report.active_connection_name, report.active_schema_name)))
+}
+
+/// The connection as far as a run depends on it. Schema discovery fills in a connection's schemas after the user has
+/// allowed a run, so the schemas are left out: the run uses only the schema the report names.
+fn run_profile(profile: &ConnectionProfile) -> ConnectionProfile {
+    let mut profile = profile.clone();
+    profile.schemas.clear();
+    profile.schemas_fetched = false;
+    profile
 }
 
 fn connection(app: &dyn AppAccess, id: u64) -> Option<&ConnectionProfile> {
