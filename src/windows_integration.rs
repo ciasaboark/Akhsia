@@ -1,7 +1,7 @@
 //! Registers Akhsia with Windows for the current user: the `.akh` file type, and the thumbnail handler that makes
 //! Explorer show the preview of a report as the icon of its file.
 //!
-//! The installer does this itself (`packaging/windows.nsi` writes the same keys). A portable copy offers it as two
+//! The installer does this itself (`packaging/windows-installer.nsi` writes the same keys). A portable copy offers it as two
 //! switches in Preferences instead, so that nothing is written to the registry unless the user asks. Everything is
 //! written under `HKCU\Software\Classes`, so no administrator rights are needed, and each switch can be turned off
 //! again.

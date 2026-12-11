@@ -7,6 +7,7 @@
 use akhsia_core::{akh_wrapper, thumbnail};
 mod app;
 mod app_settings;
+mod app_update;
 mod appimage_desktop_integration;
 mod application_database;
 mod application_services;
@@ -170,6 +171,7 @@ fn main() {
      */
     let _ = glib::setenv("GTK_CSD", "0", false);
     i18n::initialize();
+    app_update::start_background_check();
 
     /*
      * The stable application id lets GTK/GIO route later launches in the same

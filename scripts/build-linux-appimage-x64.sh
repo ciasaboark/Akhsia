@@ -18,4 +18,5 @@ fi
 export AKHSIA_BUILD_TIMESTAMP_UTC="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 export AKHSIA_RELEASE_TARGET="linux-appimage-x64"
 
-cargo packager --formats appimage
+cargo build --release --bin akhsia
+cargo packager --release --formats appimage

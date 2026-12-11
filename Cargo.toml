@@ -1,6 +1,6 @@
 [package]
 name = "akhsia"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 build = "build.rs"
 license = "BSD-3-Clause"
@@ -21,6 +21,8 @@ path = "src/bin/akhsia_thumbnailer.rs"
 akhsia-ai = { path = "crates/akhsia-ai" }
 akhsia-core = { path = "crates/akhsia-core" }
 async-trait = "0.1"
+# Checks the release server for a newer AppImage and installs it (src/app_update.rs).
+cargo-packager-updater = "0.2.3"
 # Local sockets (a named pipe on Windows, a Unix socket elsewhere): a second launch hands its files to the first.
 interprocess = "2"
 cfb = "0.10"

@@ -10,9 +10,10 @@ if errorlevel 1 (
     exit /b 1
 )
 
-where makensis >nul 2>nul
+cargo packager --version >nul 2>nul
 if errorlevel 1 (
-    echo Missing NSIS compiler: install NSIS and add makensis to PATH.
+    echo Missing required Cargo subcommand: cargo-packager
+    echo Install it with: cargo install cargo-packager --version 0.11.8 --locked
     exit /b 1
 )
 
@@ -25,9 +26,11 @@ if not defined AKHSIA_BUILD_TIMESTAMP_UTC (
 )
 set AKHSIA_RELEASE_TARGET=windows-nsis-x64
 
+rem Stages and checks the application folder that the installer packages.
 cargo run --bin package_windows_portable -- --installed
 if errorlevel 1 exit /b 1
-makensis packaging\windows.nsi
+rem cargo-packager renders packaging\windows-installer.nsi and runs makensis itself; it fetches NSIS when needed.
+cargo packager --release --config Packager.windows.toml
 if errorlevel 1 exit /b 1
 
 endlocal

@@ -131,26 +131,17 @@ See `docs/windows-themes.md`.
 Only needed to produce the portable folder or the installer. Both use the release build, so they take
 a while the first time.
 
-### Install NSIS (installer only)
+### Installer prerequisites
 
-The installer is compiled with NSIS 3.x. The portable folder does not need it.
+The installer is built with cargo-packager, which needs its own NSIS toolset. cargo-packager downloads NSIS 3.09 the
+first time it builds an installer, from GitHub, and checks it against a SHA-1 hash. Nothing needs installing by hand,
+but the first installer build needs internet access. The portable folder does not need NSIS or cargo-packager.
 
-1. Install NSIS from <https://nsis.sourceforge.io/Download>, or with
-   `winget install NSIS.NSIS`.
-2. Add NSIS's folder (by default `C:\Program Files (x86)\NSIS`) to your user `PATH`. The NSIS installer
-   does not do this, and the build script stops with "Missing NSIS compiler" without it:
+Install cargo-packager once:
 
-   ```powershell
-   $nsis = "C:\Program Files (x86)\NSIS"
-   $path = [Environment]::GetEnvironmentVariable("Path", "User")
-   if ($path -notlike "*$nsis*") {
-       [Environment]::SetEnvironmentVariable("Path", "$path;$nsis", "User")
-   }
-   ```
-
-3. Open a new terminal (the change does not reach terminals that are already open) and check:
-
-   `makensis /VERSION`
+```powershell
+cargo install cargo-packager --version 0.11.8 --locked
+```
 
 ### Prepare the GTK runtime
 
@@ -174,9 +165,9 @@ The packager always builds into `target\release`, so clear `CARGO_TARGET_DIR` fi
 . .\scripts\windows-env.ps1
 Remove-Item Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue
 scripts\build-windows-portable-x64.bat   # folder: dist\windows-portable\Akhsia
-scripts\build-windows-nsis-x64.bat       # installer, needs makensis on PATH
+scripts\build-windows-nsis-x64.bat       # installer, built by cargo-packager
 ```
 
-Both scripts also need `cargo-about` (installed above). Installed builds keep settings in the user
+Both scripts also need `cargo-about` (installed above); the installer script also needs `cargo-packager`. Installed builds keep settings in the user
 profile; portable builds keep them beside the executable.
 

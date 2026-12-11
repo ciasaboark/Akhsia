@@ -6,7 +6,7 @@
 
 name = "akhsia"
 productName = "Akhsia"
-version = "0.1.0"
+version = "0.1.1"
 identifier = "io.phobotic.akhsia"
 publisher = "Phobotic"
 authors = ["Jonathan Nelson"]
@@ -16,6 +16,8 @@ category = "Productivity"
 formats = ["appimage"]
 beforePackagingCommand = "cargo run --bin generate_about_credits -- --build-release"
 outDir = "dist"
+# Pinned to the native release folder. A file-based config ignores --target and --binaries-dir for this, so another
+# architecture needs its own config file (as Windows has Packager.windows.toml).
 binariesDir = "target/release"
 resources = [
     { src = "target/fonts", target = "fonts" },
