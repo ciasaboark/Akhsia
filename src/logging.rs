@@ -1,6 +1,6 @@
 //! Writes the application's log to a rotating file, and works out how much of it to record.
 //!
-//! The level comes from, in order of precedence: the build's default (`trace` for debug builds, `info` otherwise), the
+//! The level comes from, in order of precedence: the build's default (`debug` for debug builds, `info` otherwise), the
 //! `AKHSIA_LOG_LEVEL` environment variable, and the `--log-level <LEVEL>` command line option. Level names are not case
 //! sensitive. A value that is not a level is reported and ignored.
 //!
@@ -17,9 +17,11 @@ const LEVEL_VARIABLE: &str = "AKHSIA_LOG_LEVEL";
 const LOG_FILE_BYTES: u64 = 5 * 1024 * 1024;
 const KEPT_LOG_FILES: usize = 3;
 
-/// The level recorded when no environment variable or option asks for another.
+/// The level recorded when no environment variable or option asks for another. Debug builds stop short of `trace`,
+/// which the database and network crates use for every call and which fills a log file in minutes; ask for it with
+/// `--log-level trace` when it is needed.
 fn default_level() -> LevelFilter {
-    if cfg!(debug_assertions) { LevelFilter::Trace } else { LevelFilter::Info }
+    if cfg!(debug_assertions) { LevelFilter::Debug } else { LevelFilter::Info }
 }
 
 /// Starts writing the log. The returned handle must stay alive for as long as the program runs. A failure to start is
