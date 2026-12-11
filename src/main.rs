@@ -154,8 +154,9 @@ fn main() {
     crash_reporting::apply(&settings.analytics);
     analytics::apply(&settings.analytics);
     analytics::settings_snapshot(&settings);
-    // A portable folder can be moved. Registrations the user turned on follow it; nothing new is registered.
-    #[cfg(all(windows, feature = "portable_config"))]
+    // A portable folder can be moved, and a build folder can be deleted. Registrations the user turned on follow this
+    // copy, or are removed when their handler no longer exists; nothing new is registered.
+    #[cfg(windows)]
     windows_integration::repair_registrations();
     if let Err(error) = platform::initialize_runtime() {
         // Report before the alert: the alert waits for the user to close it.
