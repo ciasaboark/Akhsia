@@ -10,6 +10,7 @@
 Unicode True
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
+!include "nsDialogs.nsh"
 
 !define AKHSIA_VERSION "{{version}}"
 
@@ -44,6 +45,41 @@ AutoCloseWindow true
 ShowInstDetails nevershow
 ShowUninstDetails nevershow
 !insertmacro MUI_PAGE_INSTFILES
+; The uninstaller's own page: a checkbox for the application configuration, unchecked by default, and the Uninstall and
+; Cancel buttons. The user has to check the box to remove the configuration. A silent uninstall skips the page and
+; keeps the configuration.
+Var DeleteAppConfig
+Var DeleteAppConfigCheckbox
+
+Function un.ConfirmPageCreate
+  ${If} ${Silent}
+    Abort
+  ${EndIf}
+  nsDialogs::Create 1018
+  Pop $0
+  ${If} $0 == error
+    Abort
+  ${EndIf}
+  ${NSD_CreateLabel} 0 0 100% 24u "Akhsia will be removed from this computer. Your reports and exported files are not touched."
+  Pop $0
+  ${NSD_CreateCheckbox} 0 34u 100% 12u "Also delete application configuration"
+  Pop $DeleteAppConfigCheckbox
+  ${NSD_SetState} $DeleteAppConfigCheckbox ${BST_UNCHECKED}
+  GetDlgItem $0 $HWNDPARENT 1
+  SendMessage $0 0x000C 0 "STR:Uninstall"
+  nsDialogs::Show
+FunctionEnd
+
+Function un.ConfirmPageLeave
+  ${NSD_GetState} $DeleteAppConfigCheckbox $0
+  ${If} $0 == ${BST_CHECKED}
+    StrCpy $DeleteAppConfig "1"
+  ${Else}
+    StrCpy $DeleteAppConfig "0"
+  ${EndIf}
+FunctionEnd
+
+UninstPage custom un.ConfirmPageCreate un.ConfirmPageLeave
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
 
@@ -178,14 +214,14 @@ Section "Akhsia"
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 SectionEnd
 
-; The uninstaller asks one thing: whether to remove the preferences and the data of the application too, which are kept
-; in the user's profile (`%APPDATA%\Akhsia` and `%LOCALAPPDATA%\Akhsia`), apart from the program. The answer is no by
-; default, and in a silent uninstall. What the user made, the reports and exports, is never removed.
+; The preferences and the data of the application, which are kept in the user's profile (`%APPDATA%\Akhsia` and
+; `%LOCALAPPDATA%\Akhsia`), are removed only when the user checked the box on the uninstaller's page. Otherwise, and in a
+; silent uninstall, they are kept. What the user made, the reports and exports, is never removed.
 Section "Uninstall"
-  MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "Also remove your Akhsia preferences, saved connections, scheduled jobs and other application data?$\r$\n$\r$\nYour reports and exported files are not touched." /SD IDNO IDNO keep_user_data
-  RMDir /r "$APPDATA\Akhsia"
-  RMDir /r "$LOCALAPPDATA\Akhsia"
-  keep_user_data:
+  ${If} $DeleteAppConfig == "1"
+    RMDir /r "$APPDATA\Akhsia"
+    RMDir /r "$LOCALAPPDATA\Akhsia"
+  ${EndIf}
   Delete "$SMPROGRAMS\Akhsia.lnk"
   Delete "$DESKTOP\Akhsia.lnk"
   DeleteRegKey HKCU "Software\Classes\Akhsia.Report"
