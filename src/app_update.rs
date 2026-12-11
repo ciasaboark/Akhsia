@@ -5,6 +5,9 @@
 //! - An AppImage (`APPIMAGE` is set by the AppImage runtime to the file that is running) is replaced in place. The
 //!   download is verified against the public key built into the program before anything is installed, and a failed
 //!   check leaves the installed copy unchanged.
+//! - An installed Windows build (the NSIS installer) downloads the newer setup program and runs it. Before it runs, the
+//!   download is verified against the public key built into the program, using the detached signature in the release
+//!   manifest. A setup program that is unsigned, signed with another key, or changed after signing is never run.
 //! - A Windows portable build (the `portable_config` feature) cannot replace itself. It only looks for a newer version
 //!   and records it in the log, so that a later version can be offered to the user. Nothing is downloaded.
 //!
@@ -18,10 +21,11 @@ const UPDATE_PUBLIC_KEY: &str = include_str!("../packaging/update/akhsia-update.
 /// The release server's manifest.
 const UPDATE_MANIFEST_URL: &str = "https://apps.phobotic.io/akhsia/releases/latest.json";
 
-/// Starts the check on its own thread, so that startup does not wait for the network. Does nothing for builds that
-/// neither run from an AppImage nor are Windows portable builds.
+/// Starts the check on its own thread, so that startup does not wait for the network. Does nothing for other builds.
 pub fn start_background_check() {
     if std::env::var_os("APPIMAGE").is_some() {
+        spawn("update-install", check_and_install);
+    } else if cfg!(all(windows, not(feature = "portable_config"))) {
         spawn("update-install", check_and_install);
     } else if cfg!(all(windows, feature = "portable_config")) {
         spawn("update-check", check_only);
