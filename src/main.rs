@@ -31,6 +31,7 @@ mod image_render;
 mod image_support;
 mod import;
 mod locale_format;
+mod logging;
 mod login_start;
 mod odbc_properties;
 mod platform;
@@ -119,9 +120,8 @@ fn claim_single_instance() -> Option<single_instance::Instance> {
         Some(single_instance::Request { files: Vec::new(), activate: false, quit: true })
     } else {
         (!autostart).then(|| single_instance::Request {
-            files: std::env::args_os()
-                .skip(1)
-                .filter(|arg| !arg.to_string_lossy().starts_with('-'))
+            files: logging::file_arguments()
+                .into_iter()
                 // Resolves relative names against this launch's folder, and addresses such as file:///.
                 .filter_map(|arg| relm4::gtk::gio::File::for_commandline_arg(arg).path())
                 .collect(),
@@ -148,6 +148,8 @@ fn claim_single_instance() -> Option<single_instance::Instance> {
 fn main() {
     // First of all, so that a launch that only hands its files to the running copy does no other work.
     let _single_instance = claim_single_instance();
+    // Only the copy that keeps running writes the log, so that two copies never rotate the same file.
+    let _log_handle = logging::start();
     // Reporting starts first, if the user allowed it, so that a crash while starting is reported too.
     analytics::mark_started();
     let settings = app_settings::PreferenceStore::open_or_default().settings().clone();
@@ -207,6 +209,15 @@ fn main() {
         "Start in the tray or minimized",
         None,
     );
+    // Read by `logging::start` before GTK runs. It is registered here only so that GTK accepts it.
+    gtk_application.add_main_option(
+        "log-level",
+        0u8.into(),
+        glib::OptionFlags::NONE,
+        glib::OptionArg::String,
+        "Log level: error, warn, info, debug or trace",
+        Some("LEVEL"),
+    );
     let services = application_services::ApplicationServices::install(&gtk_application, autostart);
     gtk_application.connect_activate({
         let services = services.clone();
@@ -224,12 +235,7 @@ fn main() {
             return glib::ExitCode::SUCCESS;
         }
         application.activate();
-        for argument in command
-            .arguments()
-            .into_iter()
-            .skip(1)
-            .filter(|arg| arg != "--autostart")
-        {
+        for argument in logging::file_arguments_from(command.arguments().into_iter().skip(1)) {
             if let Some(path) = command.create_file_for_arg(argument).path() {
                 DOCUMENT_MESSAGES.send(app::AppInput::OpenReport { path });
             }

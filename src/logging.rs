@@ -1,0 +1,168 @@
+//! Writes the application's log to a rotating file, and works out how much of it to record.
+//!
+//! The level comes from, in order of precedence: the build's default (`trace` for debug builds, `info` otherwise), the
+//! `AKHSIA_LOG_LEVEL` environment variable, and the `--log-level <LEVEL>` command line option. Level names are not case
+//! sensitive. A value that is not a level is reported and ignored.
+//!
+//! The log is kept beside the program for a portable build, and in the per-user data folder otherwise. It rotates at
+//! 5 MB and keeps the last three files.
+
+use flexi_logger::{Cleanup, Criterion, Duplicate, FileSpec, LogSpecification, Logger, LoggerHandle, Naming, WriteMode};
+use log::LevelFilter;
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+const LEVEL_OPTION: &str = "--log-level";
+const LEVEL_VARIABLE: &str = "AKHSIA_LOG_LEVEL";
+const LOG_FILE_BYTES: u64 = 5 * 1024 * 1024;
+const KEPT_LOG_FILES: usize = 3;
+
+/// The level recorded when no environment variable or option asks for another.
+fn default_level() -> LevelFilter {
+    if cfg!(debug_assertions) { LevelFilter::Trace } else { LevelFilter::Info }
+}
+
+/// Starts writing the log. The returned handle must stay alive for as long as the program runs. A failure to start is
+/// reported on the console and the program carries on without a log file.
+pub fn start() -> Option<LoggerHandle> {
+    let mut level = default_level();
+    let mut problems = Vec::new();
+    match environment_level() {
+        Ok(Some(chosen)) => level = chosen,
+        Ok(None) => {}
+        Err(problem) => problems.push(problem),
+    }
+    match command_line_level() {
+        Ok(Some(chosen)) => level = chosen,
+        Ok(None) => {}
+        Err(problem) => problems.push(problem),
+    }
+    let started = log_directory().and_then(|directory| start_writing(level, directory));
+    match started {
+        Ok(handle) => {
+            for problem in &problems {
+                log::warn!("{problem}");
+            }
+            log::info!("Logging at {level} level");
+            Some(handle)
+        }
+        Err(error) => {
+            eprintln!("Akhsia could not write its log file: {error}");
+            for problem in &problems {
+                eprintln!("{problem}");
+            }
+            None
+        }
+    }
+}
+
+/// The arguments after the program name that name files to open. Options, and the value of `--log-level`, are left out.
+pub fn file_arguments() -> Vec<OsString> {
+    file_arguments_from(std::env::args_os().skip(1))
+}
+
+/// The same selection as [`file_arguments`], for the arguments of any launch, such as one forwarded from a second copy.
+pub fn file_arguments_from(args: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
+    let mut files = Vec::new();
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        if arg == LEVEL_OPTION {
+            args.next();
+        } else if !arg.to_string_lossy().starts_with('-') {
+            files.push(arg);
+        }
+    }
+    files
+}
+
+fn environment_level() -> Result<Option<LevelFilter>, String> {
+    match std::env::var(LEVEL_VARIABLE) {
+        Ok(value) => parse_level(&value)
+            .map(Some)
+            .ok_or_else(|| unknown_level(&value, LEVEL_VARIABLE)),
+        Err(_) => Ok(None),
+    }
+}
+
+fn command_line_level() -> Result<Option<LevelFilter>, String> {
+    let mut args = std::env::args_os().skip(1);
+    while let Some(arg) = args.next() {
+        if arg != LEVEL_OPTION {
+            continue;
+        }
+        let Some(value) = args.next() else {
+            return Err(format!("{LEVEL_OPTION} needs a level: error, warn, info, debug or trace."));
+        };
+        let value = value.to_string_lossy().into_owned();
+        return parse_level(&value)
+            .map(Some)
+            .ok_or_else(|| unknown_level(&value, LEVEL_OPTION));
+    }
+    Ok(None)
+}
+
+/// Accepts the five levels that record something, in any letter case. `off` is refused, since it would switch logging off.
+fn parse_level(value: &str) -> Option<LevelFilter> {
+    match value.trim().parse::<LevelFilter>() {
+        Ok(LevelFilter::Off) | Err(_) => None,
+        Ok(level) => Some(level),
+    }
+}
+
+fn unknown_level(value: &str, source: &str) -> String {
+    format!("\"{value}\" from {source} is not a log level. Use error, warn, info, debug or trace.")
+}
+
+fn start_writing(level: LevelFilter, directory: PathBuf) -> Result<LoggerHandle, String> {
+    let mut logger = Logger::with(LogSpecification::builder().default(level).build())
+        .log_to_file(FileSpec::default().directory(directory).basename("akhsia").suffix("log"))
+        .rotate(
+            Criterion::Size(LOG_FILE_BYTES),
+            Naming::Numbers,
+            Cleanup::KeepLogFiles(KEPT_LOG_FILES),
+        )
+        // Written as each line is logged, so the last lines before a crash or a forced exit are kept.
+        .write_mode(WriteMode::Direct);
+    if cfg!(debug_assertions) {
+        // A debug build run from `cargo run` also shows the log in that terminal.
+        logger = logger.duplicate_to_stderr(Duplicate::All);
+    }
+    logger.start().map_err(|error| error.to_string())
+}
+
+/// The folder for the log file: `logs` beside the program for a portable build, otherwise `logs` in the per-user data
+/// folder.
+fn log_directory() -> Result<PathBuf, String> {
+    if cfg!(feature = "portable_config") {
+        let executable = std::env::current_exe()
+            .map_err(|error| format!("Unable to resolve the executable path: {error}"))?;
+        return executable
+            .parent()
+            .map(|folder| folder.join("logs"))
+            .ok_or_else(|| "Unable to determine the executable directory for the log.".to_owned());
+    }
+    directories::ProjectDirs::from("com", "Akhsia", "Akhsia")
+        .map(|dirs| dirs.data_local_dir().join("logs"))
+        .ok_or_else(|| "Unable to resolve the per-user data directory for the log.".to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn level_names_are_accepted_in_any_case() {
+        assert_eq!(parse_level("TRACE"), Some(LevelFilter::Trace));
+        assert_eq!(parse_level("Debug"), Some(LevelFilter::Debug));
+        assert_eq!(parse_level(" info "), Some(LevelFilter::Info));
+        assert_eq!(parse_level("warn"), Some(LevelFilter::Warn));
+        assert_eq!(parse_level("ERROR"), Some(LevelFilter::Error));
+    }
+
+    #[test]
+    fn values_that_are_not_levels_are_refused() {
+        assert_eq!(parse_level("off"), None);
+        assert_eq!(parse_level("verbose"), None);
+        assert_eq!(parse_level(""), None);
+    }
+}
