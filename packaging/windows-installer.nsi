@@ -81,8 +81,11 @@ ShowUninstDetails nevershow
     ${If} $0 == "0"
       Return
     ${EndIf}
-    MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION "Akhsia is running. Click OK to close it." /SD IDCANCEL IDOK ask_close
-    Abort
+    ; A silent run (for example, the updater's quiet install) has no one to answer, so it closes the program without asking.
+    ${IfNot} ${Silent}
+      MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION "Akhsia is running. Click OK to close it." /SD IDCANCEL IDOK ask_close
+      Abort
+    ${EndIf}
     ask_close:
     ; This copy of the program shares its data folder, and so its running instance, with no other copy, so only the one
     ; that is running from this folder is asked.
