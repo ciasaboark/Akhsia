@@ -2053,6 +2053,7 @@ impl SimpleComponent for AppModel {
         // The shell sits in an overlay, so that cards can slide in over the whole window.
         let window_overlay = gtk::Overlay::new();
         window_overlay.set_child(Some(model.shell.widget()));
+        crate::ui::notifications::install(&window_overlay);
         match crate::assistant::service::current() {
             Some(assistant) => {
                 let input = sender.input_sender().clone();

@@ -29,6 +29,7 @@ mod report_attachments_window;
 mod menu_bar;
 pub(crate) mod missing_connection_dialog;
 mod new_report_dialog;
+pub(crate) mod notifications;
 mod preferences_search;
 mod preferences_window;
 mod prompt_editor;
