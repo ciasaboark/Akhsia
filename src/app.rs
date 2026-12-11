@@ -2127,6 +2127,7 @@ impl SimpleComponent for AppModel {
         }
 
         model.offer_analytics(&root, &window_overlay, sender.input_sender());
+        crate::ui::notifications::samples::show_later(&root);
         crate::analytics::startup_ready();
         ComponentParts { model, widgets }
     }

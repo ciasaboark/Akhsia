@@ -14,6 +14,7 @@
 //! there from another thread.
 
 mod card;
+pub(crate) mod samples;
 mod system;
 
 use std::cell::RefCell;
@@ -174,18 +175,30 @@ pub(crate) fn install(overlay: &gtk::Overlay) {
 
 /// Shows a notification, and returns its id.
 pub(crate) fn show(mut notice: Notice) -> String {
-    let id = notice.id.take().unwrap_or_else(|| {
-        CENTER.with_borrow_mut(|center| {
-            center.next_id += 1;
-            format!("notice-{}", center.next_id)
-        })
-    });
+    let id = take_id(&mut notice);
     if system::available() {
         system::send(&id, &notice);
     } else {
         show_in_window(id.clone(), notice);
     }
     id
+}
+
+/// Shows a notification as a card in the main window, whatever service the desktop has, and returns its id.
+fn show_card(mut notice: Notice) -> String {
+    let id = take_id(&mut notice);
+    show_in_window(id.clone(), notice);
+    id
+}
+
+/// The notification's own id, or a new one.
+fn take_id(notice: &mut Notice) -> String {
+    notice.id.take().unwrap_or_else(|| {
+        CENTER.with_borrow_mut(|center| {
+            center.next_id += 1;
+            format!("notice-{}", center.next_id)
+        })
+    })
 }
 
 /// Shows a notification from any thread. `build` runs on the main thread, so the notification's actions may hold
