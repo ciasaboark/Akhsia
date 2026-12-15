@@ -45,10 +45,59 @@ pub(crate) struct AppSettings {
     pub(crate) colors: ColorSettings,
     /// Crash reports and other analytics, which the user has to turn on.
     pub(crate) analytics: AnalyticsSettings,
+    /// Whether to look for newer versions, and what to do when one is found.
+    pub(crate) updates: UpdateSettings,
     /// How the windows were left.
     pub(crate) window: WindowSettings,
     /// Stores the saved DSN-less connection definitions.
     pub(crate) connection_profiles: Vec<ConnectionProfile>,
+}
+
+/// What to do when a newer version is found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum UpdateAction {
+    /// Look for updates only when the user asks; say nothing about what is found.
+    Ignore,
+    /// Tell the user that a newer version is available.
+    Notify,
+    /// Download the newer version and install it.
+    Install,
+}
+
+impl UpdateAction {
+    /// The action when the user has not chosen one. A portable copy cannot be updated without the user's say-so, so it
+    /// only notifies; an installed copy installs.
+    pub(crate) fn build_default() -> Self {
+        if cfg!(feature = "portable_config") {
+            Self::Notify
+        } else {
+            Self::Install
+        }
+    }
+}
+
+/// Update checks. Nothing is downloaded or installed unless the action allows it.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default)]
+pub(crate) struct UpdateSettings {
+    /// Whether the program looks for a newer version when it starts.
+    pub(crate) check_at_startup: bool,
+    /// The chosen action. None means the default for this build, which is shown until the user chooses.
+    pub(crate) when_available: Option<UpdateAction>,
+}
+
+impl UpdateSettings {
+    /// The action in effect: the chosen one, or the build's default.
+    pub(crate) fn action(&self) -> UpdateAction {
+        self.when_available.unwrap_or_else(UpdateAction::build_default)
+    }
+}
+
+impl Default for UpdateSettings {
+    fn default() -> Self {
+        Self { check_at_startup: true, when_available: None }
+    }
 }
 
 /// How the windows were left, to put them back the same at the next start.
@@ -119,6 +168,7 @@ impl Default for AppSettings {
             export_dialog: ExportDialogSettings::default(),
             colors: ColorSettings::default(),
             analytics: AnalyticsSettings::default(),
+            updates: UpdateSettings::default(),
             window: WindowSettings::default(),
             connection_profiles: Vec::new(),
         }
@@ -819,6 +869,16 @@ fn get_preference_value(settings: &AppSettings, key: &str) -> Option<PreferenceV
         "scheduler.start_at_login" => {
             Some(PreferenceValue::Bool(settings.scheduler.start_at_login))
         }
+        "updates.check_at_startup" => Some(PreferenceValue::Bool(settings.updates.check_at_startup)),
+        "updates.when_available" => Some(PreferenceValue::String(
+            match settings.updates.when_available {
+                None => "default",
+                Some(UpdateAction::Ignore) => "ignore",
+                Some(UpdateAction::Notify) => "notify",
+                Some(UpdateAction::Install) => "install",
+            }
+            .to_owned(),
+        )),
         "analytics.enabled" => Some(PreferenceValue::Bool(settings.analytics.enabled)),
         "analytics.prompt_shown" => Some(PreferenceValue::Bool(settings.analytics.prompt_shown)),
         "analytics.tracking_id" => Some(PreferenceValue::String(settings.analytics.tracking_id.clone())),
@@ -922,6 +982,20 @@ fn apply_preference_value(
         }
         ("scheduler.start_at_login", PreferenceValue::Bool(value)) => {
             settings.scheduler.start_at_login = value;
+            Ok(())
+        }
+        ("updates.check_at_startup", PreferenceValue::Bool(value)) => {
+            settings.updates.check_at_startup = value;
+            Ok(())
+        }
+        ("updates.when_available", PreferenceValue::String(value)) => {
+            settings.updates.when_available = match value.as_str() {
+                "default" => None,
+                "ignore" => Some(UpdateAction::Ignore),
+                "notify" => Some(UpdateAction::Notify),
+                "install" => Some(UpdateAction::Install),
+                _ => return Err(String::from("That is not an update choice.")),
+            };
             Ok(())
         }
         ("analytics.enabled", PreferenceValue::Bool(value)) => {
@@ -1263,6 +1337,7 @@ fn read_legacy_settings_file(path: &Path) -> Result<AppSettings, String> {
         export_dialog: ExportDialogSettings::default(),
         colors: ColorSettings::default(),
         analytics: AnalyticsSettings::default(),
+        updates: UpdateSettings::default(),
         window: WindowSettings::default(),
         connection_profiles: settings.connection_profiles,
     })
@@ -1438,11 +1513,39 @@ mod tests {
     use super::{
         AppSettings, ColorPickerTab, ColorSettings, ColorSpaceSetting, ExportDialogSettings,
         ExportFormat, ExportPanelSettings, ExportSettingValue, NullDisplayMode, PreferenceStore,
-        PreferenceValue, SavedColor, TableMinimapMode, TextStyleConfig,
+        PreferenceValue, SavedColor, TableMinimapMode, TextStyleConfig, UpdateAction,
         resolve_assistant_attach_dir, resolve_export_dialog_initial_dir,
     };
     use std::fs;
     use std::path::Path;
+
+    /// The Updates choices: the startup check is on, the action is the build's default until chosen, and a choice made
+    /// is stored and can be returned to the default. Anything else is refused.
+    #[test]
+    fn update_choices_default_per_build_and_round_trip() {
+        let settings = AppSettings::default();
+        assert!(settings.updates.check_at_startup);
+        assert_eq!(settings.updates.when_available, None);
+        let expected = if cfg!(feature = "portable_config") { UpdateAction::Notify } else { UpdateAction::Install };
+        assert_eq!(settings.updates.action(), expected);
+
+        let (chosen, _) =
+            super::with_preference_json(&settings, "updates.when_available", &serde_json::json!("ignore")).unwrap();
+        assert_eq!(chosen.updates.when_available, Some(UpdateAction::Ignore));
+        // In the preferences file an unset choice is null; the typed setter accepts "default" for the same thing.
+        let (back, _) =
+            super::with_preference_json(&chosen, "updates.when_available", &serde_json::Value::Null).unwrap();
+        assert_eq!(back.updates.when_available, None);
+        let mut typed = chosen.clone();
+        super::apply_preference_value(&mut typed, "updates.when_available", PreferenceValue::String("default".into()))
+            .unwrap();
+        assert_eq!(typed.updates.when_available, None);
+
+        let (off, _) =
+            super::with_preference_json(&settings, "updates.check_at_startup", &serde_json::json!(false)).unwrap();
+        assert!(!off.updates.check_at_startup);
+        assert!(super::with_preference_json(&settings, "updates.when_available", &serde_json::json!("sometimes")).is_err());
+    }
 
     /// Returns a unique preferences path in the system temp directory.
     fn temp_preferences_path(test_name: &str) -> std::path::PathBuf {

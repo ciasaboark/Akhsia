@@ -1,5 +1,9 @@
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::mpsc;
+use std::time::Duration;
+
+use crate::app_update::{self, CheckOutcome};
 
 use adw::prelude::*;
 use relm4::gtk;
@@ -131,6 +135,8 @@ fn build_sections(
         // Reports that run by themselves.
         Section { page: build_scheduler_page(settings, on_change), separator_above: true },
         Section { page: build_notifications_page(settings, on_change), separator_above: false },
+        // Finding and installing newer versions.
+        Section { page: build_updates_page(settings, on_change), separator_above: true },
         // What leaves the computer.
         Section { page: build_analytics_page(settings, on_change), separator_above: true },
     ]);
@@ -957,6 +963,176 @@ fn build_analytics_page(settings: &AppSettings, on_change: &OnChange) -> adw::Pr
     page
 }
 
+/// Builds the Updates page: a check that the user can start at any time, the startup check, and what to do when a newer
+/// version is found. The status card under the header only appears once a check has been made.
+fn build_updates_page(settings: &AppSettings, on_change: &OnChange) -> adw::PreferencesPage {
+    let page = adw::PreferencesPage::builder()
+        .title("Updates")
+        .icon_name("software-update-available-symbolic")
+        .build();
+    let group = adw::PreferencesGroup::builder().title("Updates").build();
+    let check_button = gtk::Button::with_label("Check now");
+    check_button.set_valign(gtk::Align::Center);
+    group.set_header_suffix(Some(&check_button));
+
+    let status = UpdateStatus::new();
+    group.add(&status.row);
+    group.add(&switch_row(
+        "Check for new versions at startup",
+        "updates.check_at_startup",
+        settings.updates.check_at_startup,
+        on_change,
+    ));
+    group.add(&update_action_row(settings, on_change));
+    page.add(&group);
+
+    let install_status = status.clone();
+    status.install.connect_clicked(move |_| install_status.install_now());
+    check_button.connect_clicked(move |_| status.check_now());
+    page
+}
+
+/// The choices for when a newer version is found, in the order of the dropdown.
+const UPDATE_CHOICES: [(&str, &str); 3] = [
+    ("ignore", "Do nothing"),
+    ("notify", "Notify"),
+    ("install", "Download and install"),
+];
+
+/// The dropdown for what to do when a newer version is found. Until the user chooses, it shows the build's default.
+fn update_action_row(settings: &AppSettings, on_change: &OnChange) -> adw::ComboRow {
+    let labels: Vec<&str> = UPDATE_CHOICES.iter().map(|(_, label)| *label).collect();
+    let row = adw::ComboRow::builder()
+        .title("When updates are available")
+        .model(&gtk::StringList::new(&labels))
+        .build();
+    let selected = match settings.updates.action() {
+        crate::app_settings::UpdateAction::Ignore => 0,
+        crate::app_settings::UpdateAction::Notify => 1,
+        crate::app_settings::UpdateAction::Install => 2,
+    };
+    row.set_selected(selected);
+    if settings.updates.when_available.is_none() {
+        row.set_subtitle(&format!("Default for this build: {}", labels[selected as usize]));
+    }
+    let on_change = on_change.clone();
+    row.connect_selected_notify(move |row| {
+        if let Some((id, _)) = UPDATE_CHOICES.get(row.selected() as usize) {
+            on_change("updates.when_available".to_string(), PreferenceValue::String((*id).to_string()));
+        }
+        row.set_subtitle("");
+    });
+    row
+}
+
+/// The status card of the Updates page: what the last check found, or what is being installed.
+#[derive(Clone)]
+struct UpdateStatus {
+    row: adw::ActionRow,
+    icon: gtk::Image,
+    spinner: gtk::Spinner,
+    changelog: gtk::Button,
+    install: gtk::Button,
+}
+
+impl UpdateStatus {
+    fn new() -> Self {
+        let row = adw::ActionRow::builder().title("").visible(false).build();
+        let icon = gtk::Image::new();
+        let spinner = gtk::Spinner::new();
+        spinner.set_visible(false);
+        let changelog = gtk::Button::builder().label("View changelog").valign(gtk::Align::Center).build();
+        changelog.connect_clicked(|_| crate::app_update::open_changelog());
+        let install = gtk::Button::builder().label("Download and install").valign(gtk::Align::Center).build();
+        install.add_css_class("suggested-action");
+        row.add_prefix(&icon);
+        row.add_prefix(&spinner);
+        row.add_suffix(&changelog);
+        row.add_suffix(&install);
+        Self { row, icon, spinner, changelog, install }
+    }
+
+    fn checking(&self, title: &str) {
+        self.row.set_visible(true);
+        self.row.set_title(title);
+        self.icon.set_visible(false);
+        self.spinner.set_visible(true);
+        self.spinner.start();
+        self.changelog.set_visible(false);
+        self.install.set_visible(false);
+    }
+
+    fn settle(&self) {
+        self.spinner.stop();
+        self.spinner.set_visible(false);
+        self.icon.set_visible(true);
+    }
+
+    fn show(&self, outcome: CheckOutcome) {
+        match outcome {
+            CheckOutcome::UpToDate => {
+                self.settle();
+                self.row.set_title("Akhsia is up to date");
+                self.icon.set_icon_name(Some("emblem-ok-symbolic"));
+                self.changelog.set_visible(false);
+                self.install.set_visible(false);
+            }
+            CheckOutcome::Available(version) => {
+                self.settle();
+                self.row.set_title(&format!("Version {version} is released"));
+                self.icon.set_icon_name(Some("software-update-available-symbolic"));
+                self.changelog.set_visible(true);
+                self.install.set_visible(true);
+            }
+            CheckOutcome::Failed(message) => self.failed(&format!("Error checking for updates: {message}")),
+        }
+    }
+
+    fn failed(&self, text: &str) {
+        self.settle();
+        self.row.set_title(text);
+        self.icon.set_icon_name(Some("dialog-warning-symbolic"));
+        self.changelog.set_visible(false);
+        self.install.set_visible(false);
+    }
+
+    /// Runs a check now, whatever the startup setting, and shows what it finds.
+    fn check_now(&self) {
+        self.checking("Checking for updates...");
+        let (sender, receiver) = mpsc::channel();
+        app_update::check_now(move |outcome| {
+            let _ = sender.send(outcome);
+        });
+        let status = self.clone();
+        poll_outcomes(receiver, move |outcome| status.show(outcome));
+    }
+
+    /// Downloads and installs the newer version. The program exits when the install starts, so only a failure is shown.
+    fn install_now(&self) {
+        self.checking("Downloading and installing...");
+        let (sender, receiver) = mpsc::channel();
+        app_update::install_now(move |outcome| {
+            let _ = sender.send(outcome);
+        });
+        let status = self.clone();
+        poll_outcomes(receiver, move |outcome| match outcome {
+            CheckOutcome::Failed(message) => status.failed(&format!("Error installing the update: {message}")),
+            other => status.show(other),
+        });
+    }
+}
+
+/// Calls `apply` with each outcome that arrives, on the main thread, until the check has finished.
+fn poll_outcomes(receiver: mpsc::Receiver<CheckOutcome>, apply: impl Fn(CheckOutcome) + 'static) {
+    gtk::glib::timeout_add_local(Duration::from_millis(100), move || loop {
+        match receiver.try_recv() {
+            Ok(outcome) => apply(outcome),
+            Err(mpsc::TryRecvError::Empty) => return gtk::glib::ControlFlow::Continue,
+            Err(mpsc::TryRecvError::Disconnected) => return gtk::glib::ControlFlow::Break,
+        }
+    });
+}
+
 /// Builds the row that shows the analytics ID and has the button that makes a new one.
 fn analytics_id_row(tracking_id: &str, on_change: &OnChange) -> adw::ActionRow {
     let row = adw::ActionRow::builder()
@@ -1036,8 +1212,8 @@ mod tests {
             expected_titles.push("Appearance");
             expected_separators.push(false);
         }
-        expected_titles.extend(["Scheduler", "Notifications", "Analytics"]);
-        expected_separators.extend([true, false, true]);
+        expected_titles.extend(["Scheduler", "Notifications", "Updates", "Analytics"]);
+        expected_separators.extend([true, false, true, true]);
         assert_eq!(titles, expected_titles);
         let separators: Vec<bool> = sections.iter().map(|section| section.separator_above).collect();
         assert_eq!(separators, expected_separators, "a separator starts each group but the first");

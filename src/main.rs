@@ -8,6 +8,7 @@ use akhsia_core::{akh_wrapper, thumbnail};
 mod app;
 mod app_settings;
 mod app_update;
+mod portable_update;
 mod appimage_desktop_integration;
 mod application_database;
 mod application_services;
@@ -108,6 +109,24 @@ fn handle_forwarded_launch(request: single_instance::Request) {
     }
 }
 
+/// The marker the update helper waits for, when this copy was started by it.
+static UPDATE_MARKER: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Tells the update helper that this copy has finished starting. Does nothing when no helper is waiting.
+pub(crate) fn signal_update_ready() {
+    if let Some(marker) = UPDATE_MARKER.get() {
+        if let Err(error) = std::fs::write(marker, "started") {
+            log::warn!("Unable to write the update start marker: {error}");
+        }
+    }
+}
+
+/// The file the update helper expects this copy to write once it has started. The helper gives the path in an
+/// environment variable, because a path among the arguments would be read as a file to open.
+fn update_marker_argument() -> Option<std::path::PathBuf> {
+    std::env::var_os("AKHSIA_UPDATE_MARKER").map(std::path::PathBuf::from)
+}
+
 /// Makes the first launch for this data directory the running instance. A later launch hands its files to that
 /// instance and ends here, instead of starting a second copy that would fail on the application database.
 fn claim_single_instance() -> Option<single_instance::Instance> {
@@ -150,6 +169,9 @@ fn main() {
     let _single_instance = claim_single_instance();
     // Only the copy that keeps running writes the log, so that two copies never rotate the same file.
     let _log_handle = logging::start();
+    // A portable update that was interrupted is undone before anything reads the program files.
+    #[cfg(all(windows, feature = "portable_config"))]
+    portable_update::recover_interrupted_update();
     // Reporting starts first, if the user allowed it, so that a crash while starting is reported too.
     analytics::mark_started();
     let settings = app_settings::PreferenceStore::open_or_default().settings().clone();
@@ -191,9 +213,13 @@ fn main() {
     }
     let gtk_application = relm4::main_application();
     APPLICATION_READY.store(true, std::sync::atomic::Ordering::SeqCst);
+    // NON_UNIQUE: the single-instance claim above decides which copy runs. GLib's own check looks up the name on the
+    // session bus, and on Windows a bus left behind by an earlier copy answers for a primary that is gone. A new copy
+    // would then wait on it forever, with no window.
     gtk_application.set_flags(
         relm4::gtk::gio::ApplicationFlags::HANDLES_OPEN
-            | relm4::gtk::gio::ApplicationFlags::HANDLES_COMMAND_LINE,
+            | relm4::gtk::gio::ApplicationFlags::HANDLES_COMMAND_LINE
+            | relm4::gtk::gio::ApplicationFlags::NON_UNIQUE,
     );
     // Where the desktop has a session manager, GTK hears from it that the user is logging out or the computer is
     // shutting down, and closing the window then does not ask about scheduled reports. Windows has no such manager;
@@ -253,6 +279,11 @@ fn main() {
     });
     icons::register();
     analytics::follow_focus(&relm4::main_application());
+    // The update helper that started this copy waits for the marker. It is written once the database is open, so a copy
+    // that stalls before then is rolled back instead of being left running.
+    if let Some(marker) = update_marker_argument() {
+        let _ = UPDATE_MARKER.set(marker);
+    }
     application.run::<AppModel>(services.clone());
     analytics::finish();
     services.shutdown();

@@ -14,7 +14,6 @@
 //! there from another thread.
 
 mod card;
-pub(crate) mod samples;
 mod system;
 
 use std::cell::RefCell;
@@ -46,6 +45,14 @@ pub(crate) enum NoticeKind {
     Success,
     Warning,
     Error,
+}
+
+/// A progress bar shown under a notification's text: pulsing while the amount is not known, or filled to a fraction
+/// (0.0 to 1.0) once it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum NoticeProgress {
+    Pulsing,
+    Fraction(f64),
 }
 
 /// A button on a notification.
@@ -83,13 +90,29 @@ pub(crate) struct Notice {
     body: Option<String>,
     closable: bool,
     duration: Option<Duration>,
+    progress: Option<NoticeProgress>,
     actions: Vec<NoticeAction>,
 }
 
 impl Notice {
     /// A closable notification that stays until it is closed.
     pub(crate) fn new(kind: NoticeKind, title: impl Into<String>) -> Self {
-        Self { id: None, kind, title: title.into(), body: None, closable: true, duration: None, actions: Vec::new() }
+        Self {
+            id: None,
+            kind,
+            title: title.into(),
+            body: None,
+            closable: true,
+            duration: None,
+            progress: None,
+            actions: Vec::new(),
+        }
+    }
+
+    /// Shows a progress bar under the text. A later notification with the same id changes it in place.
+    pub(crate) fn progress(mut self, progress: NoticeProgress) -> Self {
+        self.progress = Some(progress);
+        self
     }
 
     /// The text under the title.

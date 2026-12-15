@@ -6,7 +6,7 @@ build = "build.rs"
 license = "BSD-3-Clause"
 
 [workspace]
-members = ["crates/akhsia-ai", "crates/akhsia-core", "crates/akhsia-thumbnail-windows"]
+members = ["crates/akhsia-ai", "crates/akhsia-core", "crates/akhsia-thumbnail-windows", "crates/akhsia-updater"]
 
 [features]
 portable_config = []
@@ -29,6 +29,12 @@ cfb = "0.10"
 directories = "6"
 csv = "1"
 croner = "4.0.3"
+# Writes the portable release zip (src/bin/package_windows_portable.rs).
+zip = { version = "7", default-features = false, features = ["deflate"] }
+# Fetches the portable release manifest and zip (src/portable_update.rs).
+ureq = { version = "3.6", features = ["json"] }
+# Verifies the portable zip's minisign signature with the key built into the program (src/portable_update.rs).
+minisign-verify = "0.2.5"
 chrono-tz = "0.10.4"
 chrono = "0.4.45"
 tray-icon = { version = "0.26.1", default-features = false, features = ["ksni"] }

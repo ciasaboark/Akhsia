@@ -55,6 +55,8 @@ impl ApplicationServices {
                     let _ = startup_services
                         .database
                         .set(Arc::new(Mutex::new(database)));
+                    // An update that started this copy is waiting for this, to know the copy has really started.
+                    crate::signal_update_ready();
                     // The update check uses the database, so it starts only now that the database is open.
                     crate::app_update::start_background_check(
                         startup_services.database(),

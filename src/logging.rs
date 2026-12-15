@@ -13,6 +13,8 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 const LEVEL_OPTION: &str = "--log-level";
+/// The option that gives the update helper's start marker. Its value is a path, not a file to open.
+const UPDATE_MARKER_OPTION: &str = "--update-marker";
 const LEVEL_VARIABLE: &str = "AKHSIA_LOG_LEVEL";
 const LOG_FILE_BYTES: u64 = 5 * 1024 * 1024;
 const KEPT_LOG_FILES: usize = 3;
@@ -68,7 +70,8 @@ pub fn file_arguments_from(args: impl IntoIterator<Item = OsString>) -> Vec<OsSt
     let mut files = Vec::new();
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
-        if arg == LEVEL_OPTION {
+        // The value of an option is not a file. The update helper's marker path is one of these values.
+        if arg == LEVEL_OPTION || arg == UPDATE_MARKER_OPTION {
             args.next();
         } else if !arg.to_string_lossy().starts_with('-') {
             files.push(arg);
@@ -151,6 +154,12 @@ fn log_directory() -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_update_marker_path_is_not_a_file_to_open() {
+        let args = ["--update-marker", r"C:\Akhsia\update-start.marker", "report.akh"].map(OsString::from);
+        assert_eq!(file_arguments_from(args), vec![OsString::from("report.akh")]);
+    }
 
     #[test]
     fn level_names_are_accepted_in_any_case() {

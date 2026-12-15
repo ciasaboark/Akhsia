@@ -22,14 +22,51 @@
 //!
 //! `AKHSIA_UPDATE_URL` replaces the release server's address. It exists for testing against a local server.
 
-use std::sync::Arc;
+use std::cell::Cell;
+use std::sync::OnceLock;
+use std::time::Duration;
 
 use cargo_packager_updater::{Config, Update, UpdateFormat, UpdaterBuilder, semver::Version, url::Url};
-use relm4::tokio::{runtime::Handle, sync::Mutex};
+use relm4::tokio::runtime::Handle;
 use sha2::{Digest, Sha256};
 
-use crate::application_database::ApplicationDatabase;
+use crate::app_settings::UpdateAction;
 use crate::application_database::updates::ATTEMPT_LIMIT;
+use crate::application_services::SharedDatabase;
+use crate::ui::notifications::{self, Notice, NoticeAction, NoticeKind, NoticeProgress};
+
+/// How long the "Checking for updates" notice shows before the check starts, so that it can be seen. It applies to
+/// every check, startup and Check now alike.
+const CHECK_DELAY: Duration = Duration::from_secs(2);
+
+/// How long after startup the "Checking for updates" notice appears, so the window is up and settled first.
+const NOTICE_DELAY_SECONDS: u32 = 3;
+
+/// The notification shown while the startup check runs. It is taken down when the check ends.
+const CHECK_ID: &str = "update-check";
+/// The notification offering a release that was found but not installed.
+const AVAILABLE_ID: &str = "update-available";
+/// The notification that shows the download of a release, and its progress.
+const DOWNLOAD_ID: &str = "update-download";
+/// Progress is shown every this many bytes, so the stack is not redrawn for every chunk of a download.
+const PROGRESS_STEP: u64 = 1024 * 1024;
+/// The version being installed, while its install runs. A failure is reported only when this is set, so a check that
+/// found nothing to install and then failed is only logged.
+static PENDING_INSTALL: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// What a check found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CheckOutcome {
+    /// This copy is the newest release.
+    UpToDate,
+    /// A newer release exists, with this version.
+    Available(String),
+    /// The check could not be completed, and the reason.
+    Failed(String),
+}
+
+/// The database and runtime that the checks use. Set once, when the database opens at startup.
+static CONTEXT: OnceLock<(SharedDatabase, Handle)> = OnceLock::new();
 
 /// The public key that release files are signed with, as cargo-packager writes it (base64 of the minisign file).
 const UPDATE_PUBLIC_KEY: &str = include_str!("../packaging/update/akhsia-update.pub");
@@ -83,20 +120,101 @@ pub fn start_background_check(database: crate::application_services::SharedDatab
         log::info!("Update check skipped: this is a debug build");
         return;
     }
-    match PackageSource::detect() {
-        source @ (PackageSource::AppImage | PackageSource::NsisSetup) => {
-            spawn("update-install", move || check_and_install(source, &database, &runtime));
+    // Nothing runs at startup when the user has turned the check off, or has chosen to ignore updates.
+    let settings = crate::app_settings::PreferenceStore::open_or_default().settings().updates.clone();
+    if !settings.check_at_startup {
+        log::info!("Update check at startup is turned off");
+        return;
+    }
+    let action = settings.action();
+    if action == UpdateAction::Ignore {
+        return;
+    }
+    let _ = CONTEXT.set((database.clone(), runtime.clone()));
+    // The notice waits until the window has been up for a few seconds. The check then starts after CHECK_DELAY, so the
+    // notice is on screen before anything runs.
+    relm4::gtk::glib::timeout_add_seconds_local_once(NOTICE_DELAY_SECONDS, move || {
+        announce_checking();
+        match PackageSource::detect() {
+            source @ (PackageSource::AppImage | PackageSource::NsisSetup) => {
+                spawn("update-install", move || check_and_install(source, &database, &runtime, action));
+            }
+            PackageSource::Portable => {
+                spawn("update-portable", move || {
+                    crate::portable_update::check_and_install(&database, &runtime, action).map_err(Into::into)
+                });
+            }
+            PackageSource::Other => {}
         }
-        PackageSource::Portable => spawn("update-check", check_only),
-        PackageSource::Other => {}
+    });
+}
+
+/// Looks for a newer version now, whatever the startup setting. Reports the result through `on_done`, on the thread the
+/// check ran on. Nothing is installed.
+pub fn check_now(on_done: impl FnOnce(CheckOutcome) + Send + 'static) {
+    announce_checking();
+    let spawned = std::thread::Builder::new().name("update-check-now".into()).spawn(move || {
+        std::thread::sleep(CHECK_DELAY);
+        let outcome = match PackageSource::detect() {
+            PackageSource::Portable => match crate::portable_update::available_version() {
+                Ok(Some(version)) => CheckOutcome::Available(version),
+                Ok(None) => CheckOutcome::UpToDate,
+                Err(message) => CheckOutcome::Failed(message),
+            },
+            PackageSource::AppImage | PackageSource::NsisSetup => match latest_update() {
+                Ok(Some(update)) => CheckOutcome::Available(update.version.to_string()),
+                Ok(None) => CheckOutcome::UpToDate,
+                Err(error) => CheckOutcome::Failed(error.to_string()),
+            },
+            PackageSource::Other => CheckOutcome::Failed("Updates are not available for this build.".to_owned()),
+        };
+        end_check();
+        on_done(outcome);
+    });
+    if let Err(error) = spawned {
+        log::warn!("Unable to start the update check: {error}");
+        end_check();
+    }
+}
+
+/// Installs the newest version now, as the user asked from the Updates page. The program exits when the install starts.
+/// The result is reported through `on_done` only when it fails.
+pub fn install_now(on_done: impl FnOnce(CheckOutcome) + Send + 'static) {
+    let Some((database, runtime)) = CONTEXT.get().cloned() else {
+        on_done(CheckOutcome::Failed("The update service has not started.".to_owned()));
+        return;
+    };
+    let spawned = std::thread::Builder::new().name("update-install-now".into()).spawn(move || {
+        let result: Result<(), Box<dyn std::error::Error>> = match PackageSource::detect() {
+            source @ (PackageSource::AppImage | PackageSource::NsisSetup) => {
+                check_and_install(source, &database, &runtime, UpdateAction::Install)
+            }
+            PackageSource::Portable => {
+                crate::portable_update::check_and_install(&database, &runtime, UpdateAction::Install).map_err(Into::into)
+            }
+            PackageSource::Other => Err("Updates are not available for this build.".into()),
+        };
+        if let Err(error) = result {
+            let message = error.to_string();
+            announce_failed(&message);
+            on_done(CheckOutcome::Failed(message));
+        }
+    });
+    if let Err(error) = spawned {
+        log::warn!("Unable to start the update: {error}");
     }
 }
 
 fn spawn(name: &str, check: impl FnOnce() -> Result<(), Box<dyn std::error::Error>> + Send + 'static) {
     let spawned = std::thread::Builder::new().name(name.into()).spawn(move || {
-        if let Err(error) = check() {
-            let message = error.to_string();
-            log::warn!("Update check failed: {message}. {}", explain(&message));
+        std::thread::sleep(CHECK_DELAY);
+        match check() {
+            Ok(()) => end_check(),
+            Err(error) => {
+                let message = error.to_string();
+                log::warn!("Update check failed: {message}. {}", explain(&message));
+                announce_failed(&message);
+            }
         }
     });
     if let Err(error) = spawned {
@@ -140,8 +258,9 @@ fn sha256_hex(bytes: &[u8]) -> String {
 
 fn check_and_install(
     source: PackageSource,
-    database: &crate::application_services::SharedDatabase,
+    database: &SharedDatabase,
     runtime: &Handle,
+    action: UpdateAction,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let Some(update) = latest_update()? else {
         log::info!("Akhsia is up to date");
@@ -158,10 +277,16 @@ fn check_and_install(
         return Ok(());
     }
 
-    let running = env!("CARGO_PKG_VERSION");
     let offered = update.version.to_string();
-    // The signature is checked here, before anything is recorded or run.
-    let bytes = update.download()?;
+    announce_found(&offered, action);
+    if action == UpdateAction::Notify {
+        log::info!("Akhsia {offered} is available; this copy is {}. It was not installed.", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+
+    let running = env!("CARGO_PKG_VERSION");
+    // The signature is checked by the download, before anything is recorded or run.
+    let bytes = update.download_extended(announce_progress(&offered), || {})?;
     let sha256 = sha256_hex(&bytes);
 
     let attempts = runtime.block_on(async {
@@ -178,6 +303,13 @@ fn check_and_install(
         return Ok(());
     }
 
+    // The installer is an NSIS setup, which the user can back out of during the countdown. Other packages install at once.
+    if source == PackageSource::NsisSetup && !wait_before_install(&offered) {
+        log::info!("The install of Akhsia {offered} was cancelled, so it will not run");
+        notifications::dismiss_from_any_thread(DOWNLOAD_ID);
+        return Ok(());
+    }
+
     // Recorded before the installer runs, because installing ends this process.
     runtime.block_on(async {
         database.lock().await.record_update_attempt(running, &offered, &sha256).await
@@ -187,10 +319,205 @@ fn check_and_install(
     Ok(())
 }
 
-fn check_only() -> Result<(), Box<dyn std::error::Error>> {
-    match latest_update()? {
-        Some(update) => log::info!("Akhsia {} is available from {}", update.version, update.download_url),
-        None => log::info!("Akhsia is up to date"),
+/// How long the user has to back out of an installer that is ready to run.
+const INSTALL_DELAY_SECONDS: u32 = 10;
+const COUNTDOWN_WAITING: u8 = 0;
+const COUNTDOWN_CANCELLED: u8 = 1;
+const COUNTDOWN_INSTALL_NOW: u8 = 2;
+static COUNTDOWN: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(COUNTDOWN_WAITING);
+
+/// Shows the countdown before an installer runs. Returns true when it should run: when the countdown ends, or when the
+/// user chooses "Install now". Returns false when the user chooses "Cancel". Runs on the update thread.
+fn wait_before_install(version: &str) -> bool {
+    use std::sync::atomic::Ordering;
+    COUNTDOWN.store(COUNTDOWN_WAITING, Ordering::SeqCst);
+    let shown = version.to_owned();
+    relm4::gtk::glib::MainContext::default().invoke(move || countdown_install(shown, INSTALL_DELAY_SECONDS));
+    let deadline = std::time::Instant::now() + Duration::from_secs(u64::from(INSTALL_DELAY_SECONDS));
+    loop {
+        match COUNTDOWN.load(Ordering::SeqCst) {
+            COUNTDOWN_CANCELLED => return false,
+            COUNTDOWN_INSTALL_NOW => return true,
+            _ => {}
+        }
+        if std::time::Instant::now() >= deadline {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(200));
     }
-    Ok(())
 }
+
+fn countdown_install(version: String, remaining: u32) {
+    use std::sync::atomic::Ordering;
+    if remaining == 0 || COUNTDOWN.load(Ordering::SeqCst) != COUNTDOWN_WAITING {
+        return;
+    }
+    let shown = version.clone();
+    notifications::show_from_any_thread(move || {
+        Notice::new(NoticeKind::Info, format!("Installing Akhsia {shown} in {remaining} seconds"))
+            .body("The download is verified. Cancel to keep the current version.")
+            .id(DOWNLOAD_ID)
+            .action(NoticeAction::new("Cancel", || COUNTDOWN.store(COUNTDOWN_CANCELLED, Ordering::SeqCst)).keeps_open())
+            .action(NoticeAction::new("Install now", || COUNTDOWN.store(COUNTDOWN_INSTALL_NOW, Ordering::SeqCst)).suggested())
+    });
+    relm4::gtk::glib::timeout_add_seconds_local_once(1, move || countdown_install(version, remaining - 1));
+}
+
+/// The changelog page, built from CHANGELOG.md by the documentation site (docs/hooks/changelog.py).
+const CHANGELOG_URL: &str = "https://apps.phobotic.io/akhsia/docs/changelog.html";
+
+/// Opens the changelog.
+pub(crate) fn open_changelog() {
+    if let Err(error) = relm4::gtk::gio::AppInfo::launch_default_for_uri(
+        CHANGELOG_URL,
+        None::<&relm4::gtk::gio::AppLaunchContext>,
+    ) {
+        log::warn!("Unable to open the changelog: {error}");
+    }
+}
+
+fn pending() -> std::sync::MutexGuard<'static, Option<String>> {
+    PENDING_INSTALL.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Shows that a check is running. It is taken down by [`end_check`], [`announce_found`] or [`announce_failed`].
+pub(crate) fn announce_checking() {
+    notifications::show_from_any_thread(|| {
+        Notice::new(NoticeKind::Info, "Checking for updates")
+            .id(CHECK_ID)
+            .not_closable()
+            .progress(NoticeProgress::Pulsing)
+    });
+}
+
+/// Takes down the notification that a check is running. Does nothing if it is gone already.
+pub(crate) fn end_check() {
+    notifications::dismiss_from_any_thread(CHECK_ID);
+}
+
+/// Shows that a newer version was found. With `Notify` it is offered, with a button that installs it. With `Install`
+/// its download is shown, and then its progress, until the install starts the program's exit.
+pub(crate) fn announce_found(version: &str, action: UpdateAction) {
+    end_check();
+    let version = version.to_owned();
+    match action {
+        UpdateAction::Ignore => {}
+        UpdateAction::Notify => notifications::show_from_any_thread(move || {
+            Notice::new(NoticeKind::Info, "Update available")
+                .body(format!("A new version of Akhsia is available. Install version {version} now?"))
+                .id(AVAILABLE_ID)
+                .action(NoticeAction::new("View changelog", open_changelog).keeps_open())
+                .action(NoticeAction::new("Install", || install_now(|_| {})).suggested())
+        }),
+        UpdateAction::Install => {
+            *pending() = Some(version.clone());
+            notifications::show_from_any_thread(move || {
+                Notice::new(NoticeKind::Info, format!("Downloading Akhsia {version}"))
+                    .body("Starting the download.")
+                    .id(DOWNLOAD_ID)
+                    .not_closable()
+                    .progress(NoticeProgress::Pulsing)
+            });
+        }
+    }
+}
+
+/// The progress callback for a download of `version`: it shows the download's size as it grows. Each chunk the
+/// download reads is passed to it, with the total size when the server gives one.
+pub(crate) fn announce_progress(version: &str) -> impl Fn(usize, Option<u64>) {
+    let version = version.to_owned();
+    let received = Cell::new(0u64);
+    let reported = Cell::new(0u64);
+    move |chunk, total| {
+        let now = received.get() + chunk as u64;
+        received.set(now);
+        let finished = total.is_some_and(|total| now >= total);
+        if !finished && now.saturating_sub(reported.get()) < PROGRESS_STEP {
+            return;
+        }
+        reported.set(now);
+        let (body, progress) = match total {
+            Some(total) if total > 0 => (
+                format!("{} of {}", megabytes(now), megabytes(total)),
+                NoticeProgress::Fraction(now as f64 / total as f64),
+            ),
+            _ => (format!("{} downloaded", megabytes(now)), NoticeProgress::Pulsing),
+        };
+        let version = version.clone();
+        notifications::show_from_any_thread(move || {
+            Notice::new(NoticeKind::Info, format!("Downloading Akhsia {version}"))
+                .body(body)
+                .id(DOWNLOAD_ID)
+                .not_closable()
+                .progress(progress)
+        });
+    }
+}
+
+fn megabytes(bytes: u64) -> String {
+    format!("{:.1} MB", bytes as f64 / 1_048_576.0)
+}
+
+/// Reports a failed check or install. Only an install that was announced shows an error; a check that failed before
+/// anything was found is logged alone, so that a missing network does not show a notice at every start.
+/// How many steps an install shows, from the download to the restart.
+const INSTALL_STEPS: usize = 5;
+/// How long the countdown runs before the restart, unless the user asks for it sooner.
+const RESTART_SECONDS: u32 = 10;
+
+/// Shows one step of an install that is not a download, as "Step n of 5".
+pub(crate) fn announce_stage(version: &str, step: usize, text: &'static str) {
+    let version = version.to_owned();
+    notifications::show_from_any_thread(move || {
+        Notice::new(NoticeKind::Info, format!("Installing Akhsia {version}"))
+            .body(format!("Step {step} of {INSTALL_STEPS}: {text}"))
+            .id(DOWNLOAD_ID)
+            .not_closable()
+            .progress(NoticeProgress::Pulsing)
+    });
+}
+
+/// Starts the restart that the installed update needs. It counts down on the notice, and the user can restart at once.
+/// Restarting ends this copy, and the updater then replaces the program files and starts the new version.
+pub(crate) fn announce_restart(version: &str) {
+    let version = version.to_owned();
+    relm4::gtk::glib::MainContext::default().invoke(move || countdown_restart(version, RESTART_SECONDS));
+}
+
+fn countdown_restart(version: String, remaining: u32) {
+    if remaining == 0 {
+        restart_now();
+        return;
+    }
+    let shown = version.clone();
+    notifications::show_from_any_thread(move || {
+        Notice::new(NoticeKind::Success, format!("Akhsia {shown} is installed"))
+            .body(format!("Step {INSTALL_STEPS} of {INSTALL_STEPS}: restarting in {remaining} seconds."))
+            .id(DOWNLOAD_ID)
+            .action(NoticeAction::new("Restart now", restart_now).suggested())
+    });
+    relm4::gtk::glib::timeout_add_seconds_local_once(1, move || countdown_restart(version, remaining - 1));
+}
+
+/// Ends this copy through GTK, so that its session bus connection is closed cleanly. The updater waits for this copy to
+/// exit, then replaces the program files and starts the new version. If GTK has not finished quitting after a few
+/// seconds, the process ends anyway, so the updater is never left waiting.
+fn restart_now() {
+    relm4::gtk::prelude::ApplicationExt::quit(&relm4::main_application());
+    relm4::gtk::glib::timeout_add_seconds_local_once(5, || std::process::exit(0));
+}
+
+pub(crate) fn announce_failed(message: &str) {
+    end_check();
+    let Some(version) = pending().take() else {
+        return;
+    };
+    notifications::dismiss_from_any_thread(DOWNLOAD_ID);
+    let message = message.to_owned();
+    notifications::show_from_any_thread(move || {
+        Notice::new(NoticeKind::Error, format!("Akhsia {version} was not installed"))
+            .body(message)
+            .transient(Duration::from_secs(20))
+    });
+}
+

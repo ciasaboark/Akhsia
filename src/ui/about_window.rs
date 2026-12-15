@@ -10,7 +10,8 @@ use serde::Deserialize;
 use crate::i18n::trc;
 use crate::ui::blueprint::error_dialog::AkhErrorDialog;
 
-const AKHSIA_WEBSITE_URL: &str = "https://docs.phobotic.io/akhsia/";
+/// The Akhsia home page, which the About window and the update notice link to.
+pub(crate) const AKHSIA_WEBSITE_URL: &str = "https://apps.phobotic.io/akhsia/";
 const ABOUT_WINDOW_WIDTH: i32 = 400;
 const ABOUT_WINDOW_HEIGHT: i32 = 640;
 /// The app icon of nightly and alpha builds.

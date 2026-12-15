@@ -15,7 +15,7 @@ use std::rc::Rc;
 
 use relm4::gtk::{self, prelude::*};
 
-use super::{Notice, NoticeKind};
+use super::{Notice, NoticeKind, NoticeProgress};
 
 /// Every card is this wide, so the stack has a straight edge.
 pub(super) const CARD_WIDTH: i32 = 360;
@@ -146,6 +146,9 @@ pub(super) fn build(notice: &Notice, close: Rc<dyn Fn()>) -> Card {
             .build();
         content.append(&label);
     }
+    if let Some(progress) = notice.progress {
+        content.append(&progress_bar(progress, has_actions));
+    }
 
     let actions = has_actions.then(|| {
         let actions = gtk::Box::builder()
@@ -186,6 +189,35 @@ pub(super) fn build(notice: &Notice, close: Rc<dyn Fn()>) -> Card {
     }
     Card { root, actions }
 }
+
+/// The progress bar under a card's text. A pulsing bar moves once every [`PULSE_US`] for as long as the card is shown.
+fn progress_bar(progress: NoticeProgress, has_actions: bool) -> gtk::ProgressBar {
+    let bar = gtk::ProgressBar::builder()
+        .css_classes(["akh-notice-progress"])
+        .margin_start(PADDING)
+        .margin_end(PADDING)
+        .margin_top(10)
+        .margin_bottom(if has_actions { 0 } else { PADDING })
+        .build();
+    match progress {
+        NoticeProgress::Fraction(fraction) => bar.set_fraction(fraction.clamp(0.0, 1.0)),
+        NoticeProgress::Pulsing => {
+            let last_pulse: Cell<Option<i64>> = Cell::new(None);
+            bar.add_tick_callback(move |bar, clock| {
+                let now = clock.frame_time();
+                if last_pulse.get().is_none_or(|last| now - last >= PULSE_US) {
+                    bar.pulse();
+                    last_pulse.set(Some(now));
+                }
+                gtk::glib::ControlFlow::Continue
+            });
+        }
+    }
+    bar
+}
+
+/// The time between the steps of a pulsing progress bar, in microseconds.
+const PULSE_US: i64 = 120_000;
 
 /// The line under the title: the time left for a transient card, which shrinks to the left, and a solid grey line
 /// otherwise. The time stops while the pointer is over the card.
@@ -297,6 +329,23 @@ pub(super) fn install_css(display: &gtk::gdk::Display) {
         .akh-notice.success progressbar.akh-notice-line > trough > progress { background-color: @success_color; }
         .akh-notice.warning progressbar.akh-notice-line > trough > progress { background-color: @warning_color; }
         .akh-notice.error progressbar.akh-notice-line > trough > progress { background-color: @error_color; }
+        progressbar.akh-notice-progress > trough {
+            min-height: 6px;
+            min-width: 0;
+            border: none;
+            border-radius: 3px;
+            box-shadow: none;
+            background-image: none;
+            background-color: alpha(currentColor, 0.15);
+        }
+        progressbar.akh-notice-progress > trough > progress {
+            min-height: 6px;
+            border: none;
+            border-radius: 3px;
+            box-shadow: none;
+            background-image: none;
+            background-color: @accent_bg_color;
+        }
         ",
     );
     gtk::style_context_add_provider_for_display(display, &provider, CSS_PRIORITY);
