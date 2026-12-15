@@ -27,6 +27,9 @@ Impromptu/
 # Auto-generated files.
 src/generated/
 
+# Settings written to the working folder when the per-user path cannot be opened.
+/preferences.json
+
 # Built website (docs/build.sh)
 docs/site/
 __pycache__/
