@@ -82,6 +82,11 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 [target.'cfg(windows)'.dependencies]
 winreg = "0.55"
 
+# Closes inherited file handles in the AppImage relauncher before it runs (close_range), so the old copy's runtime can
+# unmount once the old copy exits.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [build-dependencies]
 serde_json = "1"
 

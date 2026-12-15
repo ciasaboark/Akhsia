@@ -3,7 +3,8 @@
 //! What a copy of the program does depends on how it was installed:
 //!
 //! - An AppImage (`APPIMAGE` is set by the AppImage runtime to the file that is running) is replaced in place. Only an
-//!   AppImage release is accepted.
+//!   AppImage release is accepted. The running copy keeps going from the old file, then counts down to a restart into
+//!   the new one, which the user can put off until the next launch.
 //! - An installed Windows build (the NSIS setup program) downloads the newer setup program and runs it. Only an NSIS
 //!   release is accepted.
 //! - A Windows portable build (the `portable_config` feature) cannot replace itself. It only looks for a newer version
@@ -285,8 +286,14 @@ fn check_and_install(
     }
 
     let running = env!("CARGO_PKG_VERSION");
-    // The signature is checked by the download, before anything is recorded or run.
-    let bytes = update.download_extended(announce_progress(&offered), || {})?;
+    // The signature is checked by the download, before anything is recorded or run. The download calls back once every
+    // byte is in, just before it checks the signature.
+    let verifying = offered.clone();
+    let bytes = update.download_extended(announce_progress(&offered), move || {
+        if source == PackageSource::AppImage {
+            announce_stage(&verifying, 2, APPIMAGE_STEPS, "Verifying signature");
+        }
+    })?;
     let sha256 = sha256_hex(&bytes);
 
     let attempts = runtime.block_on(async {
@@ -300,7 +307,8 @@ fn check_and_install(
         log::warn!(
             "Akhsia {offered} was not installed: {detail}. The download has the SHA-256 {sha256}. It will not be tried again from {running}; a newer release, or a different file under this version, is tried again."
         );
-        return Ok(());
+        // Reported as a failure, as the portable path does, so the download notice gives way to the reason.
+        return Err(format!("Akhsia {offered} was not installed: {detail}").into());
     }
 
     // The installer is an NSIS setup, which the user can back out of during the countdown. Other packages install at once.
@@ -315,7 +323,17 @@ fn check_and_install(
         database.lock().await.record_update_attempt(running, &offered, &sha256).await
     })?;
     log::info!("Installing Akhsia {offered} in place of {running} (attempt {} from {running}, SHA-256 {sha256})", attempts + 1);
+    if source == PackageSource::AppImage {
+        announce_stage(&offered, 3, APPIMAGE_STEPS, "Installing update");
+    }
     update.install(bytes)?;
+    // The installer ends this process on Windows. An AppImage is replaced while this copy keeps running from the old
+    // file, so the new version starts at the restart, or at the next launch if the user puts the restart off.
+    if source == PackageSource::AppImage {
+        log::info!("Akhsia {offered} is installed at {}", std::env::var("APPIMAGE").unwrap_or_default());
+        pending().take();
+        announce_restart(&offered, APPIMAGE_STEPS);
+    }
     Ok(())
 }
 
@@ -458,19 +476,23 @@ fn megabytes(bytes: u64) -> String {
     format!("{:.1} MB", bytes as f64 / 1_048_576.0)
 }
 
-/// Reports a failed check or install. Only an install that was announced shows an error; a check that failed before
-/// anything was found is logged alone, so that a missing network does not show a notice at every start.
-/// How many steps an install shows, from the download to the restart.
-const INSTALL_STEPS: usize = 5;
+/// How many steps a portable install shows: download, verify, extract, install, restart.
+pub(crate) const PORTABLE_STEPS: usize = 5;
+/// How many steps an AppImage install shows: download, verify, install, restart.
+const APPIMAGE_STEPS: usize = 4;
 /// How long the countdown runs before the restart, unless the user asks for it sooner.
 const RESTART_SECONDS: u32 = 10;
+/// Set when the user puts the restart off, which stops the countdown.
+static RESTART_DEFERRED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Set once the restart has begun, so that a second click or the end of the countdown does not start it again.
+static RESTARTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Shows one step of an install that is not a download, as "Step n of 5".
-pub(crate) fn announce_stage(version: &str, step: usize, text: &'static str) {
+/// Shows one step of an install that is not a download, as "Step n of `steps`".
+pub(crate) fn announce_stage(version: &str, step: usize, steps: usize, text: &'static str) {
     let version = version.to_owned();
     notifications::show_from_any_thread(move || {
         Notice::new(NoticeKind::Info, format!("Installing Akhsia {version}"))
-            .body(format!("Step {step} of {INSTALL_STEPS}: {text}"))
+            .body(format!("Step {step} of {steps}: {text}"))
             .id(DOWNLOAD_ID)
             .not_closable()
             .progress(NoticeProgress::Pulsing)
@@ -478,35 +500,157 @@ pub(crate) fn announce_stage(version: &str, step: usize, text: &'static str) {
 }
 
 /// Starts the restart that the installed update needs. It counts down on the notice, and the user can restart at once.
-/// Restarting ends this copy, and the updater then replaces the program files and starts the new version.
-pub(crate) fn announce_restart(version: &str) {
+/// On Windows, restarting ends this copy, and the updater then replaces the program files and starts the new version.
+/// An AppImage is already replaced, so the user may also put the restart off: the new version starts at the next launch.
+pub(crate) fn announce_restart(version: &str, steps: usize) {
     let version = version.to_owned();
-    relm4::gtk::glib::MainContext::default().invoke(move || countdown_restart(version, RESTART_SECONDS));
+    RESTART_DEFERRED.store(false, std::sync::atomic::Ordering::SeqCst);
+    relm4::gtk::glib::MainContext::default().invoke(move || countdown_restart(version, steps, RESTART_SECONDS));
 }
 
-fn countdown_restart(version: String, remaining: u32) {
+fn countdown_restart(version: String, steps: usize, remaining: u32) {
+    if RESTART_DEFERRED.load(std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
     if remaining == 0 {
         restart_now();
         return;
     }
     let shown = version.clone();
+    let can_wait = PackageSource::detect() == PackageSource::AppImage;
     notifications::show_from_any_thread(move || {
-        Notice::new(NoticeKind::Success, format!("Akhsia {shown} is installed"))
-            .body(format!("Step {INSTALL_STEPS} of {INSTALL_STEPS}: restarting in {remaining} seconds."))
-            .id(DOWNLOAD_ID)
-            .action(NoticeAction::new("Restart now", restart_now).suggested())
+        let notice = Notice::new(NoticeKind::Success, format!("Akhsia {shown} is installed"))
+            .body(format!(
+                "Step {steps} of {steps}: restarting in {remaining} {}.",
+                if remaining == 1 { "second" } else { "seconds" }
+            ))
+            .id(DOWNLOAD_ID);
+        let notice = if can_wait {
+            notice.action(NoticeAction::new("Later", || {
+                RESTART_DEFERRED.store(true, std::sync::atomic::Ordering::SeqCst);
+                log::info!("The restart into the new version was put off until the next launch");
+            }))
+        } else {
+            notice
+        };
+        notice.action(NoticeAction::new("Restart now", restart_now).suggested())
     });
-    relm4::gtk::glib::timeout_add_seconds_local_once(1, move || countdown_restart(version, remaining - 1));
+    relm4::gtk::glib::timeout_add_seconds_local_once(1, move || countdown_restart(version, steps, remaining - 1));
 }
 
-/// Ends this copy through GTK, so that its session bus connection is closed cleanly. The updater waits for this copy to
-/// exit, then replaces the program files and starts the new version. If GTK has not finished quitting after a few
-/// seconds, the process ends anyway, so the updater is never left waiting.
+/// Ends this copy through GTK, so that its session bus connection is closed cleanly. On Windows the updater waits for
+/// this copy to exit, then replaces the program files and starts the new version. An AppImage has no updater, so a
+/// relauncher is started first. If GTK has not finished quitting after a few seconds, the process ends anyway, so
+/// nothing is left waiting.
 fn restart_now() {
+    if RESTARTING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    if PackageSource::detect() == PackageSource::AppImage {
+        relaunch_appimage_after_exit();
+    }
     relm4::gtk::prelude::ApplicationExt::quit(&relm4::main_application());
     relm4::gtk::glib::timeout_add_seconds_local_once(5, || std::process::exit(0));
 }
 
+/// How long the relauncher waits for this copy to exit before it gives up, in tenths of a second.
+const RELAUNCH_PATIENCE_TENTHS: u32 = 300;
+
+/// Starts a shell that waits for this process to exit and then runs the AppImage file, which now holds the new version.
+///
+/// The new copy must not start while this one runs: it would find this copy's instance lock, hand its launch to it,
+/// and exit. A child process outlives its parent on Linux, so no double fork is needed. The shell gets its own process
+/// group so that a terminal closing does not take it down, and no standard streams, so it holds nothing open. The
+/// instance lock is not inherited, because Rust opens files close-on-exec.
+///
+/// The AppImage runtime of this copy set variables that point into its mount, which goes away when this copy exits.
+/// Those entries are taken out, and the new copy's runtime sets its own. For the same reason the shell does not start
+/// in this copy's working directory.
+#[cfg(unix)]
+fn relaunch_appimage_after_exit() {
+    use std::os::unix::process::CommandExt;
+    let Some(appimage) = std::env::var_os("APPIMAGE") else {
+        return;
+    };
+    let script = r#"i=0; while kill -0 "$1" 2>/dev/null && [ "$i" -lt "$2" ]; do sleep 0.1; i=$((i+1)); done; exec "$3""#;
+    let mut command = std::process::Command::new("/bin/sh");
+    command
+        .arg("-c")
+        .arg(script)
+        .arg("akhsia-relaunch")
+        .arg(std::process::id().to_string())
+        .arg(RELAUNCH_PATIENCE_TENTHS.to_string())
+        .arg(&appimage)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .process_group(0);
+    // The AppImage's launcher changes into its own mount, and a working directory there would keep the old mount busy
+    // after this copy exits. The relauncher starts where the user launched the program (`OWD`, set by the runtime).
+    let start_in = std::env::var_os("OWD")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(std::path::PathBuf::from)
+        .filter(|dir| dir.is_dir())
+        .unwrap_or_else(|| std::path::PathBuf::from("/"));
+    command.current_dir(start_in);
+    // The AppImage runtime keeps a pipe open in this copy and unmounts once it closes. Handles that are not
+    // close-on-exec would pass it to the relauncher, and on to the new copy, so the old mount would stay until the new
+    // copy exits. Every handle above the standard streams is closed before the shell runs.
+    // SAFETY: the closure runs in the forked child before exec, and only makes system calls that are safe there.
+    unsafe {
+        command.pre_exec(|| {
+            close_inherited_handles();
+            Ok(())
+        });
+    }
+    for name in ["APPDIR", "APPIMAGE", "ARGV0", "OWD"] {
+        command.env_remove(name);
+    }
+    if let Some(appdir) = std::env::var_os("APPDIR").and_then(|dir| dir.into_string().ok()).filter(|dir| !dir.is_empty())
+    {
+        for (name, value) in std::env::vars() {
+            if !value.contains(&appdir) {
+                continue;
+            }
+            let kept: Vec<&str> = value.split(':').filter(|part| !part.starts_with(&appdir)).collect();
+            if kept.iter().all(|part| part.is_empty()) {
+                command.env_remove(&name);
+            } else {
+                command.env(&name, kept.join(":"));
+            }
+        }
+    }
+    match command.spawn() {
+        Ok(child) => log::info!("Started the relauncher (process {}) for {}", child.id(), appimage.to_string_lossy()),
+        Err(error) => log::warn!("Unable to start the relauncher, so the new version starts at the next launch: {error}"),
+    }
+}
+
+/// Closes every file handle from 3 up, in a child between fork and exec. Uses close_range where the kernel has it
+/// (Linux 5.9 and later), and otherwise closes each handle up to the process's limit. Neither allocates.
+#[cfg(unix)]
+fn close_inherited_handles() {
+    // SAFETY: close_range and close only release handles in this (child) process.
+    unsafe {
+        #[cfg(target_os = "linux")]
+        if libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, 0u32) == 0 {
+            return;
+        }
+        let limit = match libc::sysconf(libc::_SC_OPEN_MAX) {
+            limit if limit > 3 => limit.min(65_536) as libc::c_int,
+            _ => 1024,
+        };
+        for handle in 3..limit {
+            libc::close(handle);
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn relaunch_appimage_after_exit() {}
+
+/// Reports a failed check or install. Only an install that was announced shows an error; a check that failed before
+/// anything was found is logged alone, so that a missing network does not show a notice at every start.
 pub(crate) fn announce_failed(message: &str) {
     end_check();
     let Some(version) = pending().take() else {

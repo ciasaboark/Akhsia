@@ -112,7 +112,7 @@ pub fn check_and_install(database: &SharedDatabase, runtime: &Handle, action: Up
 
     let install = install_dir()?;
     let bytes = download(&manifest.url, crate::app_update::announce_progress(&offered_text))?;
-    crate::app_update::announce_stage(&offered_text, 2, "Verifying signature");
+    crate::app_update::announce_stage(&offered_text, 2, crate::app_update::PORTABLE_STEPS, "Verifying signature");
     verify(&bytes, &manifest.signature)?;
     let sha256 = sha256_hex(&bytes);
 
@@ -135,9 +135,9 @@ pub fn check_and_install(database: &SharedDatabase, runtime: &Handle, action: Up
     }
 
     let staging = install.join(STAGING);
-    crate::app_update::announce_stage(&offered_text, 3, "Extracting archive");
+    crate::app_update::announce_stage(&offered_text, 3, crate::app_update::PORTABLE_STEPS, "Extracting archive");
     unpack(&bytes, &staging)?;
-    crate::app_update::announce_stage(&offered_text, 4, "Installing update");
+    crate::app_update::announce_stage(&offered_text, 4, crate::app_update::PORTABLE_STEPS, "Installing update");
     check_with_helper(&install, &staging)?;
 
     runtime
@@ -150,7 +150,7 @@ pub fn check_and_install(database: &SharedDatabase, runtime: &Handle, action: Up
     start_helper(&install, &staging, &offered_text)?;
     // The helper replaces the files once this process has gone. It waits for the restart, which the notice counts down
     // to; nothing else in the program may write to the program files before then.
-    crate::app_update::announce_restart(&offered_text);
+    crate::app_update::announce_restart(&offered_text, crate::app_update::PORTABLE_STEPS);
     Ok(())
 }
 
