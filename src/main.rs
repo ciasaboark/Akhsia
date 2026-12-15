@@ -8,7 +8,6 @@ use akhsia_core::{akh_wrapper, thumbnail};
 mod app;
 mod app_settings;
 mod app_update;
-mod portable_update;
 mod appimage_desktop_integration;
 mod application_database;
 mod application_services;
@@ -171,7 +170,7 @@ fn main() {
     let _log_handle = logging::start();
     // A portable update that was interrupted is undone before anything reads the program files.
     #[cfg(all(windows, feature = "portable_config"))]
-    portable_update::recover_interrupted_update();
+    app_update::recover_interrupted_update();
     // Reporting starts first, if the user allowed it, so that a crash while starting is reported too.
     analytics::mark_started();
     let settings = app_settings::PreferenceStore::open_or_default().settings().clone();

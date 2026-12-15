@@ -21,8 +21,6 @@ path = "src/bin/akhsia_thumbnailer.rs"
 akhsia-ai = { path = "crates/akhsia-ai" }
 akhsia-core = { path = "crates/akhsia-core" }
 async-trait = "0.1"
-# Checks the release server for a newer AppImage and installs it (src/app_update.rs).
-cargo-packager-updater = "0.2.3"
 # Local sockets (a named pipe on Windows, a Unix socket elsewhere): a second launch hands its files to the first.
 interprocess = "2"
 cfb = "0.10"
@@ -31,9 +29,9 @@ csv = "1"
 croner = "4.0.3"
 # Writes the portable release zip (src/bin/package_windows_portable.rs).
 zip = { version = "7", default-features = false, features = ["deflate"] }
-# Fetches the portable release manifest and zip (src/portable_update.rs).
-ureq = { version = "3.6", features = ["json"] }
-# Verifies the portable zip's minisign signature with the key built into the program (src/portable_update.rs).
+# Fetches the release manifest and release files (src/app_update/transfer.rs).
+ureq = "3.6"
+# Verifies each release file's minisign signature with the key built into the program (src/app_update/transfer.rs).
 minisign-verify = "0.2.5"
 chrono-tz = "0.10.4"
 chrono = "0.4.45"
@@ -43,6 +41,8 @@ gettextrs = { package = "gettext-rs", version = "0.7", features = ["gettext-syst
 log = "0.4"
 blake3 = "1"
 sha2 = "0.10"
+# Compares the running version with the release manifest's (src/app_update).
+semver = "1"
 odbc-api = "30.1.0"
 regex = "1"
 pulldown-cmark = { version = "0.13", default-features = false }
