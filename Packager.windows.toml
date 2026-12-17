@@ -1,0 +1,40 @@
+# cargo-packager configuration for the Windows installer.
+#
+# Build it with scripts\build-windows-nsis-x64.bat, which stages the application folder first and then runs:
+#
+#     cargo packager --release --config Packager.windows.toml
+#
+# The file is not named packager.toml, so cargo-packager does not read it by default and Packager.toml (Linux) is
+# unaffected. The shared settings below mirror Packager.toml.
+
+name = "akhsia"
+productName = "Akhsia"
+version = "0.1.1"
+identifier = "io.phobotic.akhsia"
+publisher = "Phobotic"
+authors = ["Jonathan Nelson"]
+description = "Desktop reporting tool for SQL-backed reports."
+homepage = "https://apps.phobotic.io/akhsia/"
+category = "Productivity"
+formats = ["nsis"]
+outDir = "dist"
+
+# The folder that package_windows_portable stages and checks: Akhsia.exe, the thumbnail handler, the GTK runtime,
+# the locale catalogs and the fonts. The installer template installs every file in it, in the same layout.
+binariesDir = "dist/windows-portable/Akhsia"
+
+resources = [
+    { src = "dist/windows-portable/Akhsia", target = "" },
+]
+
+icons = ["packaging/icons/akhsia.ico"]
+
+# cargo-packager needs one main binary. The template does not copy it separately, because it is already in the folder
+# above. The path has no .exe, which is what cargo-packager expects on Windows.
+[[binaries]]
+path = "Akhsia"
+main = true
+
+[nsis]
+template = "packaging/windows-installer.nsi"
+installer-icon = "packaging/icons/akhsia.ico"

@@ -7,6 +7,7 @@
 use akhsia_core::{akh_wrapper, thumbnail};
 mod app;
 mod app_settings;
+mod app_update;
 mod appimage_desktop_integration;
 mod application_database;
 mod application_services;
@@ -30,6 +31,7 @@ mod image_render;
 mod image_support;
 mod import;
 mod locale_format;
+mod logging;
 mod login_start;
 mod odbc_properties;
 mod platform;
@@ -106,6 +108,24 @@ fn handle_forwarded_launch(request: single_instance::Request) {
     }
 }
 
+/// The marker the update helper waits for, when this copy was started by it.
+static UPDATE_MARKER: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Tells the update helper that this copy has finished starting. Does nothing when no helper is waiting.
+pub(crate) fn signal_update_ready() {
+    if let Some(marker) = UPDATE_MARKER.get() {
+        if let Err(error) = std::fs::write(marker, "started") {
+            log::warn!("Unable to write the update start marker: {error}");
+        }
+    }
+}
+
+/// The file the update helper expects this copy to write once it has started. The helper gives the path in an
+/// environment variable, because a path among the arguments would be read as a file to open.
+fn update_marker_argument() -> Option<std::path::PathBuf> {
+    std::env::var_os("AKHSIA_UPDATE_MARKER").map(std::path::PathBuf::from)
+}
+
 /// Makes the first launch for this data directory the running instance. A later launch hands its files to that
 /// instance and ends here, instead of starting a second copy that would fail on the application database.
 fn claim_single_instance() -> Option<single_instance::Instance> {
@@ -118,9 +138,8 @@ fn claim_single_instance() -> Option<single_instance::Instance> {
         Some(single_instance::Request { files: Vec::new(), activate: false, quit: true })
     } else {
         (!autostart).then(|| single_instance::Request {
-            files: std::env::args_os()
-                .skip(1)
-                .filter(|arg| !arg.to_string_lossy().starts_with('-'))
+            files: logging::file_arguments()
+                .into_iter()
                 // Resolves relative names against this launch's folder, and addresses such as file:///.
                 .filter_map(|arg| relm4::gtk::gio::File::for_commandline_arg(arg).path())
                 .collect(),
@@ -147,14 +166,20 @@ fn claim_single_instance() -> Option<single_instance::Instance> {
 fn main() {
     // First of all, so that a launch that only hands its files to the running copy does no other work.
     let _single_instance = claim_single_instance();
+    // Only the copy that keeps running writes the log, so that two copies never rotate the same file.
+    let _log_handle = logging::start();
+    // A portable update that was interrupted is undone before anything reads the program files.
+    #[cfg(all(windows, feature = "portable_config"))]
+    app_update::recover_interrupted_update();
     // Reporting starts first, if the user allowed it, so that a crash while starting is reported too.
     analytics::mark_started();
     let settings = app_settings::PreferenceStore::open_or_default().settings().clone();
     crash_reporting::apply(&settings.analytics);
     analytics::apply(&settings.analytics);
     analytics::settings_snapshot(&settings);
-    // A portable folder can be moved. Registrations the user turned on follow it; nothing new is registered.
-    #[cfg(all(windows, feature = "portable_config"))]
+    // A portable folder can be moved, and a build folder can be deleted. Registrations the user turned on follow this
+    // copy, or are removed when their handler no longer exists; nothing new is registered.
+    #[cfg(windows)]
     windows_integration::repair_registrations();
     if let Err(error) = platform::initialize_runtime() {
         // Report before the alert: the alert waits for the user to close it.
@@ -187,9 +212,13 @@ fn main() {
     }
     let gtk_application = relm4::main_application();
     APPLICATION_READY.store(true, std::sync::atomic::Ordering::SeqCst);
+    // NON_UNIQUE: the single-instance claim above decides which copy runs. GLib's own check looks up the name on the
+    // session bus, and on Windows a bus left behind by an earlier copy answers for a primary that is gone. A new copy
+    // would then wait on it forever, with no window.
     gtk_application.set_flags(
         relm4::gtk::gio::ApplicationFlags::HANDLES_OPEN
-            | relm4::gtk::gio::ApplicationFlags::HANDLES_COMMAND_LINE,
+            | relm4::gtk::gio::ApplicationFlags::HANDLES_COMMAND_LINE
+            | relm4::gtk::gio::ApplicationFlags::NON_UNIQUE,
     );
     // Where the desktop has a session manager, GTK hears from it that the user is logging out or the computer is
     // shutting down, and closing the window then does not ask about scheduled reports. Windows has no such manager;
@@ -203,6 +232,15 @@ fn main() {
         glib::OptionArg::None,
         "Start in the tray or minimized",
         None,
+    );
+    // Read by `logging::start` before GTK runs. It is registered here only so that GTK accepts it.
+    gtk_application.add_main_option(
+        "log-level",
+        0u8.into(),
+        glib::OptionFlags::NONE,
+        glib::OptionArg::String,
+        "Log level: error, warn, info, debug or trace",
+        Some("LEVEL"),
     );
     let services = application_services::ApplicationServices::install(&gtk_application, autostart);
     gtk_application.connect_activate({
@@ -221,12 +259,7 @@ fn main() {
             return glib::ExitCode::SUCCESS;
         }
         application.activate();
-        for argument in command
-            .arguments()
-            .into_iter()
-            .skip(1)
-            .filter(|arg| arg != "--autostart")
-        {
+        for argument in logging::file_arguments_from(command.arguments().into_iter().skip(1)) {
             if let Some(path) = command.create_file_for_arg(argument).path() {
                 DOCUMENT_MESSAGES.send(app::AppInput::OpenReport { path });
             }
@@ -245,6 +278,11 @@ fn main() {
     });
     icons::register();
     analytics::follow_focus(&relm4::main_application());
+    // The update helper that started this copy waits for the marker. It is written once the database is open, so a copy
+    // that stalls before then is rolled back instead of being left running.
+    if let Some(marker) = update_marker_argument() {
+        let _ = UPDATE_MARKER.set(marker);
+    }
     application.run::<AppModel>(services.clone());
     analytics::finish();
     services.shutdown();

@@ -49,7 +49,7 @@ subcommands on its own, so the build stops with `no such command: about` without
 
 ```bash
 cargo install cargo-about --features cli
-cargo install cargo-packager
+cargo install cargo-packager --version 0.11.8 --locked
 ```
 
 ### Distros
@@ -166,8 +166,11 @@ cargo test --bin generate_about_credits
 ### Bundling
 
 ```bash
-cargo packager --formats appimage
+scripts/build-linux-appimage-x64.sh
 ```
+
+The script builds the release binary, then runs
+`cargo packager --release --formats appimage` with `Packager.toml`.
 
 Output is written to:
 
@@ -388,7 +391,7 @@ Explorer shows the ordinary icon.
 - **While developing**, the page appears only in portable builds: `cargo run --features portable_config`, with
   `cargo build --release -p akhsia-thumbnail-windows` so that `akhsia_thumbnail.dll` sits beside the executable.
 - The keys are written in three places that must stay in step: `src/windows_integration.rs`,
-  `packaging/windows.nsi` and the class id in `crates/akhsia-thumbnail-windows`.
+  `packaging/windows-installer.nsi` and the class id in `crates/akhsia-thumbnail-windows`.
 
 Explorer keeps thumbnails it has made. Registering the handler asks it to look again, but a folder that was open
 before may need a refresh (F5). To clear all cached thumbnails, use Disk Cleanup ("Thumbnails").
@@ -432,8 +435,9 @@ The helper checks every staged EXE/DLL's ordinary and delayed imports, rejects
 non-x64 binaries, and requires non-system dependencies beside Akhsia.exe.
 This catches missing dependencies but does not replace clean-machine launch tests.
 
-Install NSIS separately and put `makensis` on PATH. Run
-`scripts\build-windows-nsis-x64.bat` from Windows or
+The installer is built by cargo-packager from `Packager.windows.toml`, using
+`packaging/windows-installer.nsi` as its NSIS template. cargo-packager downloads its NSIS toolset on first use, so
+the first installer build needs internet access. Run `scripts\build-windows-nsis-x64.bat` from Windows or
 `bash scripts/build-windows-nsis-x64.sh` from Git Bash.
 The installer shares runtime validation/resource staging with the portable helper,
 but builds without `portable_config` so installed preferences stay in the user

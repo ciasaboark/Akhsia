@@ -2,22 +2,28 @@
 ; progress window; it installs for the current user without asking for administrator rights, replaces an earlier
 ; version in place, and starts Akhsia when it is done.
 ;
-; It installs the same validated runtime tree that the portable distribution is made of. The version comes from the
-; file that the packager writes beside the file list (AKHSIA_VERSION and AKHSIA_VERSION_NUMERIC).
+; It installs the same validated runtime tree that the portable distribution is made of.
+;
+; This is a template for cargo-packager, which fills in its double-brace placeholders and runs makensis on the result. The
+; files to install and to remove are listed by cargo-packager from the staged folder named in Packager.windows.toml,
+; so this script does not keep its own list. See Packager.windows.toml and scripts\build-windows-nsis-x64.bat.
 Unicode True
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
-!include "..\dist\windows-portable\uninstall-files.nsh"
+!include "nsDialogs.nsh"
+
+!define AKHSIA_VERSION "{{version}}"
 
 Name "Akhsia"
-OutFile "..\dist\Akhsia-setup.exe"
+OutFile "{{out_file}}"
 InstallDir "$LOCALAPPDATA\Programs\Akhsia"
 ; An earlier version is replaced where it is, wherever that was installed.
 InstallDirRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Akhsia" "InstallLocation"
 RequestExecutionLevel user
 
 ; Properties of the setup file itself, as Explorer shows them.
-VIProductVersion "${AKHSIA_VERSION_NUMERIC}"
+; A four-number version, which Windows requires. A prerelease version such as 0.2.0-beta.1 needs this line changed.
+VIProductVersion "{{version}}.0"
 VIAddVersionKey "ProductName" "Akhsia"
 VIAddVersionKey "FileDescription" "Akhsia installer"
 VIAddVersionKey "FileVersion" "${AKHSIA_VERSION}"
@@ -29,15 +35,51 @@ VIAddVersionKey "LegalCopyright" "Licensed under the BSD 3-Clause License"
 ; scaled display, which makes the icon in the header fuzzy. The installer's own windows scale themselves.
 ManifestDPIAware true
 
-; The icon of the installer and of the uninstaller; made by scripts\make-windows-icon.ps1.
-!define MUI_ICON "icons\akhsia.ico"
-!define MUI_UNICON "icons\akhsia.ico"
+; The icon of the installer and of the uninstaller; made by scripts\make-windows-icon.ps1 and set as installer-icon in
+; Packager.windows.toml.
+!define MUI_ICON "{{installer_icon}}"
+!define MUI_UNICON "{{installer_icon}}"
 
 ; One click: the progress page is the only page, and it closes itself when the work is done.
 AutoCloseWindow true
 ShowInstDetails nevershow
 ShowUninstDetails nevershow
 !insertmacro MUI_PAGE_INSTFILES
+; The uninstaller's own page: a checkbox for the application configuration, unchecked by default, and the Uninstall and
+; Cancel buttons. The user has to check the box to remove the configuration. A silent uninstall skips the page and
+; keeps the configuration.
+Var DeleteAppConfig
+Var DeleteAppConfigCheckbox
+
+Function un.ConfirmPageCreate
+  ${If} ${Silent}
+    Abort
+  ${EndIf}
+  nsDialogs::Create 1018
+  Pop $0
+  ${If} $0 == error
+    Abort
+  ${EndIf}
+  ${NSD_CreateLabel} 0 0 100% 24u "Akhsia will be removed from this computer. Your reports and exported files are not touched."
+  Pop $0
+  ${NSD_CreateCheckbox} 0 34u 100% 12u "Also delete application configuration"
+  Pop $DeleteAppConfigCheckbox
+  ${NSD_SetState} $DeleteAppConfigCheckbox ${BST_UNCHECKED}
+  GetDlgItem $0 $HWNDPARENT 1
+  SendMessage $0 0x000C 0 "STR:Uninstall"
+  nsDialogs::Show
+FunctionEnd
+
+Function un.ConfirmPageLeave
+  ${NSD_GetState} $DeleteAppConfigCheckbox $0
+  ${If} $0 == ${BST_CHECKED}
+    StrCpy $DeleteAppConfig "1"
+  ${Else}
+    StrCpy $DeleteAppConfig "0"
+  ${EndIf}
+FunctionEnd
+
+UninstPage custom un.ConfirmPageCreate un.ConfirmPageLeave
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
 
@@ -75,8 +117,11 @@ ShowUninstDetails nevershow
     ${If} $0 == "0"
       Return
     ${EndIf}
-    MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION "Akhsia is running. Click OK to close it." /SD IDCANCEL IDOK ask_close
-    Abort
+    ; A silent run (for example, the updater's quiet install) has no one to answer, so it closes the program without asking.
+    ${IfNot} ${Silent}
+      MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION "Akhsia is running. Click OK to close it." /SD IDCANCEL IDOK ask_close
+      Abort
+    ${EndIf}
     ask_close:
     ; This copy of the program shares its data folder, and so its running instance, with no other copy, so only the one
     ; that is running from this folder is asked.
@@ -129,7 +174,12 @@ Section "Akhsia"
       Delete /REBOOTOK "$INSTDIR\akhsia_thumbnail.dll.old"
     ${EndIf}
   ${EndIf}
-  File /r "..\dist\windows-portable\Akhsia\*"
+  {{#each resources_dirs}}
+  CreateDirectory "$INSTDIR\\{{this}}"
+  {{/each}}
+  {{#each resources}}
+  File /a "/oname={{this}}" "{{@key}}"
+  {{/each}}
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 
   ; The entry in Settings > Apps.
@@ -164,14 +214,14 @@ Section "Akhsia"
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 SectionEnd
 
-; The uninstaller asks one thing: whether to remove the preferences and the data of the application too, which are kept
-; in the user's profile (`%APPDATA%\Akhsia` and `%LOCALAPPDATA%\Akhsia`), apart from the program. The answer is no by
-; default, and in a silent uninstall. What the user made, the reports and exports, is never removed.
+; The preferences and the data of the application, which are kept in the user's profile (`%APPDATA%\Akhsia` and
+; `%LOCALAPPDATA%\Akhsia`), are removed only when the user checked the box on the uninstaller's page. Otherwise, and in a
+; silent uninstall, they are kept. What the user made, the reports and exports, is never removed.
 Section "Uninstall"
-  MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "Also remove your Akhsia preferences, saved connections, scheduled jobs and other application data?$\r$\n$\r$\nYour reports and exported files are not touched." /SD IDNO IDNO keep_user_data
-  RMDir /r "$APPDATA\Akhsia"
-  RMDir /r "$LOCALAPPDATA\Akhsia"
-  keep_user_data:
+  ${If} $DeleteAppConfig == "1"
+    RMDir /r "$APPDATA\Akhsia"
+    RMDir /r "$LOCALAPPDATA\Akhsia"
+  ${EndIf}
   Delete "$SMPROGRAMS\Akhsia.lnk"
   Delete "$DESKTOP\Akhsia.lnk"
   DeleteRegKey HKCU "Software\Classes\Akhsia.Report"
@@ -185,7 +235,11 @@ Section "Uninstall"
   ; Explorer's thumbnail host may still have the handler loaded; finish the removal at the next restart if so.
   Delete /REBOOTOK "$INSTDIR\akhsia_thumbnail.dll"
   Delete /REBOOTOK "$INSTDIR\akhsia_thumbnail.dll.old"
-  !insertmacro AkhsiaDeleteInstalledFiles
+  {{#each resources}}
+  Delete "$INSTDIR\\{{this}}"
+  {{/each}}
   Delete "$INSTDIR\Uninstall.exe"
-  RMDir "$INSTDIR"
+  ; The folders above the files are not in the list, so the install folder is removed with them. It holds only what
+  ; the installer put there: preferences and reports are kept elsewhere, in the user's profile and their own folders.
+  RMDir /r "$INSTDIR"
 SectionEnd

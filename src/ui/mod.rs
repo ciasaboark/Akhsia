@@ -29,6 +29,7 @@ mod report_attachments_window;
 mod menu_bar;
 pub(crate) mod missing_connection_dialog;
 mod new_report_dialog;
+pub(crate) mod notifications;
 mod preferences_search;
 mod preferences_window;
 mod prompt_editor;
@@ -49,7 +50,7 @@ pub(crate) mod workspace;
 
 use crate::state::ReportLayout;
 
-pub(crate) use about_window::show_about_window;
+pub(crate) use about_window::{AKHSIA_WEBSITE_URL, show_about_window};
 pub(crate) use blueprint::manage_connections::odbc_connection_editor::main_panel_odbc_keywords;
 pub(crate) use blueprint::manage_connections::odbc_connection_editor::{ConnectionFieldChoice, connection_field_choices, installed_odbc_drivers};
 pub(crate) use manage_connections::connection_windows_open;

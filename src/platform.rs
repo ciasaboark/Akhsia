@@ -3,6 +3,10 @@
 /// Sets bundled GTK data locations before GLib caches its default search paths.
 /// No environment changes occur after GTK initialization or worker creation.
 pub(crate) fn initialize_runtime() -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    if clears_appimage_theme(std::env::var_os("APPIMAGE").is_some(), std::env::var_os("APPIMAGE_GTK_THEME").is_some()) {
+        relm4::gtk::glib::unsetenv("GTK_THEME");
+    }
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
     let directory = executable
         .parent()
@@ -61,6 +65,16 @@ pub(crate) fn initialize_runtime() -> Result<(), String> {
             .map_err(|error| error.to_string())?;
     }
     Ok(())
+}
+
+/// Whether to remove the `GTK_THEME` that the AppImage's GTK start-up hook (from linuxdeploy-plugin-gtk) sets. The hook
+/// forces GTK's own Adwaita theme, which replaces libadwaita's stylesheet: text on cards turns white and the accent
+/// colour is lost. Without it, the AppImage follows the desktop's light or dark setting as the other builds do. A
+/// person who sets `APPIMAGE_GTK_THEME` chose that theme, and keeps it; the hook does not export that name, so it
+/// reaches Akhsia only when the person set it.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn clears_appimage_theme(in_appimage: bool, theme_chosen: bool) -> bool {
+    in_appimage && !theme_chosen
 }
 
 /// Publishes a complete cache by renaming a uniquely named sibling file. Readers
@@ -380,6 +394,13 @@ mod tests {
             Some(appimage)
         );
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn only_an_appimage_without_a_chosen_theme_loses_gtk_theme() {
+        assert!(super::clears_appimage_theme(true, false));
+        assert!(!super::clears_appimage_theme(true, true), "the person chose the theme");
+        assert!(!super::clears_appimage_theme(false, false), "not an AppImage: GTK_THEME is the person's own");
     }
 
     /// Cache strings quote module filenames, so bundle roots containing quote

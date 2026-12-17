@@ -3,6 +3,8 @@
 #   mkdocs serve -f docs/mkdocs.yml        (live preview)
 site_name: Akhsia Documentation
 site_url: https://apps.phobotic.io/akhsia/docs/
+# Pages are written as name.html, so the changelog is at changelog.html.
+use_directory_urls: false
 site_description: The tutorial and user manual for Akhsia, a desktop application for creating reports from a database.
 docs_dir: pages
 site_dir: site/docs
@@ -62,11 +64,14 @@ markdown_extensions:
 # Keyboard shortcuts are written once, in data/shortcuts.yml, and shown for the system the reader picks.
 hooks:
   - hooks/shortcuts.py
+  # Writes the changelog page from CHANGELOG.md at the top of the repository.
+  - hooks/changelog.py
 
-# Also rebuild when the shortcuts or the hook change. (The pages and the assets under pages/ are watched already.)
+# Also rebuild when the shortcuts, the changelog or the hooks change. (The pages and the assets under pages/ are watched already.)
 watch:
   - data
   - hooks
+  - ../CHANGELOG.md
 
 extra_css:
   - assets/os-switch.css
@@ -176,3 +181,4 @@ nav:
       - Keyboard shortcuts: manual/keyboard-shortcuts.md
   - Installation:
       - install/index.md
+  - Changelog: changelog.md

@@ -117,6 +117,8 @@ impl SimpleComponent for ShellComponent {
 
             #[name(workspace_host)]
             gtk::Box {
+                // Notifications are stacked below the toolbar, beside the top of this area.
+                set_widget_name: crate::ui::notifications::ANCHOR_NAME,
                 set_orientation: gtk::Orientation::Vertical,
                 set_vexpand: true,
                 set_hexpand: true,

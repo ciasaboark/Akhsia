@@ -1,12 +1,12 @@
 [package]
 name = "akhsia"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 build = "build.rs"
 license = "BSD-3-Clause"
 
 [workspace]
-members = ["crates/akhsia-ai", "crates/akhsia-core", "crates/akhsia-thumbnail-windows"]
+members = ["crates/akhsia-ai", "crates/akhsia-core", "crates/akhsia-thumbnail-windows", "crates/akhsia-updater"]
 
 [features]
 portable_config = []
@@ -27,6 +27,12 @@ cfb = "0.10"
 directories = "6"
 csv = "1"
 croner = "4.0.3"
+# Writes the portable release zip (src/bin/package_windows_portable.rs).
+zip = { version = "7", default-features = false, features = ["deflate"] }
+# Fetches the release manifest and release files (src/app_update/transfer.rs).
+ureq = "3.6"
+# Verifies each release file's minisign signature with the key built into the program (src/app_update/transfer.rs).
+minisign-verify = "0.2.5"
 chrono-tz = "0.10.4"
 chrono = "0.4.45"
 tray-icon = { version = "0.26.1", default-features = false, features = ["ksni"] }
@@ -34,6 +40,9 @@ flexi_logger = "0.31"
 gettextrs = { package = "gettext-rs", version = "0.7", features = ["gettext-system"] }
 log = "0.4"
 blake3 = "1"
+sha2 = "0.10"
+# Compares the running version with the release manifest's (src/app_update).
+semver = "1"
 odbc-api = "30.1.0"
 regex = "1"
 pulldown-cmark = { version = "0.13", default-features = false }
@@ -72,6 +81,11 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 # Per-user file type and thumbnail registration, offered by portable Windows builds.
 [target.'cfg(windows)'.dependencies]
 winreg = "0.55"
+
+# Closes inherited file handles in the AppImage relauncher before it runs (close_range), so the old copy's runtime can
+# unmount once the old copy exits.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [build-dependencies]
 serde_json = "1"

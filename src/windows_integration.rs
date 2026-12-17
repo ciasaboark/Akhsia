@@ -1,7 +1,7 @@
 //! Registers Akhsia with Windows for the current user: the `.akh` file type, and the thumbnail handler that makes
 //! Explorer show the preview of a report as the icon of its file.
 //!
-//! The installer does this itself (`packaging/windows.nsi` writes the same keys). A portable copy offers it as two
+//! The installer does this itself (`packaging/windows-installer.nsi` writes the same keys). A portable copy offers it as two
 //! switches in Preferences instead, so that nothing is written to the registry unless the user asks. Everything is
 //! written under `HKCU\Software\Classes`, so no administrator rights are needed, and each switch can be turned off
 //! again.
@@ -230,16 +230,32 @@ pub(crate) fn file_type_enabled() -> bool {
 /// open an old copy, so it is pointed at this one. Nothing is registered that was not already.
 pub(crate) fn repair_registrations() {
     let registry = Registry::user();
-    if let (Some(registered), Some(bundled)) = (registry.thumbnail_dll(), bundled_thumbnail_dll()) {
-        // A registration made before the shadow was asked for gets it too.
-        if registered != bundled || !registry.drop_shadow_requested() {
-            let _ = registry.set_thumbnails(Some(&bundled));
-        }
-    }
+    repair_thumbnail(&registry, bundled_thumbnail_dll());
     if let (Some(command), Ok(executable)) = (registry.file_type_command(), std::env::current_exe()) {
         if registry.file_type_registered() && command != open_command(&executable) {
             let _ = registry.set_file_type(Some(&executable));
         }
+    }
+}
+
+/// Points a registered thumbnail handler at the copy beside this program. Without such a copy (a development build,
+/// for example), a registration is kept only while the handler it names still exists; otherwise Explorer would keep
+/// trying to load a missing DLL, so the registration is removed.
+fn repair_thumbnail(registry: &Registry, bundled: Option<PathBuf>) {
+    let Some(registered) = registry.thumbnail_dll() else {
+        return;
+    };
+    match bundled {
+        // A registration made before the shadow was asked for gets it too.
+        Some(bundled) => {
+            if registered != bundled || !registry.drop_shadow_requested() {
+                let _ = registry.set_thumbnails(Some(&bundled));
+            }
+        }
+        None if !registered.is_file() => {
+            let _ = registry.set_thumbnails(None);
+        }
+        None => {}
     }
 }
 
@@ -301,6 +317,25 @@ mod tests {
         registry.set_thumbnails(Some(Path::new(r"C:\a\akhsia_thumbnail.dll"))).unwrap();
         registry.set_thumbnails(None).unwrap();
         assert_eq!(registry.default_value(r".akh\ShellEx\{00000000-0000-0000-0000-000000000001}").as_deref(), Some("{other}"));
+    }
+
+    #[test]
+    fn a_thumbnail_registration_whose_handler_is_gone_is_removed_when_there_is_no_copy_to_point_at() {
+        let (_scratch, registry) = Scratch::new("stale-thumbnails");
+        let missing = Path::new(r"C:\Akhsia-does-not-exist\akhsia_thumbnail.dll");
+        registry.set_thumbnails(Some(missing)).unwrap();
+        repair_thumbnail(&registry, None);
+        assert_eq!(registry.thumbnail_dll(), None, "a registration to a missing DLL is removed");
+    }
+
+    #[test]
+    fn a_thumbnail_registration_whose_handler_exists_is_kept_when_there_is_no_copy_to_point_at() {
+        let (_scratch, registry) = Scratch::new("kept-thumbnails");
+        let present = std::env::current_exe().unwrap();
+        registry.set_thumbnails(Some(&present)).unwrap();
+        repair_thumbnail(&registry, None);
+        assert_eq!(registry.thumbnail_dll().as_deref(), Some(present.as_path()));
+        registry.set_thumbnails(None).unwrap();
     }
 
     #[test]
