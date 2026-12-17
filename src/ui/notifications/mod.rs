@@ -207,13 +207,6 @@ pub(crate) fn show(mut notice: Notice) -> String {
     id
 }
 
-/// Shows a notification as a card in the main window, whatever service the desktop has, and returns its id.
-fn show_card(mut notice: Notice) -> String {
-    let id = take_id(&mut notice);
-    show_in_window(id.clone(), notice);
-    id
-}
-
 /// The notification's own id, or a new one.
 fn take_id(notice: &mut Notice) -> String {
     notice.id.take().unwrap_or_else(|| {
