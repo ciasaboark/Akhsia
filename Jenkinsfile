@@ -1,7 +1,8 @@
 // Release builds, for release/* branches.
 //
-// The branch is named for the version it releases: release/0.2.0. Anything after a dash is a label for a trial
-// build, such as release/0.2.0-ci-test, and is not part of the version.
+// The branch is named for the version it releases, which must be Cargo.toml's version: release/0.2.0, or a
+// pre-release such as release/2.0.0-alpha.1. Cargo.toml is the only place the version is kept; the packaging scripts
+// give it to cargo-packager.
 //
 // The packages are kept with the build: Akhsia-<version>-linux-amd64.AppImage and the Windows
 // Akhsia-<version>-windows-amd64-portable.zip and -setup.exe.
@@ -33,12 +34,14 @@ pipeline {
                     }
                     properties(jobProperties)
 
-                    def branchVersion = env.BRANCH_NAME.replaceFirst('^release/', '').replaceFirst('-.*$', '')
+                    def branchVersion = env.BRANCH_NAME.replaceFirst('^release/', '')
+                    if (!(branchVersion ==~ /[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?/)) {
+                        error("Name a release branch for its version, such as release/1.2.0 or release/2.0.0-beta.1, not ${env.BRANCH_NAME}.")
+                    }
                     def cargoVersion = versionIn(readFile('Cargo.toml'))
-                    def packagerVersion = versionIn(readFile('Packager.toml'))
-                    echo "Branch ${env.BRANCH_NAME}: Cargo.toml ${cargoVersion}, Packager.toml ${packagerVersion}"
-                    if (branchVersion != cargoVersion || branchVersion != packagerVersion) {
-                        error("The branch is for ${branchVersion}, but Cargo.toml says ${cargoVersion} and Packager.toml says ${packagerVersion}.")
+                    echo "Branch ${env.BRANCH_NAME}: Cargo.toml ${cargoVersion}"
+                    if (branchVersion != cargoVersion) {
+                        error("The branch is for ${branchVersion}, but Cargo.toml says ${cargoVersion}. Set the version in Cargo.toml.")
                     }
                 }
             }
@@ -92,7 +95,7 @@ pipeline {
     }
 }
 
-// The first `version = "..."` line of a TOML file: the package version in Cargo.toml and Packager.toml. Outside the
+// The first `version = "..."` line of a TOML file: the package version in Cargo.toml. Outside the
 // pipeline's CPS transformation, where a closure passed to a Groovy method like String.find does not run as written.
 @NonCPS
 String versionIn(String toml) {
