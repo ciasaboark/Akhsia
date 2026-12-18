@@ -2087,7 +2087,6 @@ impl SimpleComponent for AppModel {
                     &root,
                     &header,
                     &window_overlay,
-                    model.window_tracker.extra_width(),
                     open_settings,
                     attach_folder,
                     placement,
