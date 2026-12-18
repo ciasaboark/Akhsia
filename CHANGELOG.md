@@ -7,6 +7,7 @@ What has changed in each version of Akhsia.
 - Opening the docked AI assistant panel no longer shrinks the main view. The window keeps its size, and the panel's
   width is no longer counted wrongly when the window size is saved.
 - The Show Prompt toolbar button has its own icon.
+- Help › Manual opens the user manual in your web browser.
 
 ## 1.0.0
 

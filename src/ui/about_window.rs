@@ -12,6 +12,8 @@ use crate::ui::blueprint::error_dialog::AkhErrorDialog;
 
 /// The Akhsia home page, which the About window and the update notice link to.
 pub(crate) const AKHSIA_WEBSITE_URL: &str = "https://apps.phobotic.io/akhsia/";
+/// The user manual on the documentation site, which Help › Manual opens.
+const MANUAL_URL: &str = "https://apps.phobotic.io/akhsia/docs/manual/index.html";
 const ABOUT_WINDOW_WIDTH: i32 = 400;
 const ABOUT_WINDOW_HEIGHT: i32 = 640;
 /// The app icon of nightly and alpha builds.
@@ -350,6 +352,18 @@ fn open_website(parent: &gtk::Window) {
             "Unable to open website: {error}",
         );
         show_about_error(parent, &template.replace("{error}", &error.to_string()));
+    }
+}
+
+/// Opens the user manual in the desktop's default web browser. Shows an error over `parent` if it can't.
+pub(crate) fn open_manual(parent: &gtk::Window) {
+    if let Err(error) = gio::AppInfo::launch_default_for_uri(MANUAL_URL, None::<&gio::AppLaunchContext>) {
+        let template = trc("help.error.open_manual", "Unable to open the manual: {error}");
+        AkhErrorDialog::new(&template.replace("{error}", &error.to_string()))
+            .with_title(trc("help.manual.title", "Manual"))
+            .with_subtitle(trc("help.error.subtitle", "The manual could not be opened"))
+            .with_button_label(trc("about.error.close", "Close"))
+            .show_modal(parent);
     }
 }
 
