@@ -37,5 +37,8 @@ __pycache__/
 # Stale output from before the website moved to docs/ (safe to delete)
 doc/site/
 
+# The packager settings with the version filled in (scripts/packager-config.sh), while a package is built.
+/Packager.generated.toml
+
 # Cargo downloads and tool caches of the container build (ci/linux/build.sh).
 /.ci-home/

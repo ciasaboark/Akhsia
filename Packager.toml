@@ -3,10 +3,13 @@
 # Linux AppImage is the first supported artifact. This file is intentionally
 # separate from Cargo.toml so packaging metadata can grow without mixing build
 # and runtime dependency configuration.
+#
+# The version is not set here: Cargo.toml is the only place it is kept.
+# scripts/build-linux-appimage-x64.sh adds it (scripts/packager-config.sh
+# writes Packager.generated.toml) before it runs cargo-packager.
 
 name = "akhsia"
 productName = "Akhsia"
-version = "0.1.1"
 identifier = "io.phobotic.akhsia"
 publisher = "Phobotic"
 authors = ["Jonathan Nelson"]

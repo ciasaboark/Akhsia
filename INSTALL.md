@@ -170,7 +170,9 @@ scripts/build-linux-appimage-x64.sh
 ```
 
 The script builds the release binary, then runs
-`cargo packager --release --formats appimage` with `Packager.toml`.
+`cargo packager --release --formats appimage` with `Packager.toml`, to which
+`scripts/packager-config.sh` adds the version from `Cargo.toml`. The version is
+kept only in `Cargo.toml`, so run cargo-packager through the script.
 
 Output is written to:
 
@@ -435,7 +437,8 @@ The helper checks every staged EXE/DLL's ordinary and delayed imports, rejects
 non-x64 binaries, and requires non-system dependencies beside Akhsia.exe.
 This catches missing dependencies but does not replace clean-machine launch tests.
 
-The installer is built by cargo-packager from `Packager.windows.toml`, using
+The installer is built by cargo-packager from `Packager.windows.toml`, with the
+version from `Cargo.toml` added by `scripts/packager-config.ps1`, using
 `packaging/windows-installer.nsi` as its NSIS template. cargo-packager downloads its NSIS toolset on first use, so
 the first installer build needs internet access. Run `scripts\build-windows-nsis-x64.bat` from Windows or
 `bash scripts/build-windows-nsis-x64.sh` from Git Bash.

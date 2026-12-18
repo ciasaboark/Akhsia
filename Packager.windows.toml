@@ -1,15 +1,15 @@
 # cargo-packager configuration for the Windows installer.
 #
-# Build it with scripts\build-windows-nsis-x64.bat, which stages the application folder first and then runs:
+# Build it with scripts\build-windows-nsis-x64.bat, which stages the application folder first, adds the version from
+# Cargo.toml (scripts\packager-config.ps1 writes Packager.generated.toml) and then runs:
 #
-#     cargo packager --release --config Packager.windows.toml
+#     cargo packager --release --config Packager.generated.toml
 #
-# The file is not named packager.toml, so cargo-packager does not read it by default and Packager.toml (Linux) is
-# unaffected. The shared settings below mirror Packager.toml.
+# The version is not set here: Cargo.toml is the only place it is kept. The shared settings below mirror
+# Packager.toml.
 
 name = "akhsia"
 productName = "Akhsia"
-version = "0.1.1"
 identifier = "io.phobotic.akhsia"
 publisher = "Phobotic"
 authors = ["Jonathan Nelson"]
