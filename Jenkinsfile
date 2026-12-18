@@ -23,8 +23,9 @@ pipeline {
             steps {
                 script {
                     // Job properties are set here rather than in options, so that the release job comes from Jenkins.
+                    // A push while the branch is building stops that build: only the newest commit is worth building.
                     def jobProperties = [
-                        disableConcurrentBuilds(),
+                        disableConcurrentBuilds(abortPrevious: true),
                         buildDiscarder(logRotator(numToKeepStr: '10', artifactNumToKeepStr: '5')),
                     ]
                     if (env.AKHSIA_RELEASE_JOB) {
