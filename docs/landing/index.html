@@ -104,7 +104,10 @@
   .files a { font-weight: 600; text-decoration: none; white-space: nowrap; }
   .files a:hover { text-decoration: underline; }
   .files .size { color: var(--muted); font-weight: 400; font-size: .9rem; margin-right: .8rem; }
-  .files .sig { font-weight: 400; font-size: .9rem; margin-right: 1rem; }
+  .files .hash { display: flex; flex-wrap: wrap; align-items: baseline; gap: .2rem .5rem; margin-top: .35rem; color: var(--muted); font-size: .85rem; }
+  .files .hash code { font-family: ui-monospace, "Cascadia Mono", "DejaVu Sans Mono", Menlo, Consolas, monospace; font-size: .8rem; overflow-wrap: anywhere; color: var(--ink); }
+  .files .hash button { font: inherit; font-size: .8rem; color: var(--teal-link); background: none; border: 1px solid var(--line); border-radius: .3rem; padding: .05rem .45rem; cursor: pointer; }
+  .files .hash button:hover { border-color: currentColor; }
   .files .get { display: flex; align-items: baseline; flex-wrap: wrap; }
   .notice { background: var(--card); border: 1px solid var(--line); border-left: 4px solid var(--gold); border-radius: var(--radius); padding: .9rem 1.2rem; margin: 0 0 1.2rem; }
   .notes { margin-top: 1.2rem; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: .9rem 1.2rem; }
@@ -216,8 +219,9 @@
       </noscript>
 
       <p class="fine">Installation steps for each system are in the <a href="docs/install/">installation guide</a>.
-        Each file is signed with <a href="https://jedisct1.github.io/minisign/">minisign</a>; its signature is the
-        <code>.minisig</code> file next to it. Older versions are in the <a href="releases/">releases folder</a>.</p>
+        To check a download, compare its SHA-256 with the one shown above: in PowerShell on Windows,
+        <code>Get-FileHash</code> followed by the file name, or <code>sha256sum</code> and the file name on Linux.
+        Older versions are in the <a href="releases/">releases folder</a>.</p>
     </div>
   </section>
 
@@ -243,8 +247,8 @@
 <script>
 (function () {
   // The download list comes from the release manifest the publish job writes, so the page never needs editing for a
-  // release. Each package in it is keyed <os>-<arch>-<kind>, such as windows-x86_64-nsis, and has a url and a
-  // signature; the signature file is the url plus .minisig.
+  // release. Each package in it is keyed <os>-<arch>-<kind>, such as windows-x86_64-nsis, and has a url, the
+  // signature the program checks updates with, and, from 1.0.0 on, the file's SHA-256 for people to check by hand.
   var MANIFEST = "releases/latest.json";
 
   var SYSTEMS = { windows: "Windows", linux: "Linux", macos: "macOS", darwin: "macOS" };
@@ -308,7 +312,9 @@
       }
       platforms[id].files.push({
         rank: known.rank, label: known.label, note: known.note, url: pkg.url,
-        name: decodeURIComponent(pkg.url.split("/").pop())
+        name: decodeURIComponent(pkg.url.split("/").pop()),
+        // Older manifests have no hash; then none is shown.
+        sha256: typeof pkg.sha256 === "string" && /^[0-9a-f]{64}$/i.test(pkg.sha256) ? pkg.sha256.toLowerCase() : ""
       });
     });
     var list = Object.keys(platforms).map(function (id) { return platforms[id]; });
@@ -383,29 +389,60 @@
       note.textContent = (file.note ? file.note + " " : "") + file.name;
       text.appendChild(label);
       text.appendChild(note);
+      if (file.sha256) text.appendChild(hashLine(file));
 
       var get = document.createElement("span");
       get.className = "get";
       var size = document.createElement("span");
       size.className = "size";
       sizeOf(file.url).then(function (bytes) { size.textContent = formatSize(bytes); });
-      var sig = document.createElement("a");
-      sig.className = "sig";
-      sig.href = file.url + ".minisig";
-      sig.textContent = "Signature";
-      sig.setAttribute("aria-label", "minisign signature of " + file.name);
       var a = document.createElement("a");
       a.href = file.url;
       a.textContent = "Download";
       a.setAttribute("aria-label", "Download Akhsia for " + platform.name + ": " + file.label);
       get.appendChild(size);
-      get.appendChild(sig);
       get.appendChild(a);
 
       li.appendChild(text);
       li.appendChild(get);
       list.appendChild(li);
     });
+  }
+
+  // "SHA-256: <hash> [Copy]" under a file's description.
+  function hashLine(file) {
+    var line = document.createElement("span");
+    line.className = "hash";
+    line.appendChild(document.createTextNode("SHA-256:"));
+    var code = document.createElement("code");
+    code.textContent = file.sha256;
+    line.appendChild(code);
+    var copy = document.createElement("button");
+    copy.type = "button";
+    copy.textContent = "Copy";
+    copy.setAttribute("aria-label", "Copy the SHA-256 of " + file.name);
+    copy.addEventListener("click", function () {
+      var done = function () {
+        copy.textContent = "Copied";
+        setTimeout(function () { copy.textContent = "Copy"; }, 1500);
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(file.sha256).then(done, function () { selectText(code); });
+      } else {
+        selectText(code);
+      }
+    });
+    line.appendChild(copy);
+    return line;
+  }
+
+  // Where the clipboard can't be written, select the hash so it can be copied by hand.
+  function selectText(node) {
+    var range = document.createRange();
+    range.selectNodeContents(node);
+    var selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
   }
 
   function showNotice(text) {
