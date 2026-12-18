@@ -256,6 +256,8 @@
   // release. Each package in it is keyed <os>-<arch>-<kind>, such as windows-x86_64-nsis, and has a url, the
   // signature the program checks updates with, and, from 1.0.0 on, the file's SHA-256 for people to check by hand.
   var MANIFEST = "releases/latest.json";
+  // The released version, from the manifest, shown in the main download's title.
+  var version = "";
 
   var SYSTEMS = { windows: "Windows", linux: "Linux", macos: "macOS", darwin: "macOS" };
   // Each system's logo. Windows' and Apple's take the text colour; Tux keeps his own.
@@ -382,12 +384,13 @@
   function render(platform, detail) {
     var main = platform.files[0];
     $("primary").hidden = false;
-    $("primary-title").textContent = "Download for " + platform.name;
+    var named = version ? "v" + version + " " : "";
+    $("primary-title").textContent = "Download " + named + "for " + platform.name;
     $("primary-meta").textContent = (detail.exact ? "Detected for your system. " : "") + main.label +
       (platform.files.length > 1 ? ", recommended" : "") + " · " + main.name;
     var link = $("primary-link");
     link.href = main.url;
-    link.setAttribute("aria-label", "Download Akhsia for " + platform.name + ": " + main.label);
+    link.setAttribute("aria-label", "Download Akhsia " + named + "for " + platform.name + ": " + main.label);
 
     var list = $("files");
     list.textContent = "";
@@ -484,6 +487,7 @@
     var data = results[0], seen = results[1];
     var platforms = platformsOf(data);
     if (!platforms.length) throw new Error("no packages");
+    version = data.version ? String(data.version) : "";
 
     var released = data.pub_date ? new Date(data.pub_date) : null;
     $("release-line").textContent = "Version " + data.version +

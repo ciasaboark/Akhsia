@@ -2087,7 +2087,6 @@ impl SimpleComponent for AppModel {
                     &root,
                     &header,
                     &window_overlay,
-                    model.window_tracker.extra_width(),
                     open_settings,
                     attach_folder,
                     placement,
@@ -3124,6 +3123,9 @@ impl AppModel {
             }
             ShellCommand::About => {
                 show_about_window(&self.shell_root_window());
+            }
+            ShellCommand::Manual => {
+                crate::ui::open_manual(self.shell_root_window().upcast_ref());
             }
             ShellCommand::KeyboardShortcuts => {
                 crate::ui::shortcuts_dialog::present(&self.shell_root_window());

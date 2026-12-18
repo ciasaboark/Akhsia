@@ -39,5 +39,21 @@ pub(crate) const AI_SEND_ICON_NAME: &str = "ai-send-symbolic";
 /// The icon of the AI assistant.
 pub(crate) const AI_ICON_NAME: &str = "ai-sparkles-symbolic";
 
+/// A dialog with a question breaking out of it: shows a report's prompt.
+pub(crate) const PROMPT_ICON_NAME: &str = "prompt-symbolic";
+
 /// Name of the application icon bundled at several sizes under `icons/<size>/apps/`.
 const APP_ICON_NAME: &str = "com.akhsia.desktop";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_prompt_icon_is_bundled() {
+        let resource = gio::Resource::from_data(&glib::Bytes::from_static(ICON_RESOURCE)).unwrap();
+        let path = format!("{ICON_RESOURCE_PATH}/scalable/actions/{PROMPT_ICON_NAME}.svg");
+        let svg = resource.lookup_data(&path, gio::ResourceLookupFlags::NONE).unwrap();
+        assert!(std::str::from_utf8(&svg).unwrap().contains(r#"viewBox="0 0 16 16""#));
+    }
+}
