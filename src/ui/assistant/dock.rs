@@ -77,30 +77,9 @@ struct Dock {
     /// Set while the panel moves between the two places, so that the conversation does not see it go.
     moving: Cell<bool>,
     remember: Rc<dyn Fn(AssistantPlacement)>,
-    /// How much wider the window was made to hold the docked panel.
-    widened: Rc<Cell<i32>>,
 }
 
 impl Dock {
-    /// The size of the window in the terms it is set in. Its allocated width and height leave out any border the
-    /// toolkit draws, so setting those back would shrink the window a little each time.
-    fn size(&self) -> (i32, i32) {
-        match self.window.default_size() {
-            (width, height) if width > 0 && height > 0 => (width, height),
-            _ => (self.window.width(), self.window.height()),
-        }
-    }
-
-    /// Whether the window can grow by `extra` and still fit on its screen.
-    fn can_widen(&self, extra: i32) -> bool {
-        if self.window.is_maximized() || self.window.is_fullscreen() {
-            return false;
-        }
-        let Some(surface) = self.window.surface() else { return false };
-        let screen = gtk::prelude::WidgetExt::display(&self.window).monitor_at_surface(&surface);
-        screen.is_some_and(|screen| self.size().0 + extra <= screen.geometry().width())
-    }
-
     /// Tells the conversation whether the user has the panel in front of them: docked while the main window is shown,
     /// or detached while its own window is.
     fn tell_whether_shown(&self) {
@@ -182,49 +161,30 @@ impl Dock {
         self.update_controls();
     }
 
-    /// Puts the panel beside the contents of the main window, widening the window when it can.
+    /// Puts the panel beside the contents of the main window. The window keeps its size, so the contents give up the
+    /// panel's width.
     fn dock_panel(&self) {
         let Some(panel) = self.panel.borrow().clone() else { return };
         if panel.parent().is_some() {
             return;
         }
-        let (before, height) = self.size();
-        let content = self.paned.width();
-        let widen = self.can_widen(OPEN_WIDTH);
         self.paned.set_end_child(Some(&panel));
-        let wanted = if widen {
-            self.window.set_default_size(before + OPEN_WIDTH, height);
-            self.widened.set(OPEN_WIDTH);
-            content + OPEN_WIDTH
-        } else {
-            self.widened.set(0);
-            content
-        };
-        self.paned.set_position((wanted - OPEN_WIDTH).max(0));
-        // The window takes a few frames to grow, and the divider is placed again once it has.
-        let frames = Cell::new(0);
-        self.paned.add_tick_callback(move |paned, _| {
-            frames.set(frames.get() + 1);
-            if paned.width() >= wanted - 4 || frames.get() > 30 {
-                paned.set_position((paned.width() - OPEN_WIDTH).max(0));
-                return glib::ControlFlow::Break;
+        // The window may not have its size yet, so the divider is placed on the first frame that knows it.
+        self.paned.add_tick_callback(|paned, _| {
+            if paned.width() <= 0 {
+                return glib::ControlFlow::Continue;
             }
-            glib::ControlFlow::Continue
+            paned.set_position((paned.width() - OPEN_WIDTH).max(0));
+            glib::ControlFlow::Break
         });
     }
 
-    /// Takes the docked panel out, and gives back the width it took from the window.
+    /// Takes the docked panel out. The contents of the main window take back the width it had.
     fn undock_panel(&self) {
         if self.paned.end_child().is_none() {
             return;
         }
-        // All that the sidebar takes, the handle beside it included.
-        let width = self.paned.width() - self.paned.start_child().map_or(0, |content| content.width());
         self.paned.set_end_child(None::<&gtk::Widget>);
-        if self.widened.replace(0) > 0 && !self.window.is_maximized() && !self.window.is_fullscreen() {
-            let (before, height) = self.size();
-            self.window.set_default_size((before - width).max(600), height);
-        }
     }
 
     /// Puts the panel in its own window, and shows that.
@@ -279,15 +239,13 @@ fn show_toggle(toggle: &gtk::ToggleButton, enabled: bool) {
     toggle.set_visible(enabled && !toggle.is_active());
 }
 
-/// Puts the assistant beside `content`, and returns what the window should show. `widened` is kept at how much wider the
-/// window is for the docked panel.
+/// Puts the assistant beside `content`, and returns what the window should show.
 pub(crate) fn attach(
     service: &AssistantService,
     toolbox: Rc<dyn Toolbox>,
     window: &gtk::ApplicationWindow,
     header: &gtk::HeaderBar,
     content: &impl IsA<gtk::Widget>,
-    widened: Rc<Cell<i32>>,
     open_settings: Rc<dyn Fn()>,
     attach_folder: AttachFolder,
     placement: PanelPlacement,
@@ -341,7 +299,6 @@ pub(crate) fn attach(
         placement: Cell::new(placement.initial),
         moving: Cell::new(false),
         remember: placement.remember,
-        widened,
     });
     dock.update_controls();
     // A window that is put away, to the tray for one, takes a docked panel with it. A detached panel stays on screen.
@@ -456,7 +413,7 @@ mod tests {
         window.set_titlebar(Some(&header));
         let service = fixture.session.service().clone();
         let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        let docked = attach(&service, fixture.toolbox(), &window, &header, &content, Rc::default(), Rc::new(|| {}), AttachFolder::none(), PanelPlacement { initial: AssistantPlacement::Docked, remember: Rc::new(|_| {}) });
+        let docked = attach(&service, fixture.toolbox(), &window, &header, &content, Rc::new(|| {}), AttachFolder::none(), PanelPlacement { initial: AssistantPlacement::Docked, remember: Rc::new(|_| {}) });
         window.set_child(Some(&docked));
         window.present();
         settle();
@@ -497,7 +454,7 @@ mod tests {
         window.set_titlebar(Some(&header));
         let service = fixture.session.service().clone();
         let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        let docked = attach(&service, fixture.toolbox(), &window, &header, &content, Rc::default(), Rc::new(|| {}), AttachFolder::none(), PanelPlacement { initial: AssistantPlacement::Docked, remember: Rc::new(|_| {}) });
+        let docked = attach(&service, fixture.toolbox(), &window, &header, &content, Rc::new(|| {}), AttachFolder::none(), PanelPlacement { initial: AssistantPlacement::Docked, remember: Rc::new(|_| {}) });
         window.set_child(Some(&docked));
         window.present();
         settle();
@@ -565,7 +522,7 @@ mod tests {
                 Rc::new(move |placement| remembered.borrow_mut().push(placement))
             },
         };
-        let docked = attach(&service, fixture.toolbox(), &window, &header, &content, Rc::default(), Rc::new(|| {}), AttachFolder::none(), placement);
+        let docked = attach(&service, fixture.toolbox(), &window, &header, &content, Rc::new(|| {}), AttachFolder::none(), placement);
         window.set_child(Some(&docked));
         window.present();
         settle();
