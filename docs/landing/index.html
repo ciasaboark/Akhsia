@@ -24,6 +24,10 @@
     --card: #fffdf6;
     --line: #e6dcc2;
     --radius: 10px;
+    /* Headings and links on the page background, and text on the teal download panel, in either theme. */
+    --heading: #0b4a52;
+    --on-teal: #fbf3df;
+    --on-teal-soft: #e8d9b0;
   }
   @media (prefers-color-scheme: dark) {
     :root {
@@ -34,6 +38,7 @@
       --cream: #062a2f;
       --teal-link: #7fd9e0;
       --teal-soft: #0d3d44;
+      --heading: #9fe0e4;
     }
   }
   * { box-sizing: border-box; }
@@ -53,7 +58,7 @@
   /* Header */
   .top { border-bottom: 3px solid var(--gold-bright); background: var(--cream); position: sticky; top: 0; z-index: 2; }
   .top .wrap { display: flex; align-items: center; justify-content: space-between; min-height: 4.2rem; gap: 1rem; }
-  .brand { display: flex; align-items: center; gap: .6rem; text-decoration: none; color: var(--teal); font-weight: 700; font-size: 1.15rem; }
+  .brand { display: flex; align-items: center; gap: .6rem; text-decoration: none; color: var(--heading); font-weight: 700; font-size: 1.15rem; }
   .brand img { width: 2rem; height: 2rem; }
   .top nav { display: flex; gap: 1.4rem; font-size: .95rem; }
   .top nav a { color: var(--ink); text-decoration: none; }
@@ -62,34 +67,41 @@
   /* Hero */
   .hero { padding: 4.5rem 0 3.5rem; text-align: center; }
   .hero img { width: 7.5rem; height: 7.5rem; margin: 0 auto 1.6rem; filter: drop-shadow(0 .4rem .9rem rgba(7, 52, 58, .25)); }
-  .hero h1 { font-size: clamp(2.1rem, 4.8vw, 3.2rem); line-height: 1.12; color: var(--teal); margin: 0 0 1rem; font-weight: 700; letter-spacing: -.01em; }
+  .hero h1 { font-size: clamp(2.1rem, 4.8vw, 3.2rem); line-height: 1.12; color: var(--heading); margin: 0 0 1rem; font-weight: 700; letter-spacing: -.01em; }
   .hero p.lead { font-size: 1.2rem; color: var(--muted); max-width: 40rem; margin: 0 auto 2rem; }
   .actions { display: flex; flex-wrap: wrap; justify-content: center; gap: .8rem; }
   .button { display: inline-block; padding: .75rem 1.45rem; border-radius: 999px; font-weight: 600; text-decoration: none; border: 2px solid var(--teal); }
-  .button.primary { background: var(--teal); color: var(--cream); }
+  .button.primary { background: var(--teal); color: var(--on-teal); }
   .button.primary:hover { background: var(--teal-deep); }
-  .button.secondary { color: var(--teal); background: transparent; }
+  .button.secondary { color: var(--heading); background: transparent; }
   .button.secondary:hover { background: var(--teal-soft); }
 
   /* Sections */
   section { padding: 3.5rem 0; border-top: 1px solid var(--line); }
-  h2 { color: var(--teal); font-size: 1.75rem; margin: 0 0 .6rem; font-weight: 700; }
+  h2 { color: var(--heading); font-size: 1.75rem; margin: 0 0 .6rem; font-weight: 700; }
   h2 + p.intro { color: var(--muted); margin: 0 0 2rem; max-width: 46rem; }
   .cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1.2rem; }
   .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 1.5rem; }
   .card .mark { width: 2.2rem; height: 3px; background: var(--gold); border-radius: 2px; margin-bottom: 1rem; }
-  .card h3 { margin: 0 0 .4rem; font-size: 1.15rem; color: var(--teal); }
+  .card h3 { margin: 0 0 .4rem; font-size: 1.15rem; color: var(--heading); }
   .card p { margin: 0; color: var(--muted); font-size: .98rem; }
 
   /* Downloads */
   .download-head { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 1rem 2rem; margin-bottom: 1.6rem; }
   .download-head h2 { margin-bottom: .2rem; }
-  .system { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; }
-  .system label { font-size: .95rem; color: var(--muted); }
-  .system select { font: inherit; padding: .45rem .7rem; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--ink); }
-  .primary-download { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1rem; background: var(--teal); color: var(--cream); border-radius: var(--radius); padding: 1.4rem 1.6rem; margin-bottom: 1.2rem; }
+  /* One button per system in the release, with its logo; the chosen one is filled in. */
+  .systems { display: flex; flex-wrap: wrap; gap: .7rem; margin-bottom: 1.2rem; }
+  .systems button { display: flex; align-items: center; gap: .7rem; min-width: 10.5rem; font: inherit; font-weight: 600; font-size: 1.05rem; color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: .75rem 1.2rem .75rem 1rem; cursor: pointer; transition: border-color .15s, background-color .15s, color .15s; }
+  .systems button:hover { border-color: var(--teal-link); }
+  .systems button:focus-visible { outline: 2px solid var(--gold-bright); outline-offset: 2px; }
+  .systems button[aria-checked="true"] { background: var(--teal); border-color: var(--gold-bright); box-shadow: inset 0 0 0 1px var(--gold-bright); color: var(--on-teal); }
+  .systems svg { width: 2rem; height: 2rem; flex: none; }
+  .arches { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin: -.4rem 0 1.2rem; font-size: .92rem; color: var(--muted); }
+  .arches button { font: inherit; color: var(--ink); background: none; border: 1px solid var(--line); border-radius: 999px; padding: .15rem .8rem; cursor: pointer; }
+  .arches button[aria-checked="true"] { background: var(--teal); border-color: var(--gold-bright); color: var(--on-teal); }
+  .primary-download { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1rem; background: var(--teal); color: var(--on-teal); border: 1px solid var(--line); border-radius: var(--radius); padding: 1.4rem 1.6rem; margin-bottom: 1.2rem; }
   .primary-download .title { font-size: 1.2rem; font-weight: 700; }
-  .primary-download .meta { color: var(--cream-deep); font-size: .92rem; }
+  .primary-download .meta { color: var(--on-teal-soft); font-size: .92rem; }
   .primary-download a.button { background: var(--gold-bright); border-color: var(--gold-bright); color: var(--teal-deep); }
   .primary-download a.button:hover { background: #f0c95a; }
   .files { list-style: none; margin: 0; padding: 0; display: grid; gap: .7rem; }
@@ -98,13 +110,24 @@
   .files .note { display: block; color: var(--muted); font-size: .92rem; }
   .files a { font-weight: 600; text-decoration: none; white-space: nowrap; }
   .files a:hover { text-decoration: underline; }
+  .files .size { color: var(--muted); font-weight: 400; font-size: .9rem; margin-right: .8rem; }
+  .files .hash { display: flex; flex-wrap: wrap; align-items: baseline; gap: .2rem .5rem; margin-top: .35rem; color: var(--muted); font-size: .85rem; }
+  .files .hash code { font-family: ui-monospace, "Cascadia Mono", "DejaVu Sans Mono", Menlo, Consolas, monospace; font-size: .8rem; overflow-wrap: anywhere; color: var(--ink); }
+  .files .hash button { font: inherit; font-size: .8rem; color: var(--teal-link); background: none; border: 1px solid var(--line); border-radius: .3rem; padding: .05rem .45rem; cursor: pointer; }
+  .files .hash button:hover { border-color: currentColor; }
+  .files .get { display: flex; align-items: baseline; flex-wrap: wrap; }
+  .notice { background: var(--card); border: 1px solid var(--line); border-left: 4px solid var(--gold); border-radius: var(--radius); padding: .9rem 1.2rem; margin: 0 0 1.2rem; }
+  .notes { margin-top: 1.2rem; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: .9rem 1.2rem; }
+  .notes summary { cursor: pointer; font-weight: 600; color: var(--heading); }
+  .notes div { white-space: pre-line; margin-top: .6rem; }
+  [hidden] { display: none !important; }
   .fine { color: var(--muted); font-size: .92rem; margin: 1.2rem 0 0; }
 
   /* Documentation */
   .docs-links { display: grid; grid-template-columns: repeat(2, 1fr); gap: 1.2rem; }
   .docs-links a { display: block; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 1.3rem 1.4rem; text-decoration: none; color: var(--ink); }
   .docs-links a:hover { border-color: var(--gold); }
-  .docs-links strong { display: block; color: var(--teal); font-size: 1.1rem; margin-bottom: .25rem; }
+  .docs-links strong { display: block; color: var(--heading); font-size: 1.1rem; margin-bottom: .25rem; }
   .docs-links span { color: var(--muted); font-size: .95rem; }
 
   footer { border-top: 3px solid var(--gold-bright); padding: 2rem 0 2.5rem; color: var(--muted); font-size: .92rem; }
@@ -172,35 +195,39 @@
       <div class="download-head">
         <div>
           <h2>Download</h2>
-          <p class="intro" style="margin:0">Version <span id="version">0.1.0</span>. Akhsia is free software.</p>
-        </div>
-        <div class="system">
-          <label for="system">Show downloads for</label>
-          <select id="system">
-            <option value="windows">Windows</option>
-            <option value="linux">Linux</option>
-          </select>
+          <p class="intro" style="margin:0" id="release-line">Akhsia is free software.</p>
         </div>
       </div>
 
-      <div class="primary-download">
+      <div class="systems" id="system-picker" role="radiogroup" aria-label="Show downloads for" hidden></div>
+      <div class="arches" id="arch-picker" role="radiogroup" aria-label="Processor" hidden></div>
+
+      <p class="notice" id="notice" hidden></p>
+
+      <div class="primary-download" id="primary" hidden>
         <div>
-          <div class="title" id="primary-title">Download for Windows</div>
-          <div class="meta" id="primary-meta">Installer, recommended</div>
+          <div class="title" id="primary-title"></div>
+          <div class="meta" id="primary-meta"></div>
         </div>
         <a class="button" id="primary-link" href="releases/">Download</a>
       </div>
 
       <ul class="files" id="files"></ul>
 
+      <details class="notes" id="notes" hidden>
+        <summary>What's new in <span id="notes-version"></span></summary>
+        <div id="notes-text"></div>
+      </details>
+
       <noscript>
-        <ul class="files">
-          <li><span><span class="label">Windows</span> <span class="note">Installer and portable build</span></span> <a href="releases/">Open the releases folder</a></li>
-          <li><span><span class="label">Linux</span> <span class="note">AppImage</span></span> <a href="releases/">Open the releases folder</a></li>
-        </ul>
+        <p class="notice">Every release is in the <a href="releases/">releases folder</a>: the Windows installer
+        (<code>-setup.exe</code>), the portable Windows build (<code>-portable.zip</code>) and the Linux AppImage.</p>
       </noscript>
 
-      <p class="fine">Installation steps for each system are in the <a href="docs/install/">installation guide</a>.</p>
+      <p class="fine">Installation steps for each system are in the <a href="docs/install/">installation guide</a>.
+        To check a download, compare its SHA-256 with the one shown above: in PowerShell on Windows,
+        <code>Get-FileHash</code> followed by the file name, or <code>sha256sum</code> and the file name on Linux.
+        Older versions are in the <a href="releases/">releases folder</a>.</p>
     </div>
   </section>
 
@@ -225,76 +252,325 @@
 
 <script>
 (function () {
-  // The version in the file names under releases/. Change it here when a release is published.
-  var VERSION = "0.1.0";
-  var RELEASES = "releases/";
+  // The download list comes from the release manifest the publish job writes, so the page never needs editing for a
+  // release. Each package in it is keyed <os>-<arch>-<kind>, such as windows-x86_64-nsis, and has a url, the
+  // signature the program checks updates with, and, from 1.0.0 on, the file's SHA-256 for people to check by hand.
+  var MANIFEST = "releases/latest.json";
 
-  var SYSTEMS = {
-    windows: {
-      name: "Windows",
-      files: [
-        { label: "Installer", note: "Recommended. Adds Start menu and desktop shortcuts.", file: "akhsia-" + VERSION + "-windows-x64-setup.exe" },
-        { label: "Portable", note: "Runs from a folder, without installing.", file: "akhsia-" + VERSION + "-windows-x64-portable.zip" }
-      ]
-    },
-    linux: {
-      name: "Linux",
-      files: [
-        { label: "AppImage", note: "Make it executable, then run it. No installation needed.", file: "akhsia-" + VERSION + "-linux-x86_64.AppImage" }
-      ]
-    }
+  var SYSTEMS = { windows: "Windows", linux: "Linux", macos: "macOS", darwin: "macOS" };
+  // Each system's logo. Windows' and Apple's take the text colour; Tux keeps his own.
+  var ICONS = {
+    windows: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 508 545\" aria-hidden=\"true\" focusable=\"false\"><path fill=\"currentColor\" fill-rule=\"evenodd\" d=\"M494,6 500,6 501,14 500,266 241,268 241,53ZM214,57 217,61 216,268 6,268 7,95ZM10,292 217,293 218,495 6,464 6,297ZM242,292 500,292 501,537 242,499Z\"/></svg>",
+    apple: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 479 578\" aria-hidden=\"true\" focusable=\"false\"><path fill=\"currentColor\" fill-rule=\"evenodd\" d=\"M373,6 384,6 386,8 381,40 368,71 358,86 347,99 326,117 303,130 277,138 251,140 251,120 256,96 269,70 285,49 303,33 323,21 348,11ZM344,143 377,146 409,157 439,176 455,192 461,201 460,204 431,224 412,247 399,276 394,307 395,325 399,343 414,373 437,397 472,417 454,459 429,502 403,536 379,559 360,568 343,572 326,570 312,566 272,550 248,546 223,550 182,566 165,571 142,571 123,564 110,556 95,542 67,508 40,462 26,430 18,405 8,360 5,334 5,311 11,272 18,249 27,229 41,206 66,180 94,161 126,148 151,143 179,145 199,150 238,165 251,167 266,164 318,146Z\"/></svg>",
+    linux: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 536 608\" aria-hidden=\"true\" focusable=\"false\"><path fill=\"#fff\" d=\"M268,6 281,6 302,9 319,14 334,21 356,40 369,59 377,81 380,98 380,163 383,181 387,196 394,211 446,282 464,313 474,339 479,361 480,395 479,409 489,422 497,450 501,457 517,474 526,487 529,499 527,510 522,518 514,526 459,554 415,589 398,597 380,601 359,599 346,594 333,582 324,571 286,564 251,564 214,571 192,590 179,596 168,598 151,598 127,591 94,578 75,574 39,569 28,566 19,561 12,554 6,540 7,522 15,498 15,468 21,453 29,445 65,428 71,423 80,411 80,395 84,363 97,324 113,294 155,235 168,212 174,185 170,126 172,100 174,85 179,67 192,44 202,33 212,25 235,13 253,8Z\"/><path fill=\"#000\" fill-rule=\"evenodd\" d=\"M268,6 300,8 316,13 331,20 352,35 369,59 380,92 382,119 381,165 383,181 387,195 402,223 445,281 465,315 474,340 479,361 481,383 479,409 489,422 499,454 521,479 526,487 529,498 527,510 522,518 514,526 458,554 415,589 398,597 381,601 363,600 349,595 337,587 325,571 287,564 267,563 247,564 213,571 190,591 175,597 161,599 139,595 90,577 39,569 26,565 12,554 6,538 7,523 15,498 14,475 16,465 20,454 27,446 38,439 64,429 72,422 80,412 80,385 84,364 96,327 115,291 157,232 168,212 173,197 174,181 171,125 172,101 174,82 180,64 194,41 214,24 241,11ZM295,93 283,97 274,106 268,120 268,135 280,140 283,127 287,120 295,116 303,117 309,122 312,132 311,142 307,152 319,156 324,147 328,136 328,123 325,113 320,104 313,98 305,94ZM211,98 205,100 200,106 194,120 195,140 203,156 210,152 205,144 203,135 204,125 209,120 215,118 222,121 227,128 230,139 238,137 240,134 239,120 232,106 222,98ZM250,144 233,146 221,158 204,167 198,176 201,185 214,193 239,213 250,216 262,214 302,192 308,191 311,194 322,182 324,173 316,165 292,158 273,146ZM325,199 300,210 272,226 254,230 242,230 232,226 206,206 203,206 200,227 192,251 157,325 143,359 139,381 141,399 154,415 180,432 198,450 205,461 207,472 205,481 197,491 198,493 213,513 232,520 259,524 284,522 307,515 329,503 337,476 342,430 348,415 355,406 364,400 374,396 387,396 392,386 393,363 385,334 344,250 335,228 327,200ZM113,406 100,412 78,438 66,445 44,454 34,462 30,474 31,501 23,525 23,541 28,548 37,553 90,561 150,582 163,583 175,581 190,572 200,558 204,544 202,530 195,516 166,476 137,418 125,408ZM376,412 366,418 359,430 352,485 340,528 338,544 341,563 348,575 360,583 374,586 390,583 407,575 449,542 503,515 510,508 512,500 509,489 484,460 474,431 467,421 459,418 449,419 431,429 413,432 404,430 397,426 387,412Z\"/></svg>"
+  };
+  ICONS.macos = ICONS.darwin = ICONS.apple;
+  var ARCHES = { x86_64: "x86-64", aarch64: "ARM64", i686: "32-bit x86", armv7: "ARMv7" };
+  // What each kind of file is, and how strongly to recommend it: the lowest rank is a platform's main download.
+  var KINDS = {
+    nsis: { rank: 0, label: "Installer", note: "Recommended. Adds Start menu and desktop shortcuts." },
+    msi: { rank: 1, label: "Installer (MSI)", note: "For installing with Windows management tools." },
+    portable: { rank: 2, label: "Portable", note: "Runs from a folder, without installing." },
+    appimage: { rank: 0, label: "AppImage", note: "Make it executable, then run it. No installation needed." },
+    deb: { rank: 1, label: "Debian package", note: "For Debian, Ubuntu and their relatives." },
+    rpm: { rank: 1, label: "RPM package", note: "For Fedora, openSUSE and their relatives." },
+    dmg: { rank: 0, label: "Disk image", note: "Open it and drag Akhsia to Applications." }
   };
 
-  // Works out the system from the browser. Returns null when it is not one of the three.
-  function detectSystem() {
+  var $ = function (id) { return document.getElementById(id); };
+
+  // The visitor's system and processor, as far as the browser says. Either may be null when it can't tell.
+  function detect() {
     var platform = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || "";
     var agent = navigator.userAgent || "";
-    if (/win/i.test(platform) || /Windows/i.test(agent)) return "windows";
-    if (/linux|x11/i.test(platform) || (/Linux|X11/i.test(agent) && !/Android/i.test(agent))) return "linux";
-    return null;
+    var os = null;
+    if (/win/i.test(platform) || /Windows/.test(agent)) os = "windows";
+    else if (/mac/i.test(platform) || /Macintosh|Mac OS X/.test(agent)) os = "macos";
+    else if (/Android|iPhone|iPad/.test(agent)) os = null;
+    else if (/linux|x11/i.test(platform) || /Linux|X11/.test(agent)) os = "linux";
+
+    var arch = null;
+    if (/aarch64|arm64/i.test(platform + " " + agent)) arch = "aarch64";
+    else if (/x86_64|x64|amd64|Win64|WOW64/i.test(platform + " " + agent)) arch = "x86_64";
+    var guess = { os: os, arch: arch };
+
+    // Chromium-based browsers can say what the processor really is; others, and Windows on ARM in older browsers,
+    // report x86-64.
+    if (navigator.userAgentData && navigator.userAgentData.getHighEntropyValues) {
+      return navigator.userAgentData.getHighEntropyValues(["architecture", "bitness"]).then(function (v) {
+        if (v.architecture === "arm" && v.bitness === "64") guess.arch = "aarch64";
+        else if (v.architecture === "x86" && v.bitness === "64") guess.arch = "x86_64";
+        return guess;
+      }, function () { return guess; });
+    }
+    return Promise.resolve(guess);
   }
 
-  var select = document.getElementById("system");
-  var detected = detectSystem();
-  var current = detected || "windows";
-  select.value = current;
+  // The manifest's packages grouped by platform, each platform's files with the main download first.
+  function platformsOf(manifest) {
+    var platforms = {};
+    Object.keys(manifest.packages || {}).forEach(function (key) {
+      var parts = key.split("-");
+      var pkg = manifest.packages[key];
+      if (parts.length < 3 || !pkg || typeof pkg.url !== "string" || !/^https?:\/\//.test(pkg.url)) return;
+      var os = parts[0], arch = parts[1], kind = parts.slice(2).join("-");
+      var id = os + "-" + arch;
+      var known = KINDS[kind] || { rank: 9, label: kind, note: "" };
+      if (!platforms[id]) {
+        platforms[id] = {
+          id: id, os: os, arch: arch,
+          name: (SYSTEMS[os] || os) + " (" + (ARCHES[arch] || arch) + ")",
+          files: []
+        };
+      }
+      platforms[id].files.push({
+        rank: known.rank, label: known.label, note: known.note, url: pkg.url,
+        name: decodeURIComponent(pkg.url.split("/").pop()),
+        // Older manifests have no hash; then none is shown.
+        sha256: typeof pkg.sha256 === "string" && /^[0-9a-f]{64}$/i.test(pkg.sha256) ? pkg.sha256.toLowerCase() : ""
+      });
+    });
+    var list = Object.keys(platforms).map(function (id) { return platforms[id]; });
+    list.forEach(function (p) {
+      p.files.sort(function (a, b) { return a.rank - b.rank || a.label.localeCompare(b.label); });
+    });
+    // Windows first, then Linux, then the rest; x86-64 before other processors.
+    var order = ["windows", "linux", "macos"];
+    list.sort(function (a, b) {
+      var oa = order.indexOf(a.os), ob = order.indexOf(b.os);
+      oa = oa < 0 ? 99 : oa; ob = ob < 0 ? 99 : ob;
+      return oa - ob || (a.arch === "x86_64" ? -1 : 0) - (b.arch === "x86_64" ? -1 : 0) || a.name.localeCompare(b.name);
+    });
+    return list;
+  }
 
-  function render(key) {
-    var system = SYSTEMS[key];
-    var first = system.files[0];
-    document.getElementById("primary-title").textContent = "Download for " + system.name;
-    document.getElementById("primary-meta").textContent = detected === key
-      ? "Detected for your system. " + first.label + (system.files.length > 1 ? ", recommended" : "")
-      : first.label + (system.files.length > 1 ? ", recommended" : "");
-    var link = document.getElementById("primary-link");
-    link.href = RELEASES + first.file;
-    link.setAttribute("aria-label", "Download Akhsia for " + system.name + ": " + first.label);
+  // Which platform to show first, and a sentence to show when it isn't an exact match for the visitor.
+  function choose(platforms, seen) {
+    var exact = platforms.filter(function (p) { return p.os === seen.os && p.arch === (seen.arch || "x86_64"); })[0];
+    if (exact) return { platform: exact, exact: true };
+    var sameOs = platforms.filter(function (p) { return p.os === seen.os; })[0];
+    var systemName = (SYSTEMS[seen.os] || "your system") + (seen.arch ? " on " + (ARCHES[seen.arch] || seen.arch) : "");
+    if (sameOs && seen.os === "windows" && seen.arch === "aarch64") {
+      return { platform: sameOs, note: "There is no ARM64 build for Windows yet. The x86-64 build runs on Windows on ARM through emulation." };
+    }
+    if (sameOs) {
+      return { platform: sameOs, note: "There is no build for " + systemName + " yet. The downloads below are for other processors." };
+    }
+    if (seen.os) {
+      return { platform: platforms[0], note: "There is no build for " + systemName + " yet. Choose another system below." };
+    }
+    return { platform: platforms[0] };
+  }
 
-    var list = document.getElementById("files");
-    list.innerHTML = "";
-    system.files.forEach(function (item) {
+  function formatSize(bytes) {
+    if (!(bytes > 0)) return "";
+    var mb = bytes / (1024 * 1024);
+    return mb >= 10 ? Math.round(mb) + " MB" : mb.toFixed(1) + " MB";
+  }
+
+  // Sizes come from the server, so they are filled in as they arrive; a file whose size can't be had shows none.
+  var sizes = {};
+  function sizeOf(url) {
+    if (!sizes[url]) {
+      sizes[url] = fetch(url, { method: "HEAD" }).then(function (r) {
+        return r.ok ? Number(r.headers.get("Content-Length")) : 0;
+      }, function () { return 0; });
+    }
+    return sizes[url];
+  }
+
+  function render(platform, detail) {
+    var main = platform.files[0];
+    $("primary").hidden = false;
+    $("primary-title").textContent = "Download for " + platform.name;
+    $("primary-meta").textContent = (detail.exact ? "Detected for your system. " : "") + main.label +
+      (platform.files.length > 1 ? ", recommended" : "") + " · " + main.name;
+    var link = $("primary-link");
+    link.href = main.url;
+    link.setAttribute("aria-label", "Download Akhsia for " + platform.name + ": " + main.label);
+
+    var list = $("files");
+    list.textContent = "";
+    platform.files.forEach(function (file) {
       var li = document.createElement("li");
       var text = document.createElement("span");
       var label = document.createElement("span");
       label.className = "label";
-      label.textContent = item.label;
+      label.textContent = file.label;
       var note = document.createElement("span");
       note.className = "note";
-      note.textContent = item.note;
+      note.textContent = (file.note ? file.note + " " : "") + file.name;
       text.appendChild(label);
       text.appendChild(note);
+      if (file.sha256) text.appendChild(hashLine(file));
+
+      var get = document.createElement("span");
+      get.className = "get";
+      var size = document.createElement("span");
+      size.className = "size";
+      sizeOf(file.url).then(function (bytes) { size.textContent = formatSize(bytes); });
       var a = document.createElement("a");
-      a.href = RELEASES + item.file;
+      a.href = file.url;
       a.textContent = "Download";
-      a.setAttribute("aria-label", "Download Akhsia for " + system.name + ": " + item.label);
+      a.setAttribute("aria-label", "Download Akhsia for " + platform.name + ": " + file.label);
+      get.appendChild(size);
+      get.appendChild(a);
+
       li.appendChild(text);
-      li.appendChild(a);
+      li.appendChild(get);
       list.appendChild(li);
     });
   }
 
-  select.addEventListener("change", function () { render(select.value); });
-  render(current);
+  // "SHA-256: <hash> [Copy]" under a file's description.
+  function hashLine(file) {
+    var line = document.createElement("span");
+    line.className = "hash";
+    line.appendChild(document.createTextNode("SHA-256:"));
+    var code = document.createElement("code");
+    code.textContent = file.sha256;
+    line.appendChild(code);
+    var copy = document.createElement("button");
+    copy.type = "button";
+    copy.textContent = "Copy";
+    copy.setAttribute("aria-label", "Copy the SHA-256 of " + file.name);
+    copy.addEventListener("click", function () {
+      var done = function () {
+        copy.textContent = "Copied";
+        setTimeout(function () { copy.textContent = "Copy"; }, 1500);
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(file.sha256).then(done, function () { selectText(code); });
+      } else {
+        selectText(code);
+      }
+    });
+    line.appendChild(copy);
+    return line;
+  }
+
+  // Where the clipboard can't be written, select the hash so it can be copied by hand.
+  function selectText(node) {
+    var range = document.createRange();
+    range.selectNodeContents(node);
+    var selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
+
+  function showNotice(text) {
+    $("notice").textContent = text;
+    $("notice").hidden = !text;
+  }
+
+  function failed() {
+    var notice = $("notice");
+    notice.textContent = "The list of downloads could not be loaded. Every release is in the ";
+    var a = document.createElement("a");
+    a.href = "releases/";
+    a.textContent = "releases folder";
+    notice.appendChild(a);
+    notice.appendChild(document.createTextNode("."));
+    notice.hidden = false;
+  }
+
+  // "no-cache" still uses the browser's copy, but only after the server confirms it is current.
+  var manifest = fetch(MANIFEST, { cache: "no-cache" }).then(function (r) {
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    return r.json();
+  });
+
+  Promise.all([manifest, detect()]).then(function (results) {
+    var data = results[0], seen = results[1];
+    var platforms = platformsOf(data);
+    if (!platforms.length) throw new Error("no packages");
+
+    var released = data.pub_date ? new Date(data.pub_date) : null;
+    $("release-line").textContent = "Version " + data.version +
+      (released && !isNaN(released) ? ", released " + released.toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" }) : "") +
+      ". Akhsia is free software.";
+    if (data.notes && String(data.notes).trim()) {
+      $("notes-version").textContent = data.version;
+      $("notes-text").textContent = String(data.notes).trim();
+      $("notes").hidden = false;
+    }
+
+    var first = choose(platforms, seen);
+    showNotice(first.note || "");
+    pick(first.platform, first);
+
+    // A button for each system the release has a build for, in the platforms' order, and, for a system with builds
+    // for more than one processor, a button for each of those.
+    var systems = [];
+    platforms.forEach(function (p) { if (systems.indexOf(p.os) < 0) systems.push(p.os); });
+    var current = first.platform;
+
+    function pick(platform, detail) {
+      current = platform;
+      render(platform, detail);
+      updatePickers();
+    }
+
+    function choosePlatform(platform) {
+      showNotice("");
+      pick(platform, { exact: platform.id === first.platform.id && first.exact });
+    }
+
+    function radio(container, text, checked, onPick, icon) {
+      var button = document.createElement("button");
+      button.type = "button";
+      button.setAttribute("role", "radio");
+      button.setAttribute("aria-checked", checked ? "true" : "false");
+      button.tabIndex = checked ? 0 : -1;
+      if (icon) button.insertAdjacentHTML("beforeend", icon);
+      button.appendChild(document.createTextNode(text));
+      button.addEventListener("click", onPick);
+      container.appendChild(button);
+    }
+
+    // Arrow keys move between the buttons of a group, as in any radio group.
+    function arrowKeys(container) {
+      container.addEventListener("keydown", function (event) {
+        var step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key];
+        if (!step) return;
+        var buttons = Array.prototype.slice.call(container.querySelectorAll("button"));
+        var at = buttons.indexOf(document.activeElement);
+        if (at < 0) return;
+        event.preventDefault();
+        var next = buttons[(at + step + buttons.length) % buttons.length];
+        next.click();
+        container.querySelectorAll("button")[(at + step + buttons.length) % buttons.length].focus();
+      });
+    }
+    arrowKeys($("system-picker"));
+    arrowKeys($("arch-picker"));
+
+    function updatePickers() {
+      if (!systems) return;
+      var systemPicker = $("system-picker");
+      systemPicker.textContent = "";
+      systems.forEach(function (os) {
+        radio(systemPicker, SYSTEMS[os] || os, os === current.os, function () {
+          if (os === current.os) return;
+          // The same processor as before where there is one, otherwise the system's first build.
+          var builds = platforms.filter(function (p) { return p.os === os; });
+          choosePlatform(builds.filter(function (p) { return p.arch === current.arch; })[0] || builds[0]);
+        }, ICONS[os]);
+      });
+      systemPicker.hidden = platforms.length < 2;
+
+      var archPicker = $("arch-picker");
+      archPicker.textContent = "";
+      var builds = platforms.filter(function (p) { return p.os === current.os; });
+      builds.forEach(function (p) {
+        radio(archPicker, ARCHES[p.arch] || p.arch, p.id === current.id, function () {
+          if (p.id !== current.id) choosePlatform(p);
+        });
+      });
+      archPicker.hidden = builds.length < 2;
+    }
+    updatePickers();
+  }).catch(failed);
 })();
 </script>
 </body>

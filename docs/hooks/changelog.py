@@ -14,5 +14,5 @@ PAGE = "changelog.md"
 
 def on_files(files, config):
     text = SOURCE.read_text(encoding="utf-8")
-    files.append(File.generated(config, PAGE, content_string=text))
+    files.append(File.generated(config, PAGE, content=text))
     return files
