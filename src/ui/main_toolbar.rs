@@ -152,7 +152,7 @@ impl SimpleComponent for MainToolbarComponent {
             gtk::Button {
                 set_has_frame: true,
                 set_tooltip_text: Some("Show Prompt"),
-                set_child: Some(&gtk::Image::from_icon_name("dialog-question-symbolic")),
+                set_child: Some(&gtk::Image::from_icon_name(crate::icons::PROMPT_ICON_NAME)),
                 #[watch]
                 set_sensitive: model.state.active_report_uses_defined_prompt_tokens(),
                 connect_clicked[sender] => move |_| {
