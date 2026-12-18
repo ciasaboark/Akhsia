@@ -29,8 +29,13 @@ set AKHSIA_RELEASE_TARGET=windows-nsis-x64
 rem Stages and checks the application folder that the installer packages.
 cargo run --bin package_windows_portable -- --installed
 if errorlevel 1 exit /b 1
-rem cargo-packager renders packaging\windows-installer.nsi and runs makensis itself; it fetches NSIS when needed.
-cargo packager --release --config Packager.windows.toml
+rem The packager settings get their version from Cargo.toml (scripts\packager-config.ps1).
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\packager-config.ps1 Packager.windows.toml
 if errorlevel 1 exit /b 1
+rem cargo-packager renders packaging\windows-installer.nsi and runs makensis itself; it fetches NSIS when needed.
+cargo packager --release --config Packager.generated.toml
+set "PACKAGER_RESULT=!errorlevel!"
+del /q Packager.generated.toml 2>nul
+if not "!PACKAGER_RESULT!"=="0" exit /b !PACKAGER_RESULT!
 
 endlocal

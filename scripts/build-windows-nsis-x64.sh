@@ -20,5 +20,8 @@ export AKHSIA_RELEASE_TARGET="windows-nsis-x64"
 
 # Stages and checks the application folder that the installer packages.
 cargo run --bin package_windows_portable -- --installed
+# The packager settings get their version from Cargo.toml (scripts/packager-config.sh).
+scripts/packager-config.sh Packager.windows.toml
+trap 'rm -f Packager.generated.toml' EXIT
 # cargo-packager renders packaging/windows-installer.nsi and runs makensis itself; on Windows it fetches NSIS when needed.
-cargo packager --release --config Packager.windows.toml
+cargo packager --release --config Packager.generated.toml
