@@ -1,0 +1,33 @@
+# Every keyboard shortcut of the application, in one place.
+#
+# `accelerator` is written exactly as the application registers it (GTK syntax), where <Primary> is the platform's
+# standard shortcut key: Ctrl on Windows and Linux, and Cmd on macOS. tools/check_shortcuts.py compares this file with
+# src/app.rs, so the manual cannot drift from the program.
+#
+# `os` is optional. Use it only where a system really differs, for example:
+#   os: { win: "<Alt>F4" }
+# Systems that are not listed use `accelerator`.
+#
+# In the pages, write {{ key:save }} for one shortcut, and {{ shortcuts-table }} for the whole table.
+- { id: new,            action: accel-new,                  menu: File,   label: New,                   accelerator: "<Primary>n" }
+- { id: open,           action: accel-open,                 menu: File,   label: Open,                  accelerator: "<Primary>o" }
+- { id: close,          action: accel-close,                menu: File,   label: Close,                 accelerator: "<Primary>w" }
+- { id: save,           action: accel-save,                 menu: File,   label: Save,                  accelerator: "<Primary>s" }
+- { id: save-as,        action: accel-save-as,              menu: File,   label: Save As,               accelerator: "<Primary><Shift>s" }
+- { id: export,         action: accel-export,               menu: File,   label: Export,                accelerator: "<Primary>e" }
+- { id: print,          action: accel-print,                menu: File,   label: Print,                 accelerator: "<Primary>p" }
+- { id: undo,           action: accel-undo,                 menu: Edit,   label: Undo,                  accelerator: "<Primary>z" }
+- { id: redo,           action: accel-redo,                 menu: Edit,   label: Redo,                  accelerator: "<Primary><Shift>z" }
+- { id: cut,            action: accel-cut,                  menu: Edit,   label: Cut,                   accelerator: "<Primary>x" }
+- { id: copy,           action: accel-copy,                 menu: Edit,   label: Copy,                  accelerator: "<Primary>c" }
+- { id: copy-with-formatting, action: accel-copy-with-formatting, menu: Edit, label: Copy As > With Formatting, accelerator: "<Primary><Shift>c" }
+- { id: paste,          action: accel-paste,                menu: Edit,   label: Paste,                 accelerator: "<Primary>v" }
+- { id: find,           action: accel-find,                 menu: Edit,   label: Find,                  accelerator: "<Primary>f" }
+- { id: preferences,    action: accel-preferences,          menu: Edit,   label: Preferences,           accelerator: "<Primary>comma" }
+- { id: table-layout,   action: accel-table-layout,         menu: View,   label: Table Layout,          accelerator: "<Alt>1" }
+- { id: page-layout,    action: accel-page-layout,          menu: View,   label: Page Layout,           accelerator: "<Alt>2" }
+- { id: edit-report,    action: accel-edit-query,           menu: Report, label: Edit Report,           accelerator: "<Primary><Shift>e" }
+- { id: show-prompt,    action: accel-show-prompt,          menu: Report, label: Show Prompt,           accelerator: "<Primary><Shift>p" }
+- { id: refresh,        action: accel-refresh-data,         menu: Report, label: Refresh,               accelerator: "F5" }
+- { id: next-report,    action: accel-cycle-next-report,    menu: Window, label: Switch to the next report, accelerator: "<Primary>Tab" }
+- { id: about,          action: accel-about,                menu: Help,   label: About Akhsia,          accelerator: "F1" }

@@ -1,5 +1,10 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use relm4::gtk;
 use relm4::gtk::prelude::*;
+
+use crate::ui::tab_strip::{TabDrag, TabItem, TabStrip, TabStripConfig};
 
 /// Maximum visible characters for result tab labels.
 #[allow(dead_code)]
@@ -26,7 +31,20 @@ pub(crate) fn query_tab_label(query_name: &str) -> String {
     label
 }
 
+/// Where the strip is kept on the box that holds it, so that a tab can be selected from outside.
+const TAB_STRIP_KEY: &str = "akh-tab-strip";
+
+/// The strip and which query each of its tabs, in the order they are shown, stands for.
+struct QueryTabs {
+    strip: Rc<TabStrip>,
+    /// The query of the tab at each position. Moving a tab only changes the order the tabs are shown in.
+    order: Rc<RefCell<Vec<usize>>>,
+}
+
 /// Builds the bottom query tab strip for a table-layout report.
+///
+/// The strip looks like libadwaita's tab bar and scrolls when there are more tabs than fit; dragging
+/// pans it, and tabs cannot be reordered or dragged away. Choosing one tells `on_select` which query it is.
 pub(crate) fn build_query_tab_bar<F>(
     query_names: &[String],
     active_query_index: usize,
@@ -35,30 +53,47 @@ pub(crate) fn build_query_tab_bar<F>(
 where
     F: Fn(usize) + Clone + 'static,
 {
-    let tab_bar = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-    tab_bar.add_css_class("table-query-tab-bar");
-    tab_bar.set_hexpand(true);
+    let holder = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    holder.add_css_class("table-query-tab-bar");
+    holder.set_hexpand(true);
 
     if query_names.len() <= 1 {
-        return tab_bar;
+        return holder;
     }
 
-    for (index, query_name) in query_names.iter().enumerate() {
-        let button = gtk::Button::with_label(&query_tab_label(query_name));
-        button.add_css_class("table-query-tab");
-        if index == active_query_index {
-            button.add_css_class("active-query-tab");
-        }
-        button.set_tooltip_text(Some(query_name));
-
-        let on_select = on_select.clone();
-        button.connect_clicked(move |_| {
-            on_select(index);
+    let strip = TabStrip::new(TabStripConfig {
+        drag: TabDrag::Pan,
+        max_title_chars: QUERY_TAB_LABEL_MAX_CHARS as i32,
+        ..TabStripConfig::default()
+    });
+    let items: Vec<TabItem> = query_names.iter().map(|name| TabItem::new(&query_tab_label(name), name)).collect();
+    strip.set_tabs(&items, active_query_index);
+    let order = Rc::new(RefCell::new((0..query_names.len()).collect::<Vec<usize>>()));
+    {
+        let order = order.clone();
+        strip.connect_select(move |position| {
+            if let Some(query) = order.borrow().get(position).copied() {
+                on_select(query);
+            }
         });
-        tab_bar.append(&button);
     }
+    holder.append(strip.widget());
+    // SAFETY: the value is only read back as the same type by `select_query_tab`.
+    unsafe {
+        holder.set_data(TAB_STRIP_KEY, QueryTabs { strip, order });
+    }
+    holder
+}
 
-    tab_bar
+/// Shows a query's tab as the selected one without reporting it as chosen by the user.
+pub(crate) fn select_query_tab(tab_bar: &gtk::Box, query_index: usize) {
+    // SAFETY: the value was stored by `build_query_tab_bar` with this type.
+    let Some(stored) = (unsafe { tab_bar.data::<QueryTabs>(TAB_STRIP_KEY) }) else { return };
+    let tabs = unsafe { stored.as_ref() };
+    let position = tabs.order.borrow().iter().position(|query| *query == query_index);
+    if let Some(position) = position {
+        tabs.strip.select(position);
+    }
 }
 
 #[cfg(test)]
@@ -114,5 +149,27 @@ mod tests {
             label.ends_with('…'),
             "Truncated query tab labels should end with an ellipsis."
         );
+    }
+
+    #[relm4::gtk::test]
+    fn a_report_with_one_query_has_no_tabs() {
+        use relm4::gtk::prelude::*;
+        let bar = super::build_query_tab_bar(&[String::from("Only")], 0, |_| {});
+        assert!(bar.first_child().is_none());
+    }
+
+    #[relm4::gtk::test]
+    fn selecting_a_tab_from_code_does_not_report_it() {
+        use relm4::gtk::prelude::*;
+        let chosen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let names: Vec<String> = (1..=5).map(|n| format!("Query {n}")).collect();
+        let bar = {
+            let chosen = chosen.clone();
+            super::build_query_tab_bar(&names, 1, move |index| chosen.borrow_mut().push(index))
+        };
+        super::select_query_tab(&bar, 3);
+        assert!(chosen.borrow().is_empty());
+        let tabs = unsafe { bar.data::<super::QueryTabs>(super::TAB_STRIP_KEY) }.unwrap();
+        assert_eq!(unsafe { tabs.as_ref() }.strip.selected(), 3);
     }
 }

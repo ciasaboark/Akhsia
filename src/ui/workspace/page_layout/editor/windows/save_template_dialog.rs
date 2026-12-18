@@ -17,7 +17,6 @@ use crate::state::template::{
     MAX_DESCRIPTION_CHARS, MAX_TITLE_CHARS, TemplateChange, TemplateExportOptions, build_template, clean_description,
     clean_title,
 };
-use crate::template_storage::{resolve_target, templates_dir, write_template};
 use crate::ui::workspace::page_layout::common::layout_adapter::PageSetSummary;
 use crate::ui::workspace::page_layout::editor::page_sets::page_layout_from_page_sets;
 use crate::ui::workspace::page_layout::renderer::cairo_draw::PageBitmapV1;
@@ -187,15 +186,12 @@ impl Form {
         let title = clean_title(self.title.text().as_str());
         self.error.set_visible(false);
         self.save.set_sensitive(!title.is_empty());
-        let target = (!title.is_empty())
-            .then(|| templates_dir().ok().map(|dir| resolve_target(&dir, &title)))
-            .flatten();
-        match target.as_ref().filter(|target| target.overwrites()) {
-            Some(target) => {
+        let existing = self.holder(&title).map(|(_, existing)| existing);
+        match existing {
+            Some(existing) => {
                 self.save.set_label("Overwrite");
                 self.save.remove_css_class("suggested-action");
                 self.save.add_css_class("destructive-action");
-                let existing = target.existing_title.clone().unwrap_or_default();
                 self.overwrite_note
                     .set_text(&format!("A template titled \u{201c}{existing}\u{201d} already exists and will be replaced."));
                 self.overwrite_note.set_visible(true);
@@ -209,7 +205,16 @@ impl Form {
         }
     }
 
-    /// Builds the template, makes its thumbnail and writes it into the templates folder.
+    /// The template that has the title, and its title as it was written, if there is one.
+    fn holder(&self, title: &str) -> Option<(String, String)> {
+        let catalog = crate::template_catalog::current().ok()?;
+        let id = catalog.title_holder(title, None)?;
+        let existing = catalog.record(&id).map(|record| record.title).unwrap_or_default();
+        Some((id, existing))
+    }
+
+    /// Builds the template, makes its thumbnail and saves it in the catalog, replacing the template
+    /// that has the title when there is one.
     fn write(&self) -> Result<PathBuf, String> {
         let source = &self.source;
         let (mut file, _) = build_template(
@@ -224,7 +229,11 @@ impl Form {
             None,
         )?;
         file.thumbnail = Some(make_thumbnail(&file)?);
-        write_template(&templates_dir()?, &file)
+        let overwrite = self.holder(&file.template.title).is_some();
+        crate::template_catalog::current()?
+            .save(None, &file, overwrite)
+            .map(|saved| saved.path)
+            .map_err(|error| error.to_string())
     }
 }
 
@@ -234,6 +243,7 @@ impl Form {
 pub(crate) fn show_save_as_template_dialog(
     parent: Option<&gtk::Window>,
     page_set: PageSetSummary,
+    initial_description: &str,
     on_saved: impl Fn(PathBuf, bool) + 'static,
 ) {
     let source = SourcePageSet {
@@ -311,6 +321,8 @@ pub(crate) fn show_save_as_template_dialog(
             count.set_text(&format!("{}/{MAX_DESCRIPTION_CHARS}", buffer.char_count()));
         });
     }
+
+    description.set_text(initial_description);
 
     let default_author = crate::app_settings::PreferenceStore::open_or_default()
         .settings()
@@ -467,15 +479,30 @@ pub(crate) fn show_save_as_template_dialog(
     }
     {
         let (form_for_save, on_saved) = (form.clone(), Rc::new(on_saved));
-        form.save.connect_clicked(move |_| match form_for_save.write() {
-            Ok(path) => {
-                let reveal = form_for_save.reveal.is_active();
-                form_for_save.window.close();
-                on_saved(path, reveal);
-            }
-            Err(message) => {
-                form_for_save.error.set_text(&message);
-                form_for_save.error.set_visible(true);
+        let on_saved = on_saved.clone();
+        form.save.connect_clicked(move |_| {
+            // Replacing a template is asked about first.
+            let title = clean_title(form_for_save.title.text().as_str());
+            let replaced = form_for_save.holder(&title).map(|(_, existing)| existing);
+            let save = {
+                let (form, on_saved) = (form_for_save.clone(), on_saved.clone());
+                move || match form.write() {
+                    Ok(path) => {
+                        let reveal = form.reveal.is_active();
+                        form.window.close();
+                        on_saved(path, reveal);
+                    }
+                    Err(message) => {
+                        form.error.set_text(&message);
+                        form.error.set_visible(true);
+                    }
+                }
+            };
+            match replaced {
+                Some(existing) => {
+                    crate::ui::template_editor_window::confirm_overwrite(Some(&form_for_save.window), &existing, false, save)
+                }
+                None => save(),
             }
         });
     }

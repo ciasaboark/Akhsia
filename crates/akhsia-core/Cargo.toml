@@ -1,0 +1,19 @@
+[package]
+name = "akhsia-core"
+version = "0.1.0"
+edition = "2024"
+license = "BSD-3-Clause"
+description = "Report file format and thumbnails, shared by Akhsia and the thumbnailers of each operating system"
+
+# Nothing here may depend on GTK or on an operating system's UI: the thumbnailers run inside file managers, such as
+# Windows Explorer's thumbnail host, where only this crate and the Rust standard library are available.
+[dependencies]
+base64 = "0.22"
+blake3 = "1"
+image = { version = "0.25", default-features = false, features = ["png"] }
+reed-solomon-erasure = "6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+uuid = { version = "1.23.1", features = ["v4"] }

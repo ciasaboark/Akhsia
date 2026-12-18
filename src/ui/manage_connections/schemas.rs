@@ -234,6 +234,13 @@ fn append_schema_group(
         }
         empty.set_xalign(0.0);
         empty.set_margin_start(24);
+        // Driver errors can be long; wrap them instead of forcing a horizontal scroll,
+        // and let the user copy them.
+        empty.set_wrap(true);
+        empty.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        empty.set_max_width_chars(1);
+        empty.set_hexpand(true);
+        empty.set_selectable(empty_error.is_some());
         list_box.append(&empty);
         return;
     }

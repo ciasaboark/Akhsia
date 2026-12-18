@@ -221,10 +221,7 @@ mod tests {
             &["Sales".to_string(), "Inventory".to_string()],
             &[
                 Some(&QueryResult {
-                    columns: vec![ResultColumn {
-                        name: "amount".to_string(),
-                        source: None,
-                    }],
+                    columns: vec![ResultColumn::new("amount".to_string(), None)],
                     rows: Vec::new(),
                     row_count: 0,
                 }),
@@ -257,14 +254,8 @@ mod tests {
             &["2d0040ad-214e-54bf-88ef-80c9f0c84ebd".to_string()],
             &[Some(&QueryResult {
                 columns: vec![
-                    ResultColumn {
-                        name: "first".to_string(),
-                        source: None,
-                    },
-                    ResultColumn {
-                        name: "second".to_string(),
-                        source: None,
-                    },
+                    ResultColumn::new("first".to_string(), None),
+                    ResultColumn::new("second".to_string(), None),
                 ],
                 rows: Vec::new(),
                 row_count: 0,

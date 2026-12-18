@@ -6,7 +6,7 @@ use relm4::gtk;
 use relm4::gtk::prelude::*;
 use adw::prelude::*;
 
-use crate::state::{OpenReportState, PageOrientationV1};
+use crate::state::{OpenReportState, PageSetupV1};
 use crate::ui::workspace::page_layout::renderer::cairo_draw::draw_page;
 use crate::ui::workspace::page_layout::renderer::pdf::page_size_points;
 use crate::ui::workspace::page_layout::renderer::render_plan::{
@@ -56,6 +56,13 @@ pub(crate) fn plan_for_report(state: &crate::state::AppState, report: &OpenRepor
         &result_refs,
     )
     .ok()
+    .map(|mut plan| {
+        plan.document_info = super::render_plan::PdfDocumentInfo {
+            author: report.report.author.clone(),
+            subject: report.report.description.clone(),
+        };
+        plan
+    })
 }
 
 /// Tells the user why an output action could not start.
@@ -84,15 +91,24 @@ pub(crate) fn show_nothing_to_output(parent: &gtk::ApplicationWindow) {
     );
 }
 
+/// The paper to print a page on, as its short and long side in points, and the orientation to
+/// print it in.
+///
+/// The paper is exactly the size of the page, whatever way it is set up. GTK describes a sheet by
+/// its short and long side and turns it with the orientation, so the page is printed on its side
+/// when it is wider than tall, and upright otherwise. The orientation stored in the page setup is
+/// not consulted: the page's own shape already says which way it goes.
+fn paper_and_orientation(setup: &PageSetupV1) -> ((f64, f64), gtk::PageOrientation) {
+    let (width, height) = page_size_points(setup);
+    let paper = if width <= height { (width, height) } else { (height, width) };
+    let orientation = if width > height { gtk::PageOrientation::Landscape } else { gtk::PageOrientation::Portrait };
+    (paper, orientation)
+}
+
 /// Builds the GTK page setup for one page of the plan.
-fn gtk_page_setup(page: &PageRenderPageV1) -> gtk::PageSetup {
-    let (width, height) = page_size_points(&page.page_setup);
+pub(crate) fn gtk_page_setup(page: &PageRenderPageV1) -> gtk::PageSetup {
+    let ((short, long), orientation) = paper_and_orientation(&page.page_setup);
     let setup = gtk::PageSetup::new();
-    let (short, long) = if width <= height {
-        (width, height)
-    } else {
-        (height, width)
-    };
     setup.set_paper_size(&gtk::PaperSize::new_custom(
         "page",
         "Page",
@@ -100,13 +116,7 @@ fn gtk_page_setup(page: &PageRenderPageV1) -> gtk::PageSetup {
         long,
         gtk::Unit::Points,
     ));
-    setup.set_orientation(if matches!(page.page_setup.orientation, PageOrientationV1::Landscape)
-        || width > height
-    {
-        gtk::PageOrientation::Landscape
-    } else {
-        gtk::PageOrientation::Portrait
-    });
+    setup.set_orientation(orientation);
     for set_margin in [
         gtk::PageSetup::set_top_margin,
         gtk::PageSetup::set_bottom_margin,
@@ -232,6 +242,15 @@ fn print_plan_with_print_dialog(
         .build();
     let parent = parent.clone();
     let dialog_for_print = dialog.clone();
+    // The pages chosen before this dialog are drawn on worker threads while the user picks a printer. The dialog's own
+    // range is only known when Print is pressed, and is applied to the finished document then and not before: a page
+    // taken out earlier could only be had back by drawing it again.
+    let chosen_sheets: Vec<usize> = if plan.row_count() > 0 {
+        plan.page_indexes_for_rows(&chosen_rows)
+    } else {
+        (0..plan.pages.len()).collect()
+    };
+    let render = super::print_render::PrintRender::start(&plan, chosen_sheets);
     dialog.setup(Some(&parent.clone()), gio::Cancellable::NONE, move |result| {
         let setup = match result {
             Ok(setup) => setup,
@@ -247,36 +266,65 @@ fn print_plan_with_print_dialog(
             }
         };
         let settings = setup.print_settings();
-        let sheets = if plan.row_count() > 0 {
+        let wanted: Vec<usize> = if plan.row_count() > 0 {
             plan.page_indexes_for_rows(&rows_to_print(&chosen_rows, Some(&settings)))
         } else {
             (0..plan.pages.len()).collect()
         };
-        let bytes = match crate::ui::workspace::page_layout::renderer::cairo_draw::render_plan_pages_to_pdf(&plan, Some(&sheets)) {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                show_message(&parent, "Could not print", &format!("{error:?}"));
-                return;
+        // Where in the finished document the wanted pages are.
+        let keep: Vec<usize> = render
+            .sheets()
+            .iter()
+            .enumerate()
+            .filter(|(_, sheet)| wanted.contains(sheet))
+            .map(|(position, _)| position)
+            .collect();
+        let print = {
+            let (parent, dialog_for_print, setup) = (parent.clone(), dialog_for_print.clone(), setup.clone());
+            move |document: Result<std::rc::Rc<Vec<u8>>, String>| {
+                let bytes = match document.and_then(|all| {
+                    super::pdf_parallel::keep_pages(&all, &keep).map_err(|error| error.message)
+                }) {
+                    Ok(bytes) => bytes,
+                    Err(message) => {
+                        show_message(&parent, "Could not print", &message);
+                        return;
+                    }
+                };
+                let parent_for_stream = parent.clone();
+                dialog_for_print.print(Some(&parent), Some(&setup), gio::Cancellable::NONE, move |result| match result {
+                    Ok(stream) => {
+                        let written = stream.write_all(&bytes[..], gio::Cancellable::NONE);
+                        let closed = stream.close(gio::Cancellable::NONE);
+                        if let Err(error) = written.map(|_| ()).and(closed) {
+                            show_message(&parent_for_stream, "Printing failed", &error.to_string());
+                        }
+                    }
+                    // The same applies to cancelling while the job is being handed over.
+                    Err(error) => {
+                        if !error.matches(gtk::DialogError::Dismissed)
+                            && !error.matches(gtk::DialogError::Cancelled)
+                        {
+                            show_message(&parent_for_stream, "Could not print", &error.to_string());
+                        }
+                    }
+                });
             }
         };
-        let parent_for_stream = parent.clone();
-        dialog_for_print.print(Some(&parent), Some(&setup), gio::Cancellable::NONE, move |result| match result {
-            Ok(stream) => {
-                let written = stream.write_all(&bytes[..], gio::Cancellable::NONE);
-                let closed = stream.close(gio::Cancellable::NONE);
-                if let Err(error) = written.map(|_| ()).and(closed) {
-                    show_message(&parent_for_stream, "Printing failed", &error.to_string());
+        if render.is_ready() {
+            render.when_ready(print);
+        } else {
+            // Still being drawn: say so, if it takes more than a moment.
+            let waiting = super::print_render::PrintWaitDialog::start(&parent, &render);
+            render.when_ready(move |document| {
+                // Giving up from the window means nothing is printed, whenever the pages come.
+                let gave_up = waiting.was_cancelled();
+                waiting.close();
+                if !gave_up {
+                    print(document);
                 }
-            }
-            // The same applies to cancelling while the job is being handed over.
-            Err(error) => {
-                if !error.matches(gtk::DialogError::Dismissed)
-                    && !error.matches(gtk::DialogError::Cancelled)
-                {
-                    show_message(&parent_for_stream, "Could not print", &error.to_string());
-                }
-            }
-        });
+            });
+        }
     });
 }
 
@@ -309,7 +357,10 @@ pub(crate) fn print_plan(parent: &gtk::ApplicationWindow, plan: PageRenderPlanV1
 /// Uses `GtkPrintDialog` by default; set `AKHSIA_PRINT_API=operation` to use the older
 /// `GtkPrintOperation` path for comparison.
 fn start_print(parent: &gtk::ApplicationWindow, plan: Rc<PageRenderPlanV1>, chosen_rows: Rc<Vec<usize>>, job_name: &str) {
-    if std::env::var("AKHSIA_PRINT_API").as_deref() != Ok("operation") {
+    // GtkPrintDialog only exists where GIO's Unix support does (Linux, macOS); on Windows GTK
+    // answers "not supported on this platform". GtkPrintOperation drives the native Windows
+    // print dialog, so Windows always takes that path.
+    if !cfg!(windows) && std::env::var("AKHSIA_PRINT_API").as_deref() != Ok("operation") {
         print_plan_with_print_dialog(parent, plan, chosen_rows, job_name);
         return;
     }
@@ -340,6 +391,36 @@ fn start_print(parent: &gtk::ApplicationWindow, plan: Rc<PageRenderPlanV1>, chos
 #[cfg(test)]
 mod tests {
     use relm4::gtk;
+
+    /// The paper is as large as the page and is turned only when the page is wider than tall,
+    /// whatever orientation the page setup holds.
+    #[test]
+    fn printing_uses_the_size_of_the_page_and_turns_it_only_when_it_is_wider_than_tall() {
+        use crate::state::{LengthV1, PageOrientationV1, PageSetupV1, PaperSizeV1};
+        let custom = |width: f64, height: f64, orientation| PageSetupV1 {
+            paper_size: PaperSizeV1::Custom { width: LengthV1::inches(width), height: LengthV1::inches(height) },
+            orientation,
+            ..PageSetupV1::default()
+        };
+        for orientation in [PageOrientationV1::Portrait, PageOrientationV1::Landscape] {
+            // 3 in wide by 20 in tall is printed upright on a sheet of that size.
+            let (paper, turned) = super::paper_and_orientation(&custom(3.0, 20.0, orientation));
+            assert_eq!(paper, (216.0, 1440.0));
+            assert_eq!(turned, gtk::PageOrientation::Portrait);
+            // 20 in wide by 3 in tall is the same sheet, turned.
+            let (paper, turned) = super::paper_and_orientation(&custom(20.0, 3.0, orientation));
+            assert_eq!(paper, (216.0, 1440.0));
+            assert_eq!(turned, gtk::PageOrientation::Landscape);
+        }
+        // A standard size is turned by its orientation, as before.
+        let mut letter = PageSetupV1::default();
+        letter.paper_size = PaperSizeV1::Letter;
+        assert_eq!(super::paper_and_orientation(&letter).1, gtk::PageOrientation::Portrait);
+        letter.orientation = PageOrientationV1::Landscape;
+        let (paper, turned) = super::paper_and_orientation(&letter);
+        assert_eq!(paper, (612.0, 792.0));
+        assert_eq!(turned, gtk::PageOrientation::Landscape);
+    }
     /// All print messages share one neutral Close action. Verify safe keyboard defaults and
     /// literal diagnostics, since these windows may contain raw renderer or printing errors.
     #[gtk::test]

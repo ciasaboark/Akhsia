@@ -1,0 +1,444 @@
+//! The widgets of the chat's items. Each one can take the item's newer form without being rebuilt where that would
+//! lose the reader's place.
+
+use std::rc::Rc;
+
+use adw::prelude::*;
+use akhsia_ai::agent::CallStatus;
+use akhsia_ai::model::ToolCall;
+use relm4::gtk;
+use relm4::gtk::glib;
+use relm4::gtk::pango;
+
+use super::approval_card::{self, keep_unselected, label};
+use crate::assistant::session::Reply;
+
+/// Answers the request for approval of a call.
+type Decide = Rc<dyn Fn(&str, Reply)>;
+use super::markdown::{self, Block};
+use crate::assistant::transcript::{Item, NoticeKind};
+
+/// What the items can ask for.
+pub(super) struct Actions {
+    pub(super) decide: Decide,
+    /// What the request for approval of a call offers besides allowing it.
+    pub(super) offer: Rc<dyn Fn(&str) -> approval_card::Extra>,
+    pub(super) continue_turn: Rc<dyn Fn()>,
+    pub(super) open_link: Rc<dyn Fn(&str)>,
+    pub(super) revert: super::changes::Revert,
+}
+
+enum Kind {
+    Response { body: gtk::Box, blocks: Vec<Block>, text: Rc<std::cell::RefCell<String>> },
+    Thinking(gtk::Label),
+    Tool { expanded: Rc<std::cell::Cell<bool>> },
+    Other,
+}
+
+pub(super) struct ItemView {
+    pub(super) widget: gtk::Box,
+    kind: Kind,
+}
+
+fn copy_button(tooltip: &str, text: impl Fn() -> String + 'static) -> gtk::Button {
+    let button = gtk::Button::builder()
+        .icon_name("edit-copy-symbolic")
+        .tooltip_text(tooltip)
+        .halign(gtk::Align::End)
+        .css_classes(["flat", "ai-copy"])
+        .build();
+    button.connect_clicked(move |button| button.clipboard().set_text(&text()));
+    button
+}
+
+fn markup_label(markup: &str, actions: &Rc<Actions>) -> gtk::Label {
+    let label = label("");
+    label.set_markup(markup);
+    let actions = actions.clone();
+    label.connect_activate_link(move |_, target| {
+        // Nothing the assistant writes is ever opened outside the app.
+        if target.starts_with(markdown::APP_LINK) {
+            (actions.open_link)(target);
+        }
+        glib::Propagation::Stop
+    });
+    label
+}
+
+fn block_widget(block: &Block, actions: &Rc<Actions>) -> gtk::Widget {
+    match block {
+        Block::Text(markup) => markup_label(markup, actions).upcast(),
+        Block::Heading { level, markup } => {
+            let label = markup_label(markup, actions);
+            label.add_css_class(if *level <= 2 { "title-4" } else { "heading" });
+            label.upcast()
+        }
+        Block::Item { depth, marker, markup } => {
+            let row = gtk::Box::builder().spacing(6).margin_start(4 + 16 * i32::try_from(*depth).unwrap_or(0)).build();
+            let marker = label(marker);
+            marker.set_valign(gtk::Align::Start);
+            row.append(&marker);
+            let text = markup_label(markup, actions);
+            text.set_hexpand(true);
+            row.append(&text);
+            row.upcast()
+        }
+        Block::Quote(markup) => {
+            let label = markup_label(markup, actions);
+            label.add_css_class("ai-quote");
+            label.upcast()
+        }
+        Block::Code { language, code } => {
+            let column = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["ai-code"]).build();
+            let header = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            let name = label(language);
+            name.set_hexpand(true);
+            name.add_css_class("caption");
+            name.add_css_class("dim-label");
+            header.append(&name);
+            let copied = code.clone();
+            header.append(&copy_button("Copy code", move || copied.clone()));
+            column.append(&header);
+            let text = label(code);
+            text.add_css_class("monospace");
+            column.append(&text);
+            column.upcast()
+        }
+        Block::Table(table) => {
+            let text = gtk::Label::builder().label(table).xalign(0.0).selectable(true).css_classes(["monospace"]).build();
+            keep_unselected(&text);
+            gtk::ScrolledWindow::builder()
+                .child(&text)
+                .vscrollbar_policy(gtk::PolicyType::Never)
+                .propagate_natural_height(true)
+                .css_classes(["ai-code"])
+                .build()
+                .upcast()
+        }
+        Block::Rule => gtk::Separator::new(gtk::Orientation::Horizontal).upcast(),
+    }
+}
+
+/// Brings a response up to date, replacing only the blocks that changed. Text usually grows only in the last one.
+fn show_blocks(body: &gtk::Box, shown: &mut Vec<Block>, blocks: Vec<Block>, actions: &Rc<Actions>) {
+    let mut widgets = Vec::new();
+    let mut child = body.first_child();
+    while let Some(widget) = child {
+        child = widget.next_sibling();
+        widgets.push(widget);
+    }
+    for (index, block) in blocks.iter().enumerate() {
+        match (shown.get(index), widgets.get(index)) {
+            (Some(old), Some(_)) if old == block => {}
+            (Some(Block::Text(_)), Some(widget)) if matches!(block, Block::Text(_)) => {
+                if let (Block::Text(markup), Some(label)) = (block, widget.downcast_ref::<gtk::Label>()) {
+                    label.set_markup(markup);
+                }
+            }
+            (Some(_), Some(widget)) => {
+                let replacement = block_widget(block, actions);
+                body.insert_child_after(&replacement, Some(widget));
+                body.remove(widget);
+            }
+            _ => body.append(&block_widget(block, actions)),
+        }
+    }
+    for widget in widgets.iter().skip(blocks.len()) {
+        body.remove(widget);
+    }
+    *shown = blocks;
+}
+
+/// JSON laid out to be read: the line breaks inside its texts, such as those of a query, are real ones.
+fn readable(json: &str) -> String {
+    let mut shown = String::with_capacity(json.len());
+    for line in json.lines() {
+        if !shown.is_empty() {
+            shown.push('\n');
+        }
+        let indent = line.len() - line.trim_start().len();
+        let mut characters = line.chars();
+        while let Some(character) = characters.next() {
+            if character != '\\' {
+                shown.push(character);
+                continue;
+            }
+            match characters.next() {
+                Some('n') => {
+                    shown.push('\n');
+                    shown.push_str(&" ".repeat(indent + 4));
+                }
+                Some('r') => {}
+                Some('t') => shown.push_str("    "),
+                Some(other) => {
+                    shown.push('\\');
+                    shown.push(other);
+                }
+                None => shown.push('\\'),
+            }
+        }
+    }
+    shown
+}
+
+fn pretty(value: &serde_json::Value) -> String {
+    serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())
+}
+
+/// The icon, words and style of a tool call. One that needed no approval and worked looks like any other.
+fn tool_state(status: Option<CallStatus>, approved: Option<&'static str>) -> (&'static str, &'static str, Option<&'static str>) {
+    match status {
+        None => ("content-loading-symbolic", "Waiting", None),
+        Some(CallStatus::Succeeded) if approved.is_some() => ("object-select-symbolic", approved.unwrap_or_default(), Some("approved")),
+        Some(status @ CallStatus::Succeeded) => ("object-select-symbolic", status.label(), None),
+        Some(status @ (CallStatus::Rejected | CallStatus::Denied)) => ("process-stop-symbolic", status.label(), Some("rejected")),
+        Some(status @ CallStatus::Failed) => ("dialog-warning-symbolic", status.label(), Some("failed")),
+        Some(status @ (CallStatus::Expired | CallStatus::Cancelled | CallStatus::Superseded | CallStatus::Held)) => ("dialog-warning-symbolic", status.label(), None),
+    }
+}
+
+/// One part of an opened tool call: a heading, a button that copies the part, and its text, which scrolls when long.
+fn section(card: &gtk::Box, title: &str, shown: &str, copied: String) {
+    card.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    let header = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let heading = label(title);
+    heading.add_css_class("caption-heading");
+    heading.set_hexpand(true);
+    header.append(&heading);
+    header.append(&copy_button(&format!("Copy {}", title.to_lowercase()), move || copied.clone()));
+    card.append(&header);
+    let text = label(shown);
+    text.add_css_class("monospace");
+    text.add_css_class("ai-tool-text");
+    text.set_valign(gtk::Align::Start);
+    let scrolled = gtk::ScrolledWindow::builder()
+        .child(&text)
+        .propagate_natural_height(true)
+        .min_content_height(i32::try_from(shown.lines().count().min(5)).unwrap_or(1) * 17)
+        .max_content_height(260)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .build();
+    card.append(&scrolled);
+}
+
+/// A tool call as a card of its own: what was called and how it ended, what it was given, what came back, and what
+/// the model was told to do about it.
+fn tool_card(call: &ToolCall, outcome: Option<&(CallStatus, String)>, approved: Option<&'static str>, advice: &str, close: &gtk::Button) -> gtk::Box {
+    let (icon, state, style) = tool_state(outcome.map(|(status, _)| *status), approved);
+    let card = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).css_classes(["card", "ai-tool-card"]).build();
+    if let Some(style) = style {
+        card.add_css_class(style);
+    }
+    let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    header.append(&gtk::Image::builder().icon_name(icon).valign(gtk::Align::Start).margin_top(2).build());
+    let titles = gtk::Box::builder().orientation(gtk::Orientation::Vertical).hexpand(true).build();
+    let name = label(&format!("Tool: {}", call.name));
+    name.add_css_class("heading");
+    titles.append(&name);
+    titles.append(&label(&format!("Status: {state}")));
+    header.append(&titles);
+    header.append(close);
+    card.append(&header);
+    let arguments = pretty(&call.input);
+    section(&card, "Arguments", &readable(&arguments), arguments);
+    if let Some((_, result)) = outcome {
+        let laid_out = serde_json::from_str::<serde_json::Value>(result).map_or_else(|_| result.clone(), |value| readable(&pretty(&value)));
+        section(&card, "Result", &laid_out, result.clone());
+    }
+    if !advice.is_empty() {
+        section(&card, "Instructions to the model", advice, advice.to_owned());
+    }
+    card
+}
+
+fn tool_pill(call: &ToolCall, outcome: Option<&(CallStatus, String)>, approved: Option<&'static str>, advice: &str, expanded: &Rc<std::cell::Cell<bool>>) -> gtk::Box {
+    let column = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    let (icon, state, style) = tool_state(outcome.map(|(status, _)| *status), approved);
+    let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    content.append(&gtk::Image::from_icon_name(icon));
+    content.append(&gtk::Label::builder().label(&call.name).ellipsize(pango::EllipsizeMode::End).build());
+    content.append(&gtk::Label::builder().label(state).css_classes(["dim-label", "caption"]).ellipsize(pango::EllipsizeMode::End).build());
+    let pill = gtk::Button::builder().child(&content).halign(gtk::Align::Start).tooltip_text("Show the call").css_classes(["ai-tool-pill"]).build();
+    if let Some(style) = style {
+        pill.add_css_class(style);
+    }
+    let close = gtk::Button::builder().icon_name("pan-up-symbolic").tooltip_text("Hide the call").valign(gtk::Align::Start).css_classes(["flat", "ai-copy"]).build();
+    let card = tool_card(call, outcome, approved, advice, &close);
+    // The pill gives way to the card, and comes back when the card is closed.
+    let show: Rc<dyn Fn(bool)> = {
+        let (pill, card, expanded) = (pill.downgrade(), card.downgrade(), expanded.clone());
+        Rc::new(move |open| {
+            expanded.set(open);
+            if let (Some(pill), Some(card)) = (pill.upgrade(), card.upgrade()) {
+                pill.set_visible(!open);
+                card.set_visible(open);
+            }
+        })
+    };
+    show(expanded.get());
+    pill.connect_clicked({
+        let show = show.clone();
+        move |_| show(true)
+    });
+    close.connect_clicked(move |_| show(false));
+    column.append(&pill);
+    column.append(&card);
+    column
+}
+
+fn clear(widget: &gtk::Box) {
+    while let Some(child) = widget.first_child() {
+        widget.remove(&child);
+    }
+}
+
+/// Fills a widget with an item that is built afresh each time it changes.
+fn fill(widget: &gtk::Box, item: &Item, expanded: &Rc<std::cell::Cell<bool>>, actions: &Rc<Actions>) {
+    clear(widget);
+    match item {
+        Item::User(text) => {
+            let text = label(text);
+            text.add_css_class("ai-user");
+            text.set_halign(gtk::Align::End);
+            text.set_margin_start(32);
+            widget.append(&text);
+        }
+        Item::Tool { call, outcome, approved, advice } => widget.append(&tool_pill(call, outcome.as_ref(), *approved, advice, expanded)),
+        Item::Approval { call, preview, state } => {
+            let (actions, id) = (actions.clone(), call.id.clone());
+            let extra = (actions.offer)(&id);
+            let decide: Rc<dyn Fn(Reply)> = Rc::new(move |reply| {
+                let (actions, id) = (actions.clone(), id.clone());
+                // After the button has finished with the click, as answering replaces it.
+                glib::idle_add_local_once(move || (actions.decide)(&id, reply));
+            });
+            widget.append(&approval_card::build(preview, state, &extra, decide));
+        }
+        Item::Notice { kind, text } => {
+            let text = label(text);
+            text.add_css_class(match kind {
+                NoticeKind::Information => "ai-notice",
+                NoticeKind::Warning => "ai-warning",
+            });
+            widget.append(&text);
+        }
+        Item::Error { short, full } => {
+            let column = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).css_classes(["ai-error"]).build();
+            let message = label(short);
+            column.append(&message);
+            if full != short {
+                let more = gtk::Button::builder().label("Show more").halign(gtk::Align::Start).css_classes(["flat"]).build();
+                let (short, full) = (short.clone(), full.clone());
+                more.connect_clicked(move |button| {
+                    let showing = button.label().is_some_and(|label| label == "Show less");
+                    message.set_text(if showing { &short } else { &full });
+                    button.set_label(if showing { "Show more" } else { "Show less" });
+                });
+                column.append(&more);
+            }
+            widget.append(&column);
+        }
+        Item::Continue(reason) => {
+            let column = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).css_classes(["ai-warning"]).build();
+            column.append(&label(reason));
+            let button = gtk::Button::builder().label("Continue").halign(gtk::Align::Start).build();
+            let actions = actions.clone();
+            button.connect_clicked(move |button| {
+                button.set_sensitive(false);
+                let actions = actions.clone();
+                glib::idle_add_local_once(move || (actions.continue_turn)());
+            });
+            column.append(&button);
+            widget.append(&column);
+        }
+        Item::Changes(rows) => widget.append(&super::changes::card(rows, &actions.revert)),
+        Item::Response(_) | Item::Thinking(_) => {}
+    }
+}
+
+impl ItemView {
+    pub(super) fn new(item: &Item, actions: &Rc<Actions>) -> Self {
+        let widget = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        let kind = match item {
+            Item::Response(_) => {
+                let body = gtk::Box::new(gtk::Orientation::Vertical, 6);
+                let text = Rc::new(std::cell::RefCell::new(String::new()));
+                widget.append(&body);
+                let copied = text.clone();
+                widget.append(&copy_button("Copy response", move || copied.borrow().clone()));
+                Kind::Response { body, blocks: Vec::new(), text }
+            }
+            Item::Thinking(_) => {
+                let text = label("");
+                text.add_css_class("ai-thinking");
+                let heading = label("Thinking");
+                heading.add_css_class("caption-heading");
+                heading.add_css_class("dim-label");
+                widget.append(&heading);
+                widget.append(&text);
+                Kind::Thinking(text)
+            }
+            Item::Tool { .. } => Kind::Tool { expanded: Rc::default() },
+            _ => Kind::Other,
+        };
+        let mut view = Self { widget, kind };
+        view.update(item, actions);
+        view
+    }
+
+    pub(super) fn update(&mut self, item: &Item, actions: &Rc<Actions>) {
+        match (&mut self.kind, item) {
+            (Kind::Response { body, blocks, text }, Item::Response(markdown)) => {
+                text.borrow_mut().clone_from(markdown);
+                show_blocks(body, blocks, markdown::parse(markdown), actions);
+            }
+            (Kind::Thinking(label), Item::Thinking(thinking)) => label.set_text(thinking),
+            (Kind::Tool { expanded }, item) => fill(&self.widget, item, expanded, actions),
+            (_, item) => fill(&self.widget, item, &Rc::default(), actions),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn all<T: IsA<gtk::Widget>>(widget: &gtk::Widget, found: &mut Vec<T>) {
+        if let Some(widget) = widget.downcast_ref::<T>() {
+            found.push(widget.clone());
+        }
+        let mut child = widget.first_child();
+        while let Some(widget) = child {
+            all(&widget, found);
+            child = widget.next_sibling();
+        }
+    }
+
+    #[gtk::test]
+    fn an_opened_call_is_one_card_with_all_of_its_text_selectable() {
+        adw::init().unwrap();
+        let call = ToolCall { id: "1".into(), name: "edit_query".into(), input: serde_json::json!({ "sql": "select 1" }) };
+        let expanded = Rc::new(std::cell::Cell::new(false));
+        let outcome = (CallStatus::Denied, String::from("The user denied this request."));
+        let column = tool_pill(&call, Some(&outcome), None, "Do not call edit_query again.", &expanded);
+        let pill = column.first_child().and_downcast::<gtk::Button>().unwrap();
+        let card = column.last_child().unwrap();
+        assert!(pill.is_visible() && !card.is_visible() && pill.has_css_class("rejected") && card.has_css_class("rejected"));
+        pill.emit_clicked();
+        assert!(expanded.get() && !pill.is_visible() && card.is_visible());
+        let mut labels = Vec::<gtk::Label>::new();
+        all(&card, &mut labels);
+        let texts: Vec<String> = labels.iter().filter(|label| label.is_selectable()).map(|label| label.text().to_string()).collect();
+        for wanted in ["Tool: edit_query", "Status: Denied by user", "Arguments", "Result", "The user denied this request.", "Instructions to the model", "Do not call edit_query again."] {
+            assert!(texts.iter().any(|text| text == wanted), "{wanted}: {texts:?}");
+        }
+    }
+
+    #[test]
+    fn line_breaks_inside_texts_are_shown_as_such_and_other_escapes_kept() {
+        let json = pretty(&serde_json::json!({ "sql": "select 1\nfrom \"t\"", "path": "a\\nb" }));
+        let shown = readable(&json);
+        assert!(shown.contains("select 1\n      from \\\"t\\\""), "{shown}");
+        assert!(shown.contains("a\\\\nb"), "{shown}");
+    }
+}

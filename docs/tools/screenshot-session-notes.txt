@@ -1,0 +1,42 @@
+Screenshot test with a compositing manager (picom) in a private Xvfb session.
+
+START HERE: the numbered screenshots 01-05 in this folder are from the final setup: your own theme (light Adwaita, blue
+accent, Yaru-blue icons, Ubuntu Sans 11, Close button on the left, all copied from your gsettings), no mouse cursor,
+white background, popups and shadows composited. earlier-run-default-theme/ holds the first attempt (default orange
+accent, buttons on the right, cursor visible in some) and is only kept for comparison.
+
+Findings
+- The black boxes around menus, popovers and tooltips come from running without a compositor: GTK4 draws those as
+  transparent windows, and without compositing the transparent margin is black.
+- With picom compositing, they render correctly (02, 09): rounded corners and a soft shadow, no black box.
+- `import -window root` does NOT capture the composited screen (it showed a black background and no shadow).
+  Read Xvfb's framebuffer file instead: Xvfb -fbdir DIR, then `convert xwd:DIR/Xvfb_screen0 out.png`.
+- picom only paints the white background if the root pixmap is set (feh --bg-fill white.png). `xsetroot -solid white`
+  is not enough: the background stayed black.
+- GTK only draws its own window shadow when the window manager supports _GTK_FRAME_EXTENTS. Openbox does not
+  (rounded corners but no shadow, see 00-*). Metacity does (01), with its own compositor switched off.
+- The app forces server-side titlebars with GTK_CSD=0 unless the variable is set already, so the session sets GTK_CSD=1
+  to get the libadwaita titlebar and shadow that users see.
+- A modal file chooser needs GDK_DEBUG=no-portals here: there is no portal file-chooser backend in the session.
+- Transparent window PNG: capture the same still screen over a white and over a black root background, then
+  transparent-window.py computes the alpha (10-*). Corner alpha is 0 and the shadow fades 33 -> 12 -> 1 -> 0 below the
+  window edge.
+
+Theme and cursor
+- start-session.sh copies your colour scheme, accent colour, icon theme, fonts, text scale and window button layout
+  from gsettings (read only) into a private key file and a gtk-4.0 settings.ini, so the real settings are never changed.
+  GTK_THEME is deliberately not used: it conflicts with libadwaita.
+- The pointer is hidden with a cursor theme whose every cursor is one transparent pixel (XCURSOR_PATH/XCURSOR_THEME).
+  Hover highlights still work, so park the pointer over something neutral before a capture.
+- Metacity resets the root background when it starts, so feh sets the white one afterwards.
+- A tooltip appears when the pointer rests on a button; move the pointer away and wait before capturing.
+
+Known quirks
+- Small stale-paint fragments sometimes remain after a page changes (software rendering); a window resize or a
+  second capture clears them.
+- Tooltips are dark in the default theme by design.
+
+Files
+01 window with shadow  02 main menu open  03 Scheduled Jobs window  04 overflow popover in the schedule row
+05 transparent window PNG with its rounded corners and drop shadow (+ preview on blue, the two source captures)
+start-session.sh and transparent-window.py reproduce the setup.

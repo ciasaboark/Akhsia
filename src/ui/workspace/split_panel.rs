@@ -32,6 +32,18 @@ pub(crate) fn split_with_side_panel(
     side: &impl IsA<gtk::Widget>,
     side_at_end: bool,
 ) -> gtk::Paned {
+    split_with_side_panel_starting_at(key, main, side, side_at_end, 1.0)
+}
+
+/// Like [`split_with_side_panel`], but the panel starts `start_factor` times as wide as the least
+/// it needs (until the user drags the divider). It can still be made narrower, down to that least.
+pub(crate) fn split_with_side_panel_starting_at(
+    key: &'static str,
+    main: &impl IsA<gtk::Widget>,
+    side: &impl IsA<gtk::Widget>,
+    side_at_end: bool,
+    start_factor: f64,
+) -> gtk::Paned {
     // What the panel needs today is the least it may have.
     let minimum = side.measure(gtk::Orientation::Horizontal, -1).0.max(1);
 
@@ -57,7 +69,8 @@ pub(crate) fn split_with_side_panel(
     // The panel must not take its extra width from its own minimum.
     side.set_size_request(minimum, -1);
 
-    let side_width = Rc::new(Cell::new(chosen_width(key).unwrap_or(minimum).max(minimum)));
+    let starting = (f64::from(minimum) * start_factor.max(1.0)).round() as i32;
+    let side_width = Rc::new(Cell::new(chosen_width(key).unwrap_or(starting).max(minimum)));
     let placed = Rc::new(Cell::new(false));
     {
         // Once the paned has a width, put the divider where the panel gets its width.

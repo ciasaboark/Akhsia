@@ -315,7 +315,7 @@ fn autosize_at_handle(
     use crate::ui::workspace::page_layout::renderer::cairo_draw::{
         measure_column_fit_width, measure_header_fit_height, measure_row_fit_height,
     };
-    let (cells, hit, query_result) = {
+    let (cells, hit, query_result, queries) = {
         let viewport = state.borrow();
         let Some(cells) = viewport.selected_cells.clone() else {
             return;
@@ -329,7 +329,7 @@ fn autosize_at_handle(
         let Some(hit) = hit else {
             return;
         };
-        (cells, hit, viewport.query_result.clone())
+        (cells, hit, viewport.query_result.clone(), viewport.queries.clone())
     };
     let Some((table_width, table_height)) = objects
         .borrow()
@@ -353,7 +353,7 @@ fn autosize_at_handle(
                 table.table.header_height = measure_header_fit_height(table, table_height);
             }
             CellHandleKind::RowBottom => {
-                let bound = crate::ui::workspace::page_layout::common::layout_adapter::available_queries()
+                let bound = queries
                     .iter()
                     .find(|query| Some(query.uuid) == table.query_uuid())
                     .and_then(|query| query.result.clone());
@@ -362,7 +362,7 @@ fn autosize_at_handle(
             }
             CellHandleKind::Right | CellHandleKind::Left => {
                 // Measure against the query this table is bound to.
-                let bound = crate::ui::workspace::page_layout::common::layout_adapter::available_queries()
+                let bound = queries
                     .iter()
                     .find(|query| Some(query.uuid) == table.query_uuid())
                     .and_then(|query| query.result.clone());
@@ -750,7 +750,7 @@ fn install_primary_object_drag(
                             y: table_y,
                             // The line runs the full height of the divider, as tall as the column.
                             height: {
-                                let queries = crate::ui::workspace::page_layout::common::layout_adapter::available_queries();
+                                let queries = state.borrow().queries.clone();
                                 let result = queries
                                     .iter()
                                     .find(|query| Some(query.uuid) == table.query_uuid())

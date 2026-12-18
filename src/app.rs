@@ -37,30 +37,29 @@ use crate::query_execution::{
     ConnectionManager, QueryExecutionBatchViewModelV1, QueryExecutionConnectionSectionV1,
     QueryExecutionConnectionStatusV1, QueryExecutionFailurePolicyV1, QueryExecutionQueryRowV1,
     QueryExecutionQueryStatusV1, ReportExecutionEvent, ReportExecutionUpdate,
-    build_executable_query_for_query, initial_query_execution_order,
-    refresh_query_execution_order,
+    build_executable_query_for_query, initial_query_execution_order, refresh_query_execution_order,
 };
 use crate::report_storage::{
-    PersistedReportPreview, import_report, normalize_report_path, save_report,
+    PersistedReportPreview, import_report_with_version, normalize_report_path, save_report,
 };
 use crate::sql_completion::SqlMetadataCache;
 use crate::state::{
     AppState, ConnectionProfile, ConnectionRuntimeState, ConnectionType, ExecutionErrorAction,
     ExecutionState, OpenReportState, QueryPart, QueryResult, ReportAssetsV1, ReportAttachmentsV1,
     ReportDefinition, ReportLayout, ReportPreview, ReportPrompt, ReportQuery, ReportSelection,
-    next_select_all_target, selection_to_clipboard_text,
+    CopyKind, next_select_all_target, selection_to_clipboard_text,
 };
 use crate::ui::reconcile_query_page_sets;
 use crate::ui::workspace::page_layout::common::layout_adapter;
 use crate::ui::workspace::page_layout::common::layout_adapter::page_layout_from_page_sets;
 use crate::ui::workspace::page_layout::common::runtime::PageLayoutQueryRuntime;
+use crate::ui::workspace::page_layout::renderer::report_preview;
 use crate::ui::{
     EditReportDraft, NewReportDraft, ReportDialogInitialTab, ReportEditorQueryDiffV2, ShellCommand,
     ShellComponent, ShellInput, ShellOutput, SqlCompletionMetadataProvider, action_state_for_state,
-    blueprint::error_dialog::AkhErrorDialog,
-    show_about_window, show_desktop_integration_prompt, show_edit_connection_window,
-    show_edit_query_dialog_at_tab, show_imported_report_dialog, show_manage_connections_window,
-    show_new_report_dialog, show_preferences_window,
+    blueprint::error_dialog::AkhErrorDialog, show_about_window, show_desktop_integration_prompt,
+    show_edit_connection_window, show_edit_query_dialog_at_tab, show_imported_report_dialog,
+    show_manage_connections_window, show_new_report_dialog, show_preferences_window,
     show_prompt_runner_window, unsafe_sql_statement_names,
 };
 
@@ -130,7 +129,7 @@ fn used_prompt_names(report: &ReportDefinition) -> Vec<String> {
 }
 
 /// Returns whether the report query references the reserved selected-schema token.
-fn report_uses_selected_schema(report: &ReportDefinition) -> bool {
+pub(crate) fn report_uses_selected_schema(report: &ReportDefinition) -> bool {
     selected_schema_query_name(report).is_some()
 }
 
@@ -216,7 +215,9 @@ fn missing_connection_names_for_report(
         let Some(connection_name) = query.connection_name else {
             continue;
         };
-        let defined = connection_profiles.iter().any(|profile| profile.name == connection_name);
+        let defined = connection_profiles
+            .iter()
+            .any(|profile| profile.name == connection_name);
         if !defined && !missing.contains(&connection_name) {
             missing.push(connection_name);
         }
@@ -231,10 +232,19 @@ fn access_mode_reconnect_profiles(
     updated: &[ConnectionProfile],
     runtime_states: &HashMap<String, ConnectionRuntimeState>,
 ) -> Vec<ConnectionProfile> {
-    updated.iter().filter(|profile| previous.iter().any(|old| {
-        old.id == profile.id && old.allow_writes != profile.allow_writes
-            && runtime_states.get(&old.name).is_some_and(ConnectionRuntimeState::is_connected)
-    })).cloned().collect()
+    updated
+        .iter()
+        .filter(|profile| {
+            previous.iter().any(|old| {
+                old.id == profile.id
+                    && old.allow_writes != profile.allow_writes
+                    && runtime_states
+                        .get(&old.name)
+                        .is_some_and(ConnectionRuntimeState::is_connected)
+            })
+        })
+        .cloned()
+        .collect()
 }
 
 /// Returns enabled schema names for the supplied connection profile.
@@ -260,7 +270,7 @@ fn enabled_schema_names(profile: &ConnectionProfile) -> Vec<String> {
 }
 
 /// Returns prompt definitions used by the query, preserving prompt-manager order.
-fn used_prompts(report: &ReportDefinition) -> Vec<ReportPrompt> {
+pub(crate) fn used_prompts(report: &ReportDefinition) -> Vec<ReportPrompt> {
     let used_names = used_prompt_names(report)
         .into_iter()
         .collect::<HashSet<_>>();
@@ -274,12 +284,18 @@ fn used_prompts(report: &ReportDefinition) -> Vec<ReportPrompt> {
 
 /// Owns the top-level application state and shell controller.
 pub(crate) struct AppModel {
+    /// Retains process-owned services independently of auxiliary windows.
+    services: Rc<crate::application_services::ApplicationServices>,
+    /// Prevents repeated close events from opening duplicate scheduler exit prompts.
+    scheduler_exit_pending: bool,
     state: AppState,
     shell: Controller<ShellComponent>,
     accelerators: AppAccelerators,
     connection_profiles: Rc<RefCell<Vec<crate::state::ConnectionProfile>>>,
     connection_manager: ConnectionManager,
     preference_store: PreferenceStore,
+    /// Follows the size and state of the main window, to remember them.
+    window_tracker: Rc<crate::window_state::Tracker>,
     sql_metadata_cache: Rc<RefCell<SqlMetadataCache>>,
     next_connection_id: Rc<Cell<u64>>,
     next_report_id: u64,
@@ -291,6 +307,8 @@ pub(crate) struct AppModel {
     approved_execution_queries: HashMap<(u64, u64, usize), crate::query_execution::ApprovedQuery>,
     /// Revokes requests even after they have moved out of the pending payload map.
     query_cancellations: HashMap<u64, Vec<crate::query_execution::QueryCancellation>>,
+    /// Reports whose run the assistant started and that have not ended. Only these are cancelled when it is stopped.
+    assistant_runs: std::collections::BTreeSet<u64>,
     pending_execution_connection_order: HashMap<(u64, u64), VecDeque<String>>,
     pending_save_flow: Option<PendingSaveFlow>,
     /// Reports whose user agreed to save widgets from a newer version in this version's format.
@@ -312,11 +330,15 @@ pub(crate) enum NewerWidgetSaveResume {
     SaveFlow,
 }
 
+mod assistant_access;
+
 /// Describes the application-level messages received from child components.
 #[derive(Debug)]
 pub(crate) enum AppInput {
     /// Reports an event produced by the shell subtree.
     Shell(ShellOutput),
+    /// Does something for the AI assistant with the state of the app.
+    Assistant(assistant_access::AssistantErrand),
     /// Reports a command triggered by an application-level accelerator.
     Command(ShellCommand),
     /// Creates a new in-memory report from the dialog draft.
@@ -327,7 +349,10 @@ pub(crate) enum AppInput {
     SaveReportAs { report_id: u64, path: PathBuf },
     /// The user agreed to save a report that holds widgets from a newer version, and the save
     /// that was waiting for the answer continues.
-    NewerWidgetSaveConfirmed { report_id: u64, resume: NewerWidgetSaveResume },
+    NewerWidgetSaveConfirmed {
+        report_id: u64,
+        resume: NewerWidgetSaveResume,
+    },
     /// The user declined to save a report that holds widgets from a newer version.
     NewerWidgetSaveDeclined,
     /// The user agreed to print or export although some widgets cannot be drawn.
@@ -337,7 +362,8 @@ pub(crate) enum AppInput {
         path: PathBuf,
         request: ExportRequest,
         export_settings: ExportDialogSettings,
-        result_sender: std::sync::mpsc::Sender<Result<(), String>>,
+        result_sender: std::sync::mpsc::Sender<crate::export::progress::ExportEvent>,
+        cancel: crate::export::progress::ExportCancel,
     },
     /// Applies the result of a background export attempt to app-level state.
     ExportReportFinished {
@@ -363,6 +389,22 @@ pub(crate) enum AppInput {
     },
     /// Starts the dirty-close flow for the whole application.
     RequestExitApplication,
+    /// The application is to quit because it was asked to deliberately: the user chose Exit from the tray icon, or the
+    /// installer needs the program's files. That is a choice to stop the schedules, so no warning about them, and on
+    /// to the checks for unsaved reports.
+    ExitFromTray,
+    /// The main window was resized or maximized, or the other way round.
+    MainWindowChanged(crate::app_settings::MainWindowSettings),
+    /// The AI assistant panel moved between beside the main window and its own window.
+    AssistantPlacementChanged(crate::app_settings::AssistantPlacement),
+    /// A file was attached from the chat's + button, so its folder is remembered for the next attach.
+    AssistantAttachedFile(PathBuf),
+    /// Completes the asynchronous scheduled-job check before the normal dirty-report flow.
+    SchedulerExitChecked(Result<bool, String>),
+    /// Confirms application exit after the scheduler warning.
+    ConfirmSchedulerExit,
+    /// Leaves the application running after dismissing the scheduler warning.
+    CancelSchedulerExit,
     /// Continues closing one dirty report after the prompt choice is known.
     ResolveCloseDirtyReport {
         report_id: u64,
@@ -488,17 +530,63 @@ enum UnsafeReportReason {
 
 #[cfg(test)]
 mod tests {
+    #[relm4::gtk::test]
+    fn the_main_window_leaves_escape_to_a_focus_that_wants_it() {
+        use relm4::gtk::{self, gdk, prelude::*};
+        let window = gtk::ApplicationWindow::builder().build();
+        let (sender, _receiver) = relm4::channel::<super::AppInput>();
+        super::install_main_window_keyboard_handler(&window, sender);
+        let input = gtk::TextView::new();
+        window.set_child(Some(&input));
+        window.present();
+        input.grab_focus();
+        // Whether the window keeps the key to itself.
+        let kept = || {
+            let controllers = window.observe_controllers();
+            (0..controllers.n_items())
+                .filter_map(|index| controllers.item(index).and_downcast::<gtk::EventControllerKey>())
+                .filter(|keys| keys.propagation_phase() == gtk::PropagationPhase::Capture)
+                .any(|keys| keys.emit_by_name::<bool>("key-pressed", &[&gtk::glib::translate::IntoGlib::into_glib(gdk::Key::Escape), &0u32, &gdk::ModifierType::empty()]))
+        };
+        assert!(kept());
+        input.add_css_class(crate::ui::assistant::TAKES_ESCAPE);
+        assert!(!kept());
+        input.remove_css_class(crate::ui::assistant::TAKES_ESCAPE);
+        assert!(kept());
+        window.destroy();
+    }
+
     use relm4::gtk;
 
     /// Shared, inactive and query-specific connections retain ownership until their last report closes.
     #[test]
     fn report_connection_ownership_counts_all_open_reports_and_query_targets() {
-        let shared = report_with_queries(vec![connected_report_query("Main", "SELECT 1", "Shared")]);
+        let shared =
+            report_with_queries(vec![connected_report_query("Main", "SELECT 1", "Shared")]);
         let mut reports = vec![
-            OpenReportState::new(1, shared.clone(), Some(String::from("Shared")), None, None, false, HashMap::new()),
-            OpenReportState::new(2, shared, Some(String::from("Shared")), None, None, false, HashMap::new()),
+            OpenReportState::new(
+                1,
+                shared.clone(),
+                Some(String::from("Shared")),
+                None,
+                None,
+                false,
+                HashMap::new(),
+            ),
+            OpenReportState::new(
+                2,
+                shared,
+                Some(String::from("Shared")),
+                None,
+                None,
+                false,
+                HashMap::new(),
+            ),
         ];
-        assert_eq!(super::open_report_connection_names(&reports), std::collections::HashSet::from([String::from("Shared")]));
+        assert_eq!(
+            super::open_report_connection_names(&reports),
+            std::collections::HashSet::from([String::from("Shared")])
+        );
         // Closing one tab must not release a database still used by another tab.
         reports.remove(0);
         assert!(super::open_report_connection_names(&reports).contains("Shared"));
@@ -509,24 +597,60 @@ mod tests {
             connected_report_query("A", "SELECT 1", "Warehouse A"),
             connected_report_query("B", "SELECT 2", "Warehouse B"),
         ]);
-        reports.push(OpenReportState::new(3, mixed, Some(String::from("Warehouse A")), None, None, false, HashMap::new()));
-        let single = report_with_queries(vec![connected_report_query("Main", "SELECT 3", "Old target")]);
-        reports.push(OpenReportState::new(4, single, Some(String::from("Runtime override")), None, None, false, HashMap::new()));
-        assert_eq!(super::open_report_connection_names(&reports), std::collections::HashSet::from([
-            String::from("Warehouse A"), String::from("Warehouse B"), String::from("Runtime override"),
-        ]), "Keep inactive/mixed targets, but release a single query's superseded saved target.");
+        reports.push(OpenReportState::new(
+            3,
+            mixed,
+            Some(String::from("Warehouse A")),
+            None,
+            None,
+            false,
+            HashMap::new(),
+        ));
+        let single = report_with_queries(vec![connected_report_query(
+            "Main",
+            "SELECT 3",
+            "Old target",
+        )]);
+        reports.push(OpenReportState::new(
+            4,
+            single,
+            Some(String::from("Runtime override")),
+            None,
+            None,
+            false,
+            HashMap::new(),
+        ));
+        assert_eq!(
+            super::open_report_connection_names(&reports),
+            std::collections::HashSet::from([
+                String::from("Warehouse A"),
+                String::from("Warehouse B"),
+                String::from("Runtime override"),
+            ]),
+            "Keep inactive/mixed targets, but release a single query's superseded saved target."
+        );
     }
 
     /// A timer must not dispatch an old approved request after cancel or replacement.
     #[gtk::test]
     fn superseded_run_revokes_requests_already_owned_by_a_dispatch_timer() {
         use crate::query_execution::{ApprovedQuery, ExecutableQuery};
-        let old = ApprovedQuery::read_only(ExecutableQuery {
-            sql: String::from("SELECT 1"), params: Vec::new(),
-        }, "Generic SQL").unwrap();
-        let unrelated = ApprovedQuery::read_only(ExecutableQuery {
-            sql: String::from("SELECT 2"), params: Vec::new(),
-        }, "Generic SQL").unwrap();
+        let old = ApprovedQuery::read_only(
+            ExecutableQuery {
+                sql: String::from("SELECT 1"),
+                params: Vec::new(),
+            },
+            "Generic SQL",
+        )
+        .unwrap();
+        let unrelated = ApprovedQuery::read_only(
+            ExecutableQuery {
+                sql: String::from("SELECT 2"),
+                params: Vec::new(),
+            },
+            "Generic SQL",
+        )
+        .unwrap();
         let mut handles = HashMap::new();
         handles.insert(1, vec![old.cancellation_handle()]);
         handles.insert(2, vec![unrelated.cancellation_handle()]);
@@ -536,9 +660,12 @@ mod tests {
             let timer_ran = timer_ran.clone();
             let dispatched = dispatched.clone();
             gtk::glib::timeout_add_local_once(
-                std::time::Duration::from_millis(super::EXECUTION_START_DELAY_MS), move || {
+                std::time::Duration::from_millis(super::EXECUTION_START_DELAY_MS),
+                move || {
                     timer_ran.set(true);
-                    if !old.is_cancelled() { dispatched.set(true); }
+                    if !old.is_cancelled() {
+                        dispatched.set(true);
+                    }
                 },
             );
         }
@@ -549,9 +676,14 @@ mod tests {
          * install a replacement run before the actual GTK timer fires.
          */
         super::revoke_report_query_approvals(&mut handles, 1);
-        let replacement = ApprovedQuery::read_only(ExecutableQuery {
-            sql: String::from("SELECT 3"), params: Vec::new(),
-        }, "Generic SQL").unwrap();
+        let replacement = ApprovedQuery::read_only(
+            ExecutableQuery {
+                sql: String::from("SELECT 3"),
+                params: Vec::new(),
+            },
+            "Generic SQL",
+        )
+        .unwrap();
         handles.insert(1, vec![replacement.cancellation_handle()]);
         let context = gtk::glib::MainContext::default();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
@@ -559,17 +691,56 @@ mod tests {
             while context.iteration(false) {}
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
-        assert!(timer_ran.get(), "The test must exercise the delayed callback, not simply leave it pending.");
-        assert!(!dispatched.get(), "A superseded approved request must not dispatch.");
-        assert!(!replacement.is_cancelled(), "A new run must have fresh cancellation state.");
-        assert!(!unrelated.is_cancelled(), "Cancelling one report must not cancel another.");
+        assert!(
+            timer_ran.get(),
+            "The test must exercise the delayed callback, not simply leave it pending."
+        );
+        assert!(
+            !dispatched.get(),
+            "A superseded approved request must not dispatch."
+        );
+        assert!(
+            !replacement.is_cancelled(),
+            "A new run must have fresh cancellation state."
+        );
+        assert!(
+            !unrelated.is_cancelled(),
+            "Cancelling one report must not cancel another."
+        );
+    }
+
+    /// Closing with schedules switched on and nothing to keep them running asks one question with two answers, and
+    /// leaving it alone means Cancel.
+    #[gtk::test]
+    fn the_scheduler_exit_question_offers_cancel_and_quit() {
+        use adw::prelude::*;
+        use gtk::prelude::*;
+        use std::{cell::Cell, rc::Rc};
+        adw::init().unwrap();
+        let window = gtk::ApplicationWindow::new(&gtk::Application::new(None::<&str>, Default::default()));
+        for (button, quit, cancel) in [("Quit", 1, 0), ("Cancel", 0, 1)] {
+            let (quit_count, cancel_count) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+            let (on_quit, on_cancel) = (quit_count.clone(), cancel_count.clone());
+            let dialog = super::scheduler_exit_dialog(
+                &window,
+                move || on_quit.set(on_quit.get() + 1),
+                move || on_cancel.set(on_cancel.get() + 1),
+            );
+            assert_eq!(dialog.alert.heading().as_deref(), Some("Quit Akhsia?"));
+            assert!(dialog.alert.body().contains("Scheduled reports will not run"));
+            assert_eq!(dialog.alert.default_response().as_deref(), Some("cancel"));
+            dialog.window.present();
+            crate::ui::confirmation_dialog::response_button(&dialog.window, button).emit_clicked();
+            assert_eq!((quit_count.get(), cancel_count.get()), (quit, cancel), "{button}");
+        }
     }
 
     /// Consent must authorize only the exact prepared statement and parameter values, once.
     #[test]
     fn execution_consent_rejects_different_payloads_and_reuse() {
         use crate::query_execution::{ApprovedQuery, ExecutableQuery, QueryParameter};
-        let definition = report_with_queries(vec![report_query("Write", "UPDATE entries SET value = ?")]);
+        let definition =
+            report_with_queries(vec![report_query("Write", "UPDATE entries SET value = ?")]);
         let report = OpenReportState::new(1, definition, None, None, None, false, HashMap::new());
         let mut review = super::UnsafeExecutionReview::for_report(&report);
         let query = ExecutableQuery {
@@ -580,7 +751,8 @@ mod tests {
         // Only the app module can construct this proof. Tests stand in for the
         // acknowledgement handler so no database or interactive window is needed.
         let mut consent = super::ExecutionConsent {
-            remaining_queries: review.executable_queries.clone(), review,
+            remaining_queries: review.executable_queries.clone(),
+            review,
         };
 
         /*
@@ -598,32 +770,41 @@ mod tests {
         changed.sql = String::from("DELETE FROM entries");
         assert!(ApprovedQuery::after_review(changed, &mut consent).is_err());
         assert!(ApprovedQuery::after_review(query.clone(), &mut consent).is_ok());
-        assert!(ApprovedQuery::after_review(query, &mut consent).is_err(),
-            "The same acknowledgement must not authorize another dispatch.");
+        assert!(
+            ApprovedQuery::after_review(query, &mut consent).is_err(),
+            "The same acknowledgement must not authorize another dispatch."
+        );
     }
     /// Consent must not survive a connection edit, even if its visible name and
     /// SQL are unchanged. The backend dialect also independently gates SQL.
     #[test]
     fn execution_review_tracks_connection_configuration() {
         let definition = report_with_queries(vec![report_query("Main", "SELECT 1")]);
-        let mut report = OpenReportState::new(1, definition, None, None, None, false, HashMap::new());
+        let mut report =
+            OpenReportState::new(1, definition, None, None, None, false, HashMap::new());
         let mut profile = test_connection_profile("Audit");
         report.active_connection_name = Some(profile.name.clone());
         let first = super::UnsafeExecutionReview::for_execution(&report, &[profile.clone()]);
         profile.allow_writes = !profile.allow_writes;
         let changed = super::UnsafeExecutionReview::for_execution(&report, &[profile.clone()]);
-        assert_ne!(first, changed, "A changed access mode requires fresh consent.");
+        assert_ne!(
+            first, changed,
+            "A changed access mode requires fresh consent."
+        );
         profile.connection_type = crate::state::ConnectionType::Odbc;
         profile.driver_name = String::from("Unrecognized Audit Driver");
-        assert!(super::execution_context_review_reason(&report, &[profile]).is_some(),
-            "Unknown execution dialects must require acknowledgment.");
+        assert!(
+            super::execution_context_review_reason(&report, &[profile]).is_some(),
+            "Unknown execution dialects must require acknowledgment."
+        );
     }
 
     /// An edited report must be reviewed again, even when it originally contained only SELECT.
     #[test]
     fn unsafe_execution_review_is_required_for_each_run_and_each_change() {
         let definition = report_with_queries(vec![report_query("Main", "SELECT 1")]);
-        let mut report = OpenReportState::new(1, definition, None, None, None, false, HashMap::new());
+        let mut report =
+            OpenReportState::new(1, definition, None, None, None, false, HashMap::new());
         assert!(!super::execution_needs_unsafe_review(&report, None));
 
         /*
@@ -634,9 +815,14 @@ mod tests {
         report.report.queries[0] = report_query("Main", "UPDATE entries SET value = 2");
         assert!(super::execution_needs_unsafe_review(&report, None));
         let review = super::UnsafeExecutionReview::for_report(&report);
-        assert!(!super::execution_needs_unsafe_review(&report, Some(&review)));
-        assert!(super::execution_needs_unsafe_review(&report, None),
-            "Approval passed to one execution must not authorize a later refresh.");
+        assert!(!super::execution_needs_unsafe_review(
+            &report,
+            Some(&review)
+        ));
+        assert!(
+            super::execution_needs_unsafe_review(&report, None),
+            "Approval passed to one execution must not authorize a later refresh."
+        );
 
         // A delayed confirmation must not authorize different SQL or different runtime inputs.
         report.report.queries[0] = report_query("Main", "DELETE FROM entries");
@@ -645,7 +831,9 @@ mod tests {
         report.active_connection_name = Some(String::from("Other database"));
         assert!(super::execution_needs_unsafe_review(&report, Some(&review)));
         let review = super::UnsafeExecutionReview::for_report(&report);
-        report.prompt_values.insert(String::from("filter"), String::from("changed"));
+        report
+            .prompt_values
+            .insert(String::from("filter"), String::from("changed"));
         assert!(super::execution_needs_unsafe_review(&report, Some(&review)));
 
         // Preserve the existing warning when Safe Mode is disabled, even for SELECT-only SQL.
@@ -657,7 +845,10 @@ mod tests {
         // must not generate a different approval identity on every comparison.
         report.report.queries.clear();
         let review = super::UnsafeExecutionReview::for_report(&report);
-        assert!(!super::execution_needs_unsafe_review(&report, Some(&review)));
+        assert!(!super::execution_needs_unsafe_review(
+            &report,
+            Some(&review)
+        ));
     }
 
     /// The risk review must display highlighted SQL without letting users change the approved text.
@@ -670,7 +861,9 @@ mod tests {
             }
             let mut child = widget.first_child();
             while let Some(widget) = child {
-                if let Some(view) = find_sql_view(&widget) { return Some(view); }
+                if let Some(view) = find_sql_view(&widget) {
+                    return Some(view);
+                }
                 child = widget.next_sibling();
             }
             None
@@ -682,7 +875,9 @@ mod tests {
             }
             let mut child = widget.first_child();
             while let Some(widget) = child {
-                if let Some(check) = find_acknowledgement(&widget) { return Some(check); }
+                if let Some(check) = find_acknowledgement(&widget) {
+                    return Some(check);
+                }
                 child = widget.next_sibling();
             }
             None
@@ -691,9 +886,15 @@ mod tests {
         let parent = gtk::ApplicationWindow::new(&relm4::main_application());
         let sql = "UPDATE entries SET value = 2 WHERE id = 1";
         let dialog = super::build_unsafe_report_dialog(
-            &parent, "Unsafe SQL", "Warning", "Review before running.", sql, "Run Anyway",
+            &parent,
+            "Unsafe SQL",
+            "Warning",
+            "Review before running.",
+            sql,
+            "Run Anyway",
         );
-        let view = find_sql_view(dialog.window.upcast_ref()).expect("Review should use GtkSourceView.");
+        let view =
+            find_sql_view(dialog.window.upcast_ref()).expect("Review should use GtkSourceView.");
         let buffer = view.buffer().downcast::<sourceview5::Buffer>().unwrap();
 
         /*
@@ -703,7 +904,10 @@ mod tests {
          */
         assert_eq!(buffer.language().unwrap().id(), "sql");
         assert!(buffer.is_highlight_syntax());
-        assert_eq!(buffer.text(&buffer.start_iter(), &buffer.end_iter(), false), sql);
+        assert_eq!(
+            buffer.text(&buffer.start_iter(), &buffer.end_iter(), false),
+            sql
+        );
         assert!(!view.is_editable());
         assert!(!dialog.accept_button.is_sensitive());
         assert!(dialog.accept_button.has_css_class("destructive-action"));
@@ -724,15 +928,31 @@ mod tests {
         updated.allow_writes = true;
         updated.name = String::from("New name");
         let mut states = std::collections::HashMap::new();
-        states.insert(original.name.clone(), crate::state::ConnectionRuntimeState::Connected);
-        let reconnect = super::access_mode_reconnect_profiles(&[original.clone()], &[updated.clone()], &states);
+        states.insert(
+            original.name.clone(),
+            crate::state::ConnectionRuntimeState::Connected,
+        );
+        let reconnect =
+            super::access_mode_reconnect_profiles(&[original.clone()], &[updated.clone()], &states);
         assert_eq!(reconnect.len(), 1);
         assert_eq!(reconnect[0].name, "New name");
         assert!(reconnect[0].allow_writes);
-        states.insert(original.name.clone(), crate::state::ConnectionRuntimeState::Disconnected);
-        assert!(super::access_mode_reconnect_profiles(&[original.clone()], &[updated], &states).is_empty());
-        states.insert(original.name.clone(), crate::state::ConnectionRuntimeState::Connected);
-        assert!(super::access_mode_reconnect_profiles(&[original.clone()], &[original], &states).is_empty());
+        states.insert(
+            original.name.clone(),
+            crate::state::ConnectionRuntimeState::Disconnected,
+        );
+        assert!(
+            super::access_mode_reconnect_profiles(&[original.clone()], &[updated], &states)
+                .is_empty()
+        );
+        states.insert(
+            original.name.clone(),
+            crate::state::ConnectionRuntimeState::Connected,
+        );
+        assert!(
+            super::access_mode_reconnect_profiles(&[original.clone()], &[original], &states)
+                .is_empty()
+        );
     }
 
     use super::{
@@ -829,14 +1049,8 @@ mod tests {
     fn sample_query_result() -> QueryResult {
         QueryResult {
             columns: vec![
-                ResultColumn {
-                    name: String::from("id"),
-                    source: None,
-                },
-                ResultColumn {
-                    name: String::from("name"),
-                    source: None,
-                },
+                ResultColumn::new(String::from("id"), None),
+                ResultColumn::new(String::from("name"), None),
             ],
             rows: vec![ResultRow {
                 values: vec![
@@ -940,11 +1154,14 @@ mod tests {
             [String::from("Warehouse B"), String::from("Warehouse A")]
         );
         assert!(
-            missing_connection_names_for_report(&report, &[
-                test_connection_profile("Local"),
-                test_connection_profile("Warehouse A"),
-                test_connection_profile("Warehouse B"),
-            ])
+            missing_connection_names_for_report(
+                &report,
+                &[
+                    test_connection_profile("Local"),
+                    test_connection_profile("Warehouse A"),
+                    test_connection_profile("Warehouse B"),
+                ]
+            )
             .is_empty()
         );
     }
@@ -1099,7 +1316,11 @@ mod tests {
     #[test]
     fn save_failure_message_names_the_report_path_and_error() {
         assert_eq!(
-            super::save_failed_message("Sales", std::path::Path::new("/tmp/sales.akh"), "disk full"),
+            super::save_failed_message(
+                "Sales",
+                std::path::Path::new("/tmp/sales.akh"),
+                "disk full"
+            ),
             "Unable to save report Sales as /tmp/sales.akh.\n\nError: disk full"
         );
     }
@@ -1126,6 +1347,8 @@ mod tests {
                 height: Some(80),
                 data_base64: "data".to_string(),
                 original_filename: Some("image.png".to_string()),
+                source_file_hash: None,
+                added_ms: None,
             },
         );
         let open_report = OpenReportState::new(
@@ -1187,6 +1410,7 @@ mod tests {
             &ExportRequest::Csv {
                 options: CsvExportOptions::default(),
             },
+            &crate::export::progress::ProgressSink::none(),
         );
 
         assert!(
@@ -1233,11 +1457,19 @@ mod tests {
             ExportRequest::Csv {
                 options: CsvExportOptions::default(),
             },
+            crate::export::progress::ExportCancel::new(),
         );
 
-        let result = receiver
-            .recv_timeout(Duration::from_secs(5))
-            .expect("The async export worker should eventually finish exporting.");
+        // It says what it is doing, and last how it went.
+        let result = loop {
+            match receiver
+                .recv_timeout(Duration::from_secs(5))
+                .expect("The async export worker should eventually finish exporting.")
+            {
+                crate::export::progress::ExportEvent::Progress(_) => continue,
+                crate::export::progress::ExportEvent::Finished(result) => break result,
+            }
+        };
         assert!(
             result.is_ok(),
             "The async export worker should still use the synchronous export core."
@@ -1682,7 +1914,7 @@ mod tests {
 
 #[relm4::component(pub(crate))]
 impl SimpleComponent for AppModel {
-    type Init = ();
+    type Init = Rc<crate::application_services::ApplicationServices>;
     type Input = AppInput;
     type Output = ();
 
@@ -1698,19 +1930,28 @@ impl SimpleComponent for AppModel {
 
     /// Builds the top-level window and launches the shell component.
     fn init(
-        _init: Self::Init,
+        services: Self::Init,
         root: Self::Root,
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
         // Use the map containing bundled fonts for custom GTK layouts as well
         // as Cairo report output, avoiding platform-dependent font substitution.
         root.set_font_map(Some(&pangocairo::FontMap::default()));
+        // Like every other Akhsia window, draw our own title bar and window buttons
+        // instead of the host's native ones, so themes can style them.
+        let header = gtk::HeaderBar::new();
+        root.set_titlebar(Some(&header));
         let accelerators = install_accelerators(&root, sender.input_sender().clone());
         register_accelerators(&root);
 
         let mut state = AppState::default();
         let preference_store = PreferenceStore::open_or_default();
         state.settings = preference_store.settings().clone();
+        // The Windows-style themes are only offered on Windows, so ignore a saved
+        // choice elsewhere (for example a preferences file copied between machines).
+        if cfg!(windows) {
+            crate::windows_theme::apply(&crate::windows_theme::startup_id(&state.settings.appearance.theme));
+        }
         let loaded_connection_profiles = preference_store
             .settings()
             .connection_profiles
@@ -1731,25 +1972,43 @@ impl SimpleComponent for AppModel {
             .max()
             .unwrap_or(0)
             + 1;
+        // Page layouts format their table cells with the saved default formats.
+        crate::formatting::set_app_formats(state.settings.formats.clone());
         // The menu and the tables read the saved choice from here.
-        crate::ui::workspace::table::set_freeze_header(state.settings.view.table_layout.freeze_header);
-        crate::ui::workspace::table::set_show_row_numbers(state.settings.view.table_layout.show_row_numbers);
-        crate::ui::workspace::page_layout::set_confirm_widget_delete(state.settings.view.page_editor.confirm_widget_delete);
+        crate::ui::workspace::table::set_freeze_header(
+            state.settings.view.table_layout.freeze_header,
+        );
+        crate::ui::workspace::table::set_show_row_numbers(
+            state.settings.view.table_layout.show_row_numbers,
+        );
+        // The template manager opens in the layout it was last left in, and reports changes of it.
+        crate::ui::templates_window::install(state.settings.view.template_manager.layout, {
+            let input_sender = sender.input_sender().clone();
+            move |layout| input_sender.emit(AppInput::Command(ShellCommand::SetTemplateManagerLayout(layout)))
+        });
         // The color picker reads its saved colors from here and sends changes back to be saved.
         crate::ui::color_picker::install(state.settings.colors.clone(), {
             let input_sender = sender.input_sender().clone();
-            move |colors| input_sender.emit(AppInput::Command(ShellCommand::SetColorSettings(colors)))
+            move |colors| {
+                input_sender.emit(AppInput::Command(ShellCommand::SetColorSettings(colors)))
+            }
         });
         let shell = ShellComponent::builder()
             .launch(state.clone())
             .forward(sender.input_sender(), AppInput::Shell);
 
-        let model = AppModel {
+        let state_window_at_start = state.settings.window.main;
+        let state_assistant_placement = state.settings.window.assistant_panel;
+        let state_assistant_attach_dir = state.settings.files.last_assistant_attach_dir.clone();
+        let mut model = AppModel {
+            services,
+            scheduler_exit_pending: false,
             state,
             shell,
             accelerators,
             connection_profiles: Rc::new(RefCell::new(loaded_connection_profiles)),
             connection_manager: ConnectionManager::default(),
+            window_tracker: Rc::new(crate::window_state::Tracker::new(state_window_at_start)),
             preference_store,
             sql_metadata_cache: Rc::new(RefCell::new(SqlMetadataCache::new(
                 SQL_METADATA_CACHE_TTL,
@@ -1762,6 +2021,7 @@ impl SimpleComponent for AppModel {
             pending_execution_batches: HashMap::new(),
             approved_execution_queries: HashMap::new(),
             query_cancellations: HashMap::new(),
+            assistant_runs: std::collections::BTreeSet::new(),
             pending_execution_connection_order: HashMap::new(),
             pending_save_flow: None,
             newer_widget_save_confirmed: HashSet::new(),
@@ -1769,7 +2029,20 @@ impl SimpleComponent for AppModel {
             undrawn_widgets_accepted: None,
         };
         let widgets = view_output!();
-        model.connection_manager.retain_report_connections(&HashSet::new());
+        // The window opens as it was left, as far as that fits.
+        crate::window_state::restore(&root, &state_window_at_start);
+        {
+            let (tracker, window, input) = (model.window_tracker.clone(), root.clone(), sender.input_sender().clone());
+            glib::timeout_add_seconds_local(1, move || {
+                if let Some(main) = tracker.sample(&window) {
+                    input.emit(AppInput::MainWindowChanged(main));
+                }
+                glib::ControlFlow::Continue
+            });
+        }
+        model
+            .connection_manager
+            .retain_report_connections(&HashSet::new());
         model.sync_accelerators();
 
         /*
@@ -1777,7 +2050,54 @@ impl SimpleComponent for AppModel {
          * concerns, such as dialogs or background workers, can evolve without
          * turning the window component into a monolith.
          */
-        root.set_child(Some(model.shell.widget()));
+        // The shell sits in an overlay, so that cards can slide in over the whole window.
+        let window_overlay = gtk::Overlay::new();
+        window_overlay.set_child(Some(model.shell.widget()));
+        crate::ui::notifications::install(&window_overlay);
+        match crate::assistant::service::current() {
+            Some(assistant) => {
+                let input = sender.input_sender().clone();
+                let open_settings: Rc<dyn Fn()> = Rc::new(move || {
+                    crate::ui::request_preferences_section("AI Assistant");
+                    input.emit(AppInput::Command(ShellCommand::Preferences));
+                });
+                let placement = {
+                    let input = sender.input_sender().clone();
+                    crate::ui::assistant::dock::PanelPlacement {
+                        initial: state_assistant_placement,
+                        remember: Rc::new(move |placement| input.emit(AppInput::AssistantPlacementChanged(placement))),
+                    }
+                };
+                let attach_folder = {
+                    let folder = Rc::new(RefCell::new(state_assistant_attach_dir.clone()));
+                    let input = sender.input_sender().clone();
+                    crate::ui::assistant::dock::AttachFolder {
+                        remembered: folder.clone(),
+                        remember: Rc::new(move |path: PathBuf| {
+                            if let Some(parent) = path.parent().filter(|parent| parent.is_dir()) {
+                                *folder.borrow_mut() = Some(parent.display().to_string());
+                            }
+                            input.emit(AppInput::AssistantAttachedFile(path));
+                        }),
+                    }
+                };
+                root.set_child(Some(&crate::ui::assistant::dock::attach(
+                    &assistant,
+                    Rc::new(assistant_access::toolbox(sender.input_sender().clone())),
+                    &root,
+                    &header,
+                    &window_overlay,
+                    model.window_tracker.extra_width(),
+                    open_settings,
+                    attach_folder,
+                    placement,
+                )));
+            }
+            None => root.set_child(Some(&window_overlay)),
+        }
+        model
+            .services
+            .attach_shell(&root, sender.input_sender().clone());
         {
             let input_sender = sender.input_sender().clone();
             root.connect_close_request(move |_| {
@@ -1806,6 +2126,8 @@ impl SimpleComponent for AppModel {
             });
         }
 
+        model.offer_analytics(&root, &window_overlay, sender.input_sender());
+        crate::analytics::startup_ready();
         ComponentParts { model, widgets }
     }
 
@@ -1913,6 +2235,7 @@ impl SimpleComponent for AppModel {
                 request,
                 export_settings,
                 result_sender,
+                cancel,
             } => {
                 let _ = self
                     .preference_store
@@ -1921,6 +2244,7 @@ impl SimpleComponent for AppModel {
                     path,
                     request,
                     result_sender,
+                    cancel,
                     sender.input_sender().clone(),
                 );
             }
@@ -1929,6 +2253,7 @@ impl SimpleComponent for AppModel {
                     self.remember_file_dialog_parent("files.last_export_dir", &path);
                 }
             }
+            AppInput::Assistant(errand) => errand.run(self, &sender),
             AppInput::EditReportQuery { report_id, draft } => {
                 self.edit_report_query(report_id, draft, &sender);
             }
@@ -1944,8 +2269,70 @@ impl SimpleComponent for AppModel {
             AppInput::RunReportAfterUnsafeReview { report_id, consent } => {
                 self.start_report_execution_after_review(report_id, Some(consent), &sender);
             }
+            AppInput::MainWindowChanged(main) => {
+                if let Err(error) = self.preference_store.set_main_window(main) {
+                    eprintln!("{error}");
+                }
+            }
+            AppInput::AssistantAttachedFile(path) => {
+                self.remember_file_dialog_parent("files.last_assistant_attach_dir", &path);
+            }
+            AppInput::AssistantPlacementChanged(placement) => {
+                if let Err(error) = self.preference_store.set_assistant_placement(placement) {
+                    eprintln!("{error}");
+                }
+            }
             AppInput::RequestExitApplication => {
-                self.request_exit_application(&sender);
+                // What the window looks like now, so that a change in the last second is not lost.
+                if let Some(main) = self.window_tracker.sample(&self.shell_root_window()) {
+                    let _ = self.preference_store.set_main_window(main);
+                }
+                if self.services.tray_available() {
+                    self.shell_root_window().set_visible(false);
+                } else {
+                    self.request_exit_application(&sender);
+                }
+            }
+            AppInput::ExitFromTray => {
+                // The window may be hidden in the tray, and the questions about unsaved reports need it.
+                if self.state.loaded_reports.iter().any(|report| report.dirty) {
+                    self.shell_root_window().present();
+                }
+                self.finish_exit_application(&sender);
+            }
+            AppInput::SchedulerExitChecked(result) => match result {
+                Ok(false) => {
+                    self.scheduler_exit_pending = false;
+                    self.finish_exit_application(&sender);
+                }
+                Ok(true) => {
+                    let window = self.shell_root_window();
+                    window.present();
+                    let accept = sender.input_sender().clone();
+                    let cancel = sender.input_sender().clone();
+                    scheduler_exit_dialog(
+                        &window,
+                        move || accept.emit(AppInput::ConfirmSchedulerExit),
+                        move || cancel.emit(AppInput::CancelSchedulerExit),
+                    )
+                    .alert
+                    .present();
+                }
+                Err(error) => {
+                    self.scheduler_exit_pending = false;
+                    show_error_dialog(
+                        &self.shell_root_window(),
+                        "Unable to Check Scheduled Jobs",
+                        &error,
+                    );
+                }
+            },
+            AppInput::ConfirmSchedulerExit => {
+                self.scheduler_exit_pending = false;
+                self.finish_exit_application(&sender);
+            }
+            AppInput::CancelSchedulerExit => {
+                self.scheduler_exit_pending = false;
             }
             AppInput::ResolveCloseDirtyReport {
                 report_id,
@@ -1958,25 +2345,9 @@ impl SimpleComponent for AppModel {
                 self.resolve_exit_dirty_reports(decision, &sender);
             }
             AppInput::ConnectionProfilesUpdated(connection_profiles) => {
-                let reconnect_profiles = access_mode_reconnect_profiles(
-                    &self.state.connection_profiles, &connection_profiles,
-                    &self.state.connection_runtime_states,
-                );
-                if let Err(error) = self
-                    .preference_store
-                    .set_connection_profiles(connection_profiles.clone())
-                {
+                if let Err(error) = self.replace_connections(connection_profiles, &sender) {
                     eprintln!("{error}");
                 }
-                self.apply_connection_profile_updates(connection_profiles);
-                self.connection_manager
-                    .sync_profiles(&self.state.connection_profiles);
-                for profile in reconnect_profiles {
-                    self.connect_profile(profile, &sender);
-                }
-                self.sql_metadata_cache.borrow_mut().invalidate_all();
-                self.sync_shell_state();
-                self.sync_accelerators();
             }
             AppInput::ExecutionUpdate(event) => {
                 self.apply_execution_update(event, &sender);
@@ -1986,7 +2357,11 @@ impl SimpleComponent for AppModel {
             }
             AppInput::PromptDismissed { report_id } => {
                 // Backing out of the prompt with no data to show is when the "no data" card is due.
-                if let Some(report) = self.state.loaded_reports.iter_mut().find(|report| report.id == report_id)
+                if let Some(report) = self
+                    .state
+                    .loaded_reports
+                    .iter_mut()
+                    .find(|report| report.id == report_id)
                     && report.active_query_result().is_none()
                     && !report.execution_state.shows_overlay()
                 {
@@ -2016,8 +2391,12 @@ impl SimpleComponent for AppModel {
                 self.newer_widget_save_confirmed.insert(report_id);
                 match resume {
                     NewerWidgetSaveResume::Save => self.handle_command(ShellCommand::Save, &sender),
-                    NewerWidgetSaveResume::SaveAs(path) => self.save_report_as(report_id, path, &sender),
-                    NewerWidgetSaveResume::SaveFlow => self.advance_pending_save_flow_with_sender(&sender),
+                    NewerWidgetSaveResume::SaveAs(path) => {
+                        self.save_report_as(report_id, path, &sender)
+                    }
+                    NewerWidgetSaveResume::SaveFlow => {
+                        self.advance_pending_save_flow_with_sender(&sender)
+                    }
                 }
             }
             AppInput::ClearReportSelection => {
@@ -2031,7 +2410,8 @@ impl SimpleComponent for AppModel {
             }
             AppInput::SelectAllReportData => {
                 if self.active_table_data_can_select_all() {
-                    let selection = vec![next_select_all_target(&self.state.selected_report_elements)];
+                    let selection =
+                        vec![next_select_all_target(&self.state.selected_report_elements)];
                     self.apply_active_report_selection(selection);
                     self.force_active_report_view_rebind();
                     self.sync_shell_state();
@@ -2039,11 +2419,12 @@ impl SimpleComponent for AppModel {
                 }
             }
             AppInput::PreferenceChanged { key, value } => {
-                if let Err(error) = self.preference_store.set(&key, value) {
-                    eprintln!("{error}");
-                } else {
-                    self.state.settings = self.preference_store.settings().clone();
-                    self.sync_shell_state();
+                if let Err(error) = self.change_preference(&key, value) {
+                    if key == "scheduler.start_at_login" {
+                        show_error_dialog(&self.shell_root_window(), "Login Startup", &error);
+                    } else {
+                        eprintln!("{error}");
+                    }
                 }
             }
             AppInput::InstallDesktopIntegration => match install_desktop_integration() {
@@ -2080,6 +2461,49 @@ impl SimpleComponent for AppModel {
 }
 
 impl AppModel {
+    /// Saves one changed preference and puts it into effect.
+    fn change_preference(&mut self, key: &str, value: PreferenceValue) -> Result<(), String> {
+        if key == "scheduler.start_at_login"
+            && let PreferenceValue::Bool(enabled) = &value
+        {
+            crate::login_start::set_enabled(*enabled)?;
+        }
+        if let Err(error) = self.preference_store.set(key, value) {
+            if key == "scheduler.start_at_login" {
+                let _ = crate::login_start::set_enabled(self.state.settings.scheduler.start_at_login);
+            }
+            return Err(error);
+        }
+        self.state.settings = self.preference_store.settings().clone();
+        if key.starts_with("analytics.") {
+            crate::crash_reporting::apply(&self.state.settings.analytics);
+            crate::analytics::apply(&self.state.settings.analytics);
+            if key == "analytics.enabled" {
+                crate::analytics::settings_snapshot(&self.state.settings);
+                crate::analytics::environment_snapshot();
+            }
+        }
+        crate::formatting::set_app_formats(self.state.settings.formats.clone());
+        self.sync_shell_state();
+        Ok(())
+    }
+
+    /// Saves a new list of connections and puts it into effect, even when saving fails.
+    fn replace_connections(&mut self, connection_profiles: Vec<ConnectionProfile>, sender: &ComponentSender<Self>) -> Result<(), String> {
+        let reconnect_profiles =
+            access_mode_reconnect_profiles(&self.state.connection_profiles, &connection_profiles, &self.state.connection_runtime_states);
+        let saved = self.preference_store.set_connection_profiles(connection_profiles.clone());
+        self.apply_connection_profile_updates(connection_profiles);
+        self.connection_manager.sync_profiles(&self.state.connection_profiles);
+        for profile in reconnect_profiles {
+            self.connect_profile(profile, sender);
+        }
+        self.sql_metadata_cache.borrow_mut().invalidate_all();
+        self.sync_shell_state();
+        self.sync_accelerators();
+        saved
+    }
+
     /// Applies connection definition edits and immediately updates open reports.
     fn apply_connection_profile_updates(&mut self, connection_profiles: Vec<ConnectionProfile>) {
         let previous_profiles = self.state.connection_profiles.clone();
@@ -2132,7 +2556,8 @@ impl AppModel {
 
             if connection_was_removed || connection_was_renamed {
                 revoke_report_query_approvals(&mut self.query_cancellations, report.id);
-                self.approved_execution_queries.retain(|(id, _, _), _| *id != report.id);
+                self.approved_execution_queries
+                    .retain(|(id, _, _), _| *id != report.id);
                 report.active_connection_name = None;
                 report.active_schema_name = None;
                 report.active_execution_token = None;
@@ -2174,10 +2599,17 @@ impl AppModel {
     /// still count; footer selection alone never owns a database session.
     fn sync_report_connection_usage(&mut self) {
         let names = open_report_connection_names(&self.state.loaded_reports);
-        let ids = self.state.connection_profiles.iter()
-            .filter(|profile| names.contains(&profile.name)).map(|profile| profile.id).collect();
+        let ids = self
+            .state
+            .connection_profiles
+            .iter()
+            .filter(|profile| names.contains(&profile.name))
+            .map(|profile| profile.id)
+            .collect();
         self.connection_manager.retain_report_connections(&ids);
-        self.state.connection_runtime_states.retain(|name, _| names.contains(name));
+        self.state
+            .connection_runtime_states
+            .retain(|name, _| names.contains(name));
     }
 
     /// Builds the metadata provider used by SQL editor completion dialogs.
@@ -2296,12 +2728,51 @@ impl AppModel {
         self.accelerators
             .cycle_next_report_action
             .set_enabled(has_loaded_report);
-        self.accelerators.table_layout_action.set_enabled(has_loaded_report);
-        self.accelerators.page_layout_action.set_enabled(has_loaded_report);
+        self.accelerators
+            .table_layout_action
+            .set_enabled(has_loaded_report);
+        self.accelerators
+            .page_layout_action
+            .set_enabled(has_loaded_report);
+    }
+
+    /// Asks the user once whether analytics may be sent, unless they already said so by turning it on.
+    fn offer_analytics(
+        &mut self,
+        window: &gtk::ApplicationWindow,
+        overlay: &gtk::Overlay,
+        input: &relm4::Sender<AppInput>,
+    ) {
+        let analytics = &self.state.settings.analytics;
+        if analytics.prompt_shown {
+            return;
+        }
+        if analytics.enabled {
+            // Whoever turned it on by hand has answered already.
+            let _ = self.preference_store.set("analytics.prompt_shown", PreferenceValue::Bool(true));
+            self.state.settings = self.preference_store.settings().clone();
+            return;
+        }
+        let input = input.clone();
+        crate::ui::analytics_prompt::show_later(window, overlay, move |allowed| {
+            if allowed {
+                input.emit(AppInput::PreferenceChanged {
+                    key: String::from("analytics.enabled"),
+                    value: PreferenceValue::Bool(true),
+                });
+            }
+            input.emit(AppInput::PreferenceChanged {
+                key: String::from("analytics.prompt_shown"),
+                value: PreferenceValue::Bool(true),
+            });
+        });
     }
 
     /// Applies a shell or accelerator command to the running application state.
     fn handle_command(&mut self, command: ShellCommand, sender: &ComponentSender<Self>) {
+        if let Some(name) = feature_name(&command) {
+            crate::analytics::track("feature_used", serde_json::json!({ "name": name }));
+        }
         match command {
             ShellCommand::Connect => {
                 self.connect_footer_connection(sender);
@@ -2334,23 +2805,22 @@ impl AppModel {
                 }
             }
             ShellCommand::SetFreezeHeader(enabled) => {
-                if let Err(error) = self
-                    .preference_store
-                    .set("view.table_layout.freeze_header", PreferenceValue::Bool(enabled))
-                {
+                if let Err(error) = self.preference_store.set(
+                    "view.table_layout.freeze_header",
+                    PreferenceValue::Bool(enabled),
+                ) {
                     eprintln!("{error}");
                 }
                 self.state.settings = self.preference_store.settings().clone();
             }
-            ShellCommand::SetConfirmWidgetDelete(enabled) => {
-                if let Err(error) = self
-                    .preference_store
-                    .set("view.page_editor.confirm_widget_delete", PreferenceValue::Bool(enabled))
-                {
+            ShellCommand::SetTemplateManagerLayout(layout) => {
+                if let Err(error) = self.preference_store.set(
+                    "view.template_manager.layout",
+                    PreferenceValue::String(layout.name().to_string()),
+                ) {
                     eprintln!("{error}");
                 }
                 self.state.settings = self.preference_store.settings().clone();
-                crate::ui::workspace::page_layout::set_confirm_widget_delete(enabled);
             }
             ShellCommand::SetColorSettings(colors) => {
                 if let Err(error) = self.preference_store.set_color_settings(colors) {
@@ -2359,10 +2829,10 @@ impl AppModel {
                 self.state.settings = self.preference_store.settings().clone();
             }
             ShellCommand::SetShowRowNumbers(enabled) => {
-                if let Err(error) = self
-                    .preference_store
-                    .set("view.table_layout.show_row_numbers", PreferenceValue::Bool(enabled))
-                {
+                if let Err(error) = self.preference_store.set(
+                    "view.table_layout.show_row_numbers",
+                    PreferenceValue::Bool(enabled),
+                ) {
                     eprintln!("{error}");
                 }
                 self.state.settings = self.preference_store.settings().clone();
@@ -2417,6 +2887,9 @@ impl AppModel {
             ShellCommand::Close => {
                 self.request_close_active_report(sender);
             }
+            ShellCommand::ManageTemplates => {
+                crate::ui::templates_window::open(None, None);
+            }
             ShellCommand::ManageConnections => {
                 let input_sender = sender.input_sender().clone();
                 show_manage_connections_window(
@@ -2424,6 +2897,19 @@ impl AppModel {
                     self.next_connection_id.clone(),
                     move |connection_profiles| {
                         input_sender.emit(AppInput::ConnectionProfilesUpdated(connection_profiles));
+                    },
+                );
+            }
+            ShellCommand::ManageSchedules => {
+                let input = sender.input_sender().clone();
+                crate::ui::scheduler_window::show(
+                    self.services.database(),
+                    self.services.scheduler_control(),
+                    move || {
+                        input.emit(AppInput::PreferenceChanged {
+                            key: "scheduler.enabled".into(),
+                            value: PreferenceValue::Bool(true),
+                        });
                     },
                 );
             }
@@ -2478,7 +2964,11 @@ impl AppModel {
                 }
 
                 let active_report_id = active_report.id;
-                if self.confirm_newer_widget_save(active_report_id, NewerWidgetSaveResume::Save, sender) {
+                if self.confirm_newer_widget_save(
+                    active_report_id,
+                    NewerWidgetSaveResume::Save,
+                    sender,
+                ) {
                     return;
                 }
                 let Some(active_report) = self.state.active_report() else {
@@ -2486,15 +2976,15 @@ impl AppModel {
                 };
                 let active_report_snapshot = active_report.file_path().map(|path| {
                     let report_definition = report_definition_for_save(active_report);
-                    let preview = active_report
-                        .preview
-                        .as_ref()
-                        .and_then(PersistedReportPreview::from_report_preview);
+                    // Drawn from the report, under the redaction policy, and not copied from the window.
+                    let preview = report_preview::preview_for_report(active_report, report_preview::default_policy());
                     (path.to_path_buf(), report_definition, preview)
                 });
 
                 if let Some((file_path, report_definition, preview)) = active_report_snapshot {
-                    if let Err(error) = save_report(&file_path, &report_definition, preview) {
+                    let preview_png = preview.as_ref().map(|preview| preview.png.clone());
+                    let persisted = preview.as_ref().map(PersistedReportPreview::from_saved);
+                    if let Err(error) = save_report(&file_path, &report_definition, persisted) {
                         eprintln!("{error}");
                         show_save_failed_dialog(
                             &self.shell_root_window(),
@@ -2505,6 +2995,10 @@ impl AppModel {
                         return;
                     }
 
+                    // The file has a new modification time, so its thumbnail is written again.
+                    if let Some(png) = preview_png {
+                        crate::thumbnail_cache::update_from_png(&file_path, png);
+                    }
                     if let Some(active_report) = self.state.active_report_mut() {
                         apply_saved_runtime_fields(active_report, &report_definition);
                         active_report.mark_saved();
@@ -2565,23 +3059,27 @@ impl AppModel {
                         &self.shell_root_window(),
                         active_report.title(),
                         active_report.report.queries.len() > 1,
-                        crate::ui::workspace::page_layout::renderer::output::plan_for_report(&self.state, active_report)
-                            .map(|plan| plan.page_sets()),
+                        crate::ui::workspace::page_layout::renderer::output::plan_for_report(
+                            &self.state,
+                            active_report,
+                        )
+                        .map(|plan| plan.page_sets()),
                         active_report.report.layout == ReportLayout::Page,
                         self.state.settings.export_dialog.clone(),
-                        move |path, request, export_settings, result_sender| {
+                        move |path, request, export_settings, result_sender, cancel| {
                             input_sender.emit(AppInput::ExportReport {
                                 path,
                                 request,
                                 export_settings,
                                 result_sender,
+                                cancel,
                             });
                         },
                     );
                 }
             }
             ShellCommand::ActivateWindow(report_id) => {
-                self.state.active_report_id = Some(report_id);
+                self.state.show_report(report_id);
                 self.state.selected_report_elements.clear();
                 self.sync_shell_state();
             }
@@ -2607,7 +3105,10 @@ impl AppModel {
                 self.copy_active_report_selection_to_clipboard();
             }
             ShellCommand::CopyWithFormatting => {
-                crate::ui::workspace::table::copy_selection(true);
+                crate::ui::workspace::table::copy_selection(CopyKind::WithFormatting);
+            }
+            ShellCommand::CopyRawValues => {
+                crate::ui::workspace::table::copy_selection(CopyKind::RawValues);
             }
             ShellCommand::Undo => {
                 self.shell
@@ -2623,6 +3124,9 @@ impl AppModel {
             }
             ShellCommand::About => {
                 show_about_window(&self.shell_root_window());
+            }
+            ShellCommand::KeyboardShortcuts => {
+                crate::ui::shortcuts_dialog::present(&self.shell_root_window());
             }
             ShellCommand::Preferences => {
                 let input_sender = sender.input_sender().clone();
@@ -2745,9 +3249,15 @@ impl AppModel {
 
     /// Opens or recreates a selected profile session and reports the result through the usual
     /// connection-status flow. Access-mode edits use this to replace an already-open session.
-    fn connect_profile(&mut self, connection_profile: ConnectionProfile, sender: &ComponentSender<Self>) {
+    fn connect_profile(
+        &mut self,
+        connection_profile: ConnectionProfile,
+        sender: &ComponentSender<Self>,
+    ) {
         self.sync_report_connection_usage();
-        if !open_report_connection_names(&self.state.loaded_reports).contains(&connection_profile.name) {
+        if !open_report_connection_names(&self.state.loaded_reports)
+            .contains(&connection_profile.name)
+        {
             return;
         }
         let connection_name = connection_profile.name.clone();
@@ -2772,7 +3282,10 @@ impl AppModel {
                 Err(TryRecvError::Disconnected) => {
                     input_sender.emit(AppInput::ConnectionConnectFinished {
                         connection_name: connection_name.clone(),
-                        result: Err(String::from("Connection worker stopped before connecting.")),
+                        result: {
+                            crate::crash_reporting::report("connection.worker_stopped", "connecting");
+                            Err(String::from("Connection worker stopped before connecting."))
+                        },
                     });
                     glib::ControlFlow::Break
                 }
@@ -2831,7 +3344,7 @@ impl AppModel {
     /// Copies the selected table-view cells for the active report to the clipboard.
     fn copy_active_report_selection_to_clipboard(&self) {
         // The table view copies a slice at a time and shows its progress when it is slow.
-        if crate::ui::workspace::table::copy_selection(false) {
+        if crate::ui::workspace::table::copy_selection(CopyKind::Plain) {
             return;
         }
         let Some(active_report) = self.state.active_report() else {
@@ -2841,7 +3354,11 @@ impl AppModel {
             return;
         };
         let Some(text) =
-            selection_to_clipboard_text(query_result, &self.state.selected_report_elements)
+            selection_to_clipboard_text(
+                query_result,
+                &self.state.selected_report_elements,
+                crate::ui::workspace::table::CellFormats::new(query_result, self.state.view_formats()).formatters(),
+            )
         else {
             return;
         };
@@ -2965,7 +3482,7 @@ impl AppModel {
         );
 
         self.state.loaded_reports.push(report);
-        self.state.active_report_id = Some(report_id);
+        self.state.show_report(report_id);
         self.state.selected_report_elements.clear();
         self.sync_report_connection_usage();
         self.sync_shell_state();
@@ -3147,8 +3664,10 @@ impl AppModel {
                         new_queries.iter().map(|q| q.name.clone()).collect();
                     let query_uuids: Vec<uuid::Uuid> =
                         new_queries.iter().map(|query| query.query_uuid).collect();
-                    let query_ids: Vec<String> =
-                        query_uuids.iter().map(|uuid| layout_adapter::query_key(*uuid)).collect();
+                    let query_ids: Vec<String> = query_uuids
+                        .iter()
+                        .map(|uuid| layout_adapter::query_key(*uuid))
+                        .collect();
                     let runtime = PageLayoutQueryRuntime::from_query_results(&query_ids, &[]);
                     layout_adapter::page_sets_from_layout(
                         layout,
@@ -3165,13 +3684,8 @@ impl AppModel {
         };
 
         // Reconcile page sets with the query diff
-        let result = reconcile_query_page_sets(
-            &mut page_sets,
-            diff,
-            assets,
-            attachments,
-            report_file_path,
-        );
+        let result =
+            reconcile_query_page_sets(&mut page_sets, diff, assets, attachments, report_file_path);
 
         // Convert reconciled page sets back to a concrete layout
         let Some(report) = self
@@ -3209,6 +3723,8 @@ impl AppModel {
          * should not mark the report dirty, but the shell still needs the new
          * texture so future preview-driven navigation can stay current.
          */
+        // The thumbnail of the file follows the picture that is saved with it, which is drawn when the report is
+        // saved; this one is the window as it looks, which is not what the file is shown as.
         report.preview = Some(preview);
         self.sync_shell_state();
     }
@@ -3216,7 +3732,8 @@ impl AppModel {
     /// Cancels one in-flight execution logically so later worker updates are ignored.
     fn cancel_report_execution(&mut self, report_id: u64) {
         revoke_report_query_approvals(&mut self.query_cancellations, report_id);
-        self.approved_execution_queries.retain(|(id, _, _), _| *id != report_id);
+        self.approved_execution_queries
+            .retain(|(id, _, _), _| *id != report_id);
         let Some(report_index) = self
             .state
             .loaded_reports
@@ -3277,8 +3794,10 @@ impl AppModel {
             return;
         }
 
-        match import_report(&path) {
-            Ok(report_definition) => {
+        let started = std::time::Instant::now();
+        match import_report_with_version(&path) {
+            Ok((report_definition, file_version)) => {
+                track_report_opened(&report_definition, file_version, started.elapsed());
                 self.check_connections_and_open_report(path, report_definition, sender);
             }
             Err(error) => {
@@ -3297,7 +3816,7 @@ impl AppModel {
             return false;
         };
 
-        self.state.active_report_id = Some(report_id);
+        self.state.show_report(report_id);
         self.state.selected_report_elements.clear();
         self.sync_shell_state();
         self.sync_accelerators();
@@ -3311,8 +3830,10 @@ impl AppModel {
         report_definition: ReportDefinition,
         sender: &ComponentSender<Self>,
     ) {
-        let missing_connections =
-            missing_connection_names_for_report(&report_definition, &self.state.connection_profiles);
+        let missing_connections = missing_connection_names_for_report(
+            &report_definition,
+            &self.state.connection_profiles,
+        );
         if !missing_connections.is_empty() {
             show_missing_connection_warning_dialog(
                 &self.shell_root_window(),
@@ -3335,6 +3856,8 @@ impl AppModel {
         sender: &ComponentSender<Self>,
     ) {
         self.remember_file_dialog_parent("files.last_open_report_dir", &path);
+        // The thumbnail of the file is as good as the preview that was saved in it, until the report is drawn.
+        crate::thumbnail_cache::update_from_file(&path);
         let report_id = self.next_report_id;
         self.next_report_id += 1;
         let connection_name = initial_report_connection_name(&report_definition);
@@ -3361,7 +3884,7 @@ impl AppModel {
         );
 
         self.state.loaded_reports.push(report);
-        self.state.active_report_id = Some(report_id);
+        self.state.show_report(report_id);
         self.state.selected_report_elements.clear();
         self.sync_report_connection_usage();
         self.sync_shell_state();
@@ -3379,7 +3902,11 @@ impl AppModel {
     ///
     /// Returns true when the question was shown, in which case the command continues from the
     /// answer. Returns false when there is nothing to warn about or the user already agreed.
-    fn warn_about_undrawn_widgets(&mut self, command: ShellCommand, sender: &ComponentSender<Self>) -> bool {
+    fn warn_about_undrawn_widgets(
+        &mut self,
+        command: ShellCommand,
+        sender: &ComponentSender<Self>,
+    ) -> bool {
         if self.undrawn_widgets_accepted.take().as_ref() == Some(&command) {
             return false;
         }
@@ -3397,7 +3924,9 @@ impl AppModel {
             self.shell_root_window().upcast_ref(),
             &names,
             move || accept_sender.emit(AppInput::UndrawnWidgetsAccepted(command.clone())),
-        ).window.present();
+        )
+        .window
+        .present();
         true
     }
 
@@ -3427,11 +3956,17 @@ impl AppModel {
             return true;
         }
         self.newer_widget_save_prompt_open = true;
-        let (confirm_sender, decline_sender) = (sender.input_sender().clone(), sender.input_sender().clone());
+        let (confirm_sender, decline_sender) =
+            (sender.input_sender().clone(), sender.input_sender().clone());
         let parent = self.shell_root_window();
         crate::ui::version_mismatch_dialog::build_version_mismatch_dialog(
             Some(parent.upcast_ref()),
-            move || confirm_sender.emit(AppInput::NewerWidgetSaveConfirmed { report_id, resume: resume.clone() }),
+            move || {
+                confirm_sender.emit(AppInput::NewerWidgetSaveConfirmed {
+                    report_id,
+                    resume: resume.clone(),
+                })
+            },
             move || decline_sender.emit(AppInput::NewerWidgetSaveDeclined),
         )
         .present();
@@ -3440,7 +3975,11 @@ impl AppModel {
 
     fn save_report_as(&mut self, report_id: u64, path: PathBuf, sender: &ComponentSender<Self>) {
         let path = normalize_report_path(&path);
-        if self.confirm_newer_widget_save(report_id, NewerWidgetSaveResume::SaveAs(path.clone()), sender) {
+        if self.confirm_newer_widget_save(
+            report_id,
+            NewerWidgetSaveResume::SaveAs(path.clone()),
+            sender,
+        ) {
             return;
         }
         let report_title = self
@@ -3471,34 +4010,44 @@ impl AppModel {
         &self,
         path: PathBuf,
         request: ExportRequest,
-        result_sender: std::sync::mpsc::Sender<Result<(), String>>,
+        result_sender: std::sync::mpsc::Sender<crate::export::progress::ExportEvent>,
+        cancel: crate::export::progress::ExportCancel,
         input_sender: relm4::Sender<AppInput>,
     ) {
+        use crate::export::progress::ExportEvent;
         let normalized_path = normalize_export_request_path(&path, &request);
         let worker_receiver =
-            spawn_export_worker(self.state.clone(), normalized_path.clone(), request.clone());
+            spawn_export_worker(self.state.clone(), normalized_path.clone(), request.clone(), cancel);
 
         glib::timeout_add_local(
             Duration::from_millis(EXECUTION_POLL_INTERVAL_MS),
-            move || match worker_receiver.try_recv() {
-                Ok(result) => {
-                    let result_for_dialog = result.clone();
-                    let _ = result_sender.send(result_for_dialog);
-                    input_sender.emit(AppInput::ExportReportFinished {
-                        path: normalized_path.clone(),
-                        result,
-                    });
-                    glib::ControlFlow::Break
-                }
-                Err(TryRecvError::Empty) => glib::ControlFlow::Continue,
-                Err(TryRecvError::Disconnected) => {
-                    let result = Err(String::from("The export operation did not complete."));
-                    let _ = result_sender.send(result.clone());
-                    input_sender.emit(AppInput::ExportReportFinished {
-                        path: normalized_path.clone(),
-                        result,
-                    });
-                    glib::ControlFlow::Break
+            move || {
+                // What the export has said since the last look goes to the window, then, if it is over, how it went.
+                loop {
+                    match worker_receiver.try_recv() {
+                        Ok(ExportEvent::Progress(status)) => {
+                            let _ = result_sender.send(ExportEvent::Progress(status));
+                        }
+                        Ok(ExportEvent::Finished(result)) => {
+                            let _ = result_sender.send(ExportEvent::Finished(result.clone()));
+                            input_sender.emit(AppInput::ExportReportFinished {
+                                path: normalized_path.clone(),
+                                result,
+                            });
+                            return glib::ControlFlow::Break;
+                        }
+                        Err(TryRecvError::Empty) => return glib::ControlFlow::Continue,
+                        Err(TryRecvError::Disconnected) => {
+                            crate::crash_reporting::report("export.worker_stopped", "disconnected");
+                            let result = Err(String::from("The export operation did not complete."));
+                            let _ = result_sender.send(ExportEvent::Finished(result.clone()));
+                            input_sender.emit(AppInput::ExportReportFinished {
+                                path: normalized_path.clone(),
+                                result,
+                            });
+                            return glib::ControlFlow::Break;
+                        }
+                    }
                 }
             },
         );
@@ -3526,6 +4075,36 @@ impl AppModel {
 
     /// Begins the close flow for the whole application window.
     fn request_exit_application(&mut self, sender: &ComponentSender<Self>) {
+        // With a tray icon the schedules keep running, and when the whole session is ending nobody has chosen to stop
+        // them: neither asks about them.
+        if !crate::session_end::warns_about_schedules(true, self.services.tray_available(), crate::session_end::is_ending()) {
+            self.finish_exit_application(sender);
+            return;
+        }
+        if self.scheduler_exit_pending {
+            return;
+        }
+        self.scheduler_exit_pending = true;
+        let database = self.services.database();
+        let input = sender.input_sender().clone();
+        glib::spawn_future_local(async move {
+            let result = relm4::spawn(async move {
+                // Only a schedule that is switched on stops the reports from running.
+                database
+                    .lock()
+                    .await
+                    .jobs()
+                    .await
+                    .map(|jobs| jobs.iter().any(|job| job.enabled))
+            })
+            .await
+            .unwrap_or_else(|error| Err(error.to_string()));
+            input.emit(AppInput::SchedulerExitChecked(result));
+        });
+    }
+
+    /// Runs the established unsaved-report checks after scheduler exit has been resolved.
+    fn finish_exit_application(&mut self, sender: &ComponentSender<Self>) {
         let dirty_reports: Vec<(u64, String)> = self
             .state
             .loaded_reports
@@ -3535,7 +4114,7 @@ impl AppModel {
             .collect();
 
         match dirty_reports.len() {
-            0 => relm4::main_application().quit(),
+            0 => quit_application(),
             1 => {
                 let (report_id, report_title) = dirty_reports[0].clone();
                 show_dirty_report_dialog(
@@ -3585,7 +4164,7 @@ impl AppModel {
     ) {
         match decision {
             DirtyReportsExitDecision::Cancel => {}
-            DirtyReportsExitDecision::DiscardAll => relm4::main_application().quit(),
+            DirtyReportsExitDecision::DiscardAll => quit_application(),
             DirtyReportsExitDecision::SaveAll => {
                 let dirty_report_ids = self
                     .state
@@ -3686,18 +4265,22 @@ impl AppModel {
     fn finish_post_close_action(&mut self, final_action: PostCloseAction) {
         match final_action {
             PostCloseAction::CloseReport(report_id) => self.close_report(report_id),
-            PostCloseAction::ExitApplication => relm4::main_application().quit(),
+            PostCloseAction::ExitApplication => quit_application(),
         }
     }
 
     /// Removes one open report from memory and retargets the active window selection.
     fn close_report(&mut self, report_id: u64) {
         revoke_report_query_approvals(&mut self.query_cancellations, report_id);
-        self.approved_execution_queries.retain(|(id, _, _), _| *id != report_id);
+        self.approved_execution_queries
+            .retain(|(id, _, _), _| *id != report_id);
         self.state
             .loaded_reports
             .retain(|report| report.id != report_id);
-        self.state.active_report_id = self.state.loaded_reports.first().map(|report| report.id);
+        match self.state.loaded_reports.first().map(|report| report.id) {
+            Some(first) => self.state.show_report(first),
+            None => self.state.active_report_id = None,
+        }
         self.state.selected_report_elements.clear();
         self.sync_report_connection_usage();
         self.sync_shell_state();
@@ -3748,7 +4331,7 @@ impl AppModel {
             .map(|index| (index + 1) % self.state.loaded_reports.len())
             .unwrap_or(0);
 
-        self.state.active_report_id = Some(self.state.loaded_reports[next_index].id);
+        self.state.show_report(self.state.loaded_reports[next_index].id);
         self.state.selected_report_elements.clear();
     }
 
@@ -3765,11 +4348,12 @@ impl AppModel {
         };
 
         let report_definition = report_definition_for_save(&report);
-        let preview = report
-            .preview
-            .as_ref()
-            .and_then(PersistedReportPreview::from_report_preview);
-        save_report(&path, &report_definition, preview)?;
+        let preview = report_preview::preview_for_report(&report, report_preview::default_policy());
+        let preview_png = preview.as_ref().map(|preview| preview.png.clone());
+        save_report(&path, &report_definition, preview.as_ref().map(PersistedReportPreview::from_saved))?;
+        if let Some(png) = preview_png {
+            crate::thumbnail_cache::update_from_png(&path, png);
+        }
         let remembered_path = path.clone();
 
         if let Some(report) = self
@@ -3836,9 +4420,12 @@ impl AppModel {
         // A superseded batch must not enqueue edited SQL while the new run is
         // waiting for consent. Already-dispatched work keeps its original SQL;
         // invalidating its token prevents its callbacks from scheduling more.
-        if self.state.loaded_reports.iter().any(|report| {
-            report.id == report_id && report.active_execution_token.is_some()
-        }) {
+        if self
+            .state
+            .loaded_reports
+            .iter()
+            .any(|report| report.id == report_id && report.active_execution_token.is_some())
+        {
             self.cancel_report_execution(report_id);
         }
         self.start_report_execution_after_review(report_id, None, sender);
@@ -3861,7 +4448,8 @@ impl AppModel {
         };
 
         // Whatever the report was waiting on, it is being checked again now.
-        self.state.loaded_reports[report_index].data_load_stage = crate::state::DataLoadStage::Checking;
+        self.state.loaded_reports[report_index].data_load_stage =
+            crate::state::DataLoadStage::Checking;
 
         if let Some(blocker) = self.prompt_execution_blocker(report_index) {
             self.show_prompt_execution_error(report_index, blocker);
@@ -3878,7 +4466,8 @@ impl AppModel {
         }
 
         if self.report_needs_prompt_values(report_index) {
-            self.state.loaded_reports[report_index].data_load_stage = crate::state::DataLoadStage::PromptShowing;
+            self.state.loaded_reports[report_index].data_load_stage =
+                crate::state::DataLoadStage::PromptShowing;
             // A card from an earlier back-out goes away while the prompt is up.
             self.sync_shell_state();
             self.show_report_prompt_window(report_id, sender);
@@ -3893,8 +4482,10 @@ impl AppModel {
         let reason = execution_context_review_reason(report, &self.state.connection_profiles);
         if reason.is_some() && consent.as_ref().map(|consent| &consent.review) != Some(&review) {
             show_unsafe_report_execution_dialog(
-                &self.shell_root_window(), report,
-                reason.expect("Unsafe execution needs a reason"), review,
+                &self.shell_root_window(),
+                report,
+                reason.expect("Unsafe execution needs a reason"),
+                review,
                 sender.input_sender().clone(),
             );
             return;
@@ -3928,7 +4519,10 @@ impl AppModel {
                     // from this run has reached a worker at this point.
                     let query_name = definition.name.clone();
                     self.fail_report_execution_before_enqueue(
-                        report_index, execution_token, query_name, message,
+                        report_index,
+                        execution_token,
+                        query_name,
+                        message,
                     );
                     self.sync_shell_state();
                     return;
@@ -3936,10 +4530,15 @@ impl AppModel {
             }
         }
         revoke_report_query_approvals(&mut self.query_cancellations, report_id);
-        self.approved_execution_queries.retain(|(id, _, _), _| *id != report_id);
+        self.approved_execution_queries
+            .retain(|(id, _, _), _| *id != report_id);
         for (index, query) in approved.into_iter().enumerate() {
-            self.query_cancellations.entry(report_id).or_default().push(query.cancellation_handle());
-            self.approved_execution_queries.insert((report_id, execution_token, index), query);
+            self.query_cancellations
+                .entry(report_id)
+                .or_default()
+                .push(query.cancellation_handle());
+            self.approved_execution_queries
+                .insert((report_id, execution_token, index), query);
         }
 
         let query_count = self.state.loaded_reports[report_index]
@@ -3984,7 +4583,8 @@ impl AppModel {
         }
 
         self.state.loaded_reports[report_index].active_execution_token = Some(execution_token);
-        self.state.loaded_reports[report_index].data_load_stage = crate::state::DataLoadStage::Fetching;
+        self.state.loaded_reports[report_index].data_load_stage =
+            crate::state::DataLoadStage::Fetching;
         self.state.loaded_reports[report_index].execution_state = ExecutionState::Running {
             headline: String::from("Fetching Data"),
             detail: String::from("Preparing query batch"),
@@ -4075,9 +4675,14 @@ impl AppModel {
         };
 
         let host = crate::query_execution::connection_target_label(&connection_profile);
-        let Some(query) = self.approved_execution_queries.remove(&(report_id, execution_token, query_index)) else {
+        let Some(query) =
+            self.approved_execution_queries
+                .remove(&(report_id, execution_token, query_index))
+        else {
             self.fail_report_execution_before_enqueue(
-                report_index, execution_token, query_name,
+                report_index,
+                execution_token,
+                query_name,
                 String::from("This query has no approval for the current execution."),
             );
             self.sync_shell_state();
@@ -4110,7 +4715,9 @@ impl AppModel {
         glib::timeout_add_local_once(
             std::time::Duration::from_millis(EXECUTION_START_DELAY_MS),
             move || {
-                if query.is_cancelled() { return; }
+                if query.is_cancelled() {
+                    return;
+                }
                 let receiver = connection_manager.enqueue_report_execution(
                     report_id,
                     execution_token,
@@ -4156,9 +4763,8 @@ impl AppModel {
     ) {
         let report_id = self.state.loaded_reports[report_index].id;
         revoke_report_query_approvals(&mut self.query_cancellations, report_id);
-        self.approved_execution_queries.retain(|(id, token, _), _| {
-            *id != report_id || *token != execution_token
-        });
+        self.approved_execution_queries
+            .retain(|(id, token, _), _| *id != report_id || *token != execution_token);
         clear_pending_execution_batches(
             &mut self.pending_execution_batches,
             &mut self.pending_execution_connection_order,
@@ -4326,6 +4932,13 @@ impl AppModel {
             return;
         }
 
+        // Which kind of database it is, for analytics; the connection's name is not sent.
+        let driver = self
+            .state
+            .connection_profiles
+            .iter()
+            .find(|profile| profile.name == event.connection_name)
+            .map_or("unknown", |profile| connection_type_word(profile.connection_type));
         let report = &mut self.state.loaded_reports[report_index];
         let active_connection_name = report.active_connection_name.clone();
         let query_name = report_query_name(report, query_index);
@@ -4355,19 +4968,11 @@ impl AppModel {
                     String::from("Running queries..."),
                     QueryExecutionConnectionStatusV1::Open,
                 );
-                self.inflight_results.insert(
-                    result_key,
-                    QueryResult {
-                        columns,
-                        rows: Vec::new(),
-                        row_count: 0,
-                    },
-                );
+                self.inflight_results.insert(result_key, QueryResult::started(columns));
             }
             ReportExecutionUpdate::RowsChunk { rows, rows_read } => {
                 if let Some(result) = self.inflight_results.get_mut(&result_key) {
-                    result.row_count = rows_read;
-                    result.rows.extend(rows);
+                    result.push_chunk(rows, rows_read);
                 }
                 update_batch_progress_status(
                     &mut report.query_execution_batch_state,
@@ -4397,7 +5002,20 @@ impl AppModel {
                         rows: Vec::new(),
                         row_count,
                     });
-                let result = Arc::new(result);
+                // The column types are settled once, here, with the whole result in hand.
+                let result = Arc::new(result.finish());
+                crate::analytics::track(
+                    "query_finished",
+                    serde_json::json!({
+                        "source": "interactive",
+                        "result": "ok",
+                        "driver": driver,
+                        "duration_ms": duration_ms,
+                        "row_count": row_count,
+                        "row_range": crate::analytics::row_bucket(row_count),
+                        "column_count": result.columns.len(),
+                    }),
+                );
                 if let Some(query_state) = report.query_states.get_mut(query_index) {
                     query_state.current_result = Some(result.clone());
                     query_state.execution_state = ExecutionState::Succeeded {
@@ -4464,6 +5082,18 @@ impl AppModel {
                 kind,
                 ..
             } => {
+                crate::analytics::track(
+                    "query_finished",
+                    serde_json::json!({
+                        "source": "interactive",
+                        "result": "failed",
+                        "driver": driver,
+                        "cause": kind.map_or("other", |kind| match kind {
+                            crate::state::FailureKind::Network => "network",
+                            crate::state::FailureKind::DatabaseFileMissing => "database file missing",
+                        }),
+                    }),
+                );
                 self.inflight_results.remove(&result_key);
                 self.inflight_query_indices.remove(&event_key);
                 let has_pending_batches = apply_batch_failure_policy_to_view_model(
@@ -4524,6 +5154,10 @@ impl AppModel {
                 }
             }
             ReportExecutionUpdate::QueryCancelled => {
+                crate::analytics::track(
+                    "query_finished",
+                    serde_json::json!({ "source": "interactive", "result": "cancelled", "driver": driver }),
+                );
                 self.inflight_results.remove(&result_key);
                 self.inflight_query_indices.remove(&event_key);
                 clear_pending_execution_batches(
@@ -4600,11 +5234,14 @@ fn execution_connection_name(report: &OpenReportState, query_index: usize) -> Op
 /// Finds all effective query targets still owned by open reports, including
 /// inactive reports and mixed-connection reports, with runtime overrides applied.
 fn open_report_connection_names(reports: &[OpenReportState]) -> HashSet<String> {
-    reports.iter().flat_map(|report| {
-        (0..report.report.queries.len().max(1))
-            .filter_map(move |index| execution_connection_name(report, index))
-            .filter(|name| !name.trim().is_empty())
-    }).collect()
+    reports
+        .iter()
+        .flat_map(|report| {
+            (0..report.report.queries.len().max(1))
+                .filter_map(move |index| execution_connection_name(report, index))
+                .filter(|name| !name.trim().is_empty())
+        })
+        .collect()
 }
 
 /// Returns the connection label used to group one query into a batch queue.
@@ -5244,6 +5881,14 @@ fn install_escape_to_close_window(window: &gtk::Window) {
     window.add_controller(key_controller);
 }
 
+/// Whether the focus is somewhere that has a use of its own for Escape at the moment, which the window must let it have.
+fn focused_widget_takes_escape(window: &gtk::Widget) -> bool {
+    window
+        .downcast_ref::<gtk::Window>()
+        .and_then(gtk::prelude::GtkWindowExt::focus)
+        .is_some_and(|focus| focus.has_css_class(crate::ui::assistant::TAKES_ESCAPE))
+}
+
 /// Installs main-window table selection keyboard handling.
 fn install_main_window_keyboard_handler(
     window: &gtk::ApplicationWindow,
@@ -5252,7 +5897,7 @@ fn install_main_window_keyboard_handler(
     let key_controller = gtk::EventControllerKey::new();
     key_controller.set_propagation_phase(gtk::PropagationPhase::Capture);
     key_controller.connect_key_pressed(move |controller, key, _, modifiers| {
-        if key == gdk::Key::Escape {
+        if key == gdk::Key::Escape && !controller.widget().is_some_and(|widget| focused_widget_takes_escape(&widget)) {
             input_sender.emit(AppInput::ClearReportSelection);
             glib::Propagation::Stop
         } else if modifiers.contains(crate::platform::primary_modifier())
@@ -5413,7 +6058,11 @@ fn show_unsafe_report_execution_dialog(
     // than the saved text before schema substitution or prompt preparation.
     let mut displayed_definition = report.report.clone();
     displayed_definition.queries = report_queries_for_review(&report.report);
-    for (definition, payload) in displayed_definition.queries.iter_mut().zip(&review.executable_queries) {
+    for (definition, payload) in displayed_definition
+        .queries
+        .iter_mut()
+        .zip(&review.executable_queries)
+    {
         definition.query_text = payload.sql.clone();
     }
     let dialog = build_unsafe_report_dialog(
@@ -5450,10 +6099,13 @@ fn show_unsafe_report_execution_dialog(
         let window = dialog.window.clone();
         run_button.connect_clicked(move |_| {
             // Consume acceptance before closing so one review cannot enqueue two runs.
-            if accepted.replace(true) { return; }
+            if accepted.replace(true) {
+                return;
+            }
             window.close();
             input_sender.emit(AppInput::RunReportAfterUnsafeReview {
-                report_id, consent: ExecutionConsent {
+                report_id,
+                consent: ExecutionConsent {
                     remaining_queries: review.executable_queries.clone(),
                     review: review.clone(),
                 },
@@ -5504,12 +6156,18 @@ impl UnsafeExecutionReview {
     /// Includes every resolved query target without storing credentials in the review.
     fn for_execution(report: &OpenReportState, profiles: &[ConnectionProfile]) -> Self {
         let mut review = Self::for_report(report);
-        review.execution_targets = review.queries.iter().enumerate().map(|(index, _)| {
-            let name = execution_connection_name(report, index)?;
-            let profile = profiles.iter().find(|profile| profile.name == name)?;
-            let serialized = serde_json::to_vec(profile).expect("Connection profiles serialize");
-            Some(blake3::hash(&serialized).to_hex().to_string())
-        }).collect();
+        review.execution_targets = review
+            .queries
+            .iter()
+            .enumerate()
+            .map(|(index, _)| {
+                let name = execution_connection_name(report, index)?;
+                let profile = profiles.iter().find(|profile| profile.name == name)?;
+                let serialized =
+                    serde_json::to_vec(profile).expect("Connection profiles serialize");
+                Some(blake3::hash(&serialized).to_hex().to_string())
+            })
+            .collect();
         review
     }
 }
@@ -5517,26 +6175,36 @@ impl UnsafeExecutionReview {
 /// Determines review requirements using the actual target of each query as well
 /// as its saved SQL dialect. Unknown ODBC dialects cannot establish automatic
 /// safety; changing the editor's dialect must not weaken a backend's checks.
-fn execution_context_review_reason(report: &OpenReportState, profiles: &[ConnectionProfile]) -> Option<UnsafeReportReason> {
-    if let Some(reason) = unsafe_execution_reason(report) { return Some(reason); }
+fn execution_context_review_reason(
+    report: &OpenReportState,
+    profiles: &[ConnectionProfile],
+) -> Option<UnsafeReportReason> {
+    if let Some(reason) = unsafe_execution_reason(report) {
+        return Some(reason);
+    }
     let mut reasons = Vec::new();
     for (index, payload) in prepared_queries_for_review(report).iter().enumerate() {
         let profile = execution_connection_name(report, index)
             .and_then(|name| profiles.iter().find(|profile| profile.name == name));
-        let Some(profile) = profile else { continue; };
-        let driver = profile.driver_name.to_ascii_lowercase();
-        let dialect = if profile.connection_type == ConnectionType::Sqlite || driver.contains("sqlite") { "SQLite" }
-            else if driver.contains("postgres") || driver.contains("psql") { "PostgreSQL" }
-            else if driver.contains("mysql") || driver.contains("mariadb") { "MySQL" }
-            else if driver.contains("snowflake") { "Snowflake" }
-            else {
-                reasons.push(String::from("The connection's SQL dialect could not be established"));
-                continue;
-            };
-        reasons.extend(crate::ui::sql_execution_review_reasons(dialect, &payload.sql));
+        let Some(profile) = profile else {
+            continue;
+        };
+        let Some(dialect) = crate::query_execution::target_sql_dialect(profile) else {
+            reasons.push(String::from(
+                "The connection's SQL dialect could not be established",
+            ));
+            continue;
+        };
+        reasons.extend(crate::ui::sql_execution_review_reasons(
+            dialect,
+            &payload.sql,
+        ));
     }
-    reasons.sort(); reasons.dedup();
-    (!reasons.is_empty()).then_some(UnsafeReportReason::UnsafeSqlDetected { unsafe_statements: reasons })
+    reasons.sort();
+    reasons.dedup();
+    (!reasons.is_empty()).then_some(UnsafeReportReason::UnsafeSqlDetected {
+        unsafe_statements: reasons,
+    })
 }
 
 /// Revokes every request from one run, including requests owned by timers or workers.
@@ -5545,7 +6213,9 @@ fn revoke_report_query_approvals(
     report_id: u64,
 ) {
     if let Some(handles) = cancellations.remove(&report_id) {
-        for handle in handles { handle.cancel(); }
+        for handle in handles {
+            handle.cancel();
+        }
     }
 }
 
@@ -5560,8 +6230,15 @@ pub(crate) struct ExecutionConsent {
 
 impl ExecutionConsent {
     /// Removes exactly one reviewed payload. Failed matches do not consume consent.
-    pub(crate) fn take_query_approval(&mut self, query: &crate::query_execution::ExecutableQuery) -> bool {
-        let Some(index) = self.remaining_queries.iter().position(|approved| approved == query) else {
+    pub(crate) fn take_query_approval(
+        &mut self,
+        query: &crate::query_execution::ExecutableQuery,
+    ) -> bool {
+        let Some(index) = self
+            .remaining_queries
+            .iter()
+            .position(|approved| approved == query)
+        else {
             return false;
         };
         self.remaining_queries.remove(index);
@@ -5570,12 +6247,15 @@ impl ExecutionConsent {
 }
 
 /// Prepares immutable SQL and parameters using the schema that execution will use.
-fn prepared_queries_for_review(report: &OpenReportState) -> Vec<crate::query_execution::ExecutableQuery> {
+fn prepared_queries_for_review(
+    report: &OpenReportState,
+) -> Vec<crate::query_execution::ExecutableQuery> {
     let mut definition = report.report.clone();
     definition.selected_schema = report.active_schema_name.clone();
-    report_queries_for_review(&definition).iter().map(|query| {
-        build_executable_query_for_query(&definition, query, &report.prompt_values)
-    }).collect()
+    report_queries_for_review(&definition)
+        .iter()
+        .map(|query| build_executable_query_for_query(&definition, query, &report.prompt_values))
+        .collect()
 }
 
 /// Checks both saved SQL and final SQL, including resolved schema substitutions.
@@ -5587,10 +6267,14 @@ fn unsafe_execution_reason(report: &OpenReportState) -> Option<UnsafeReportReaso
     let mut statements = Vec::new();
     for (definition, query) in queries.iter().zip(prepared_queries_for_review(report)) {
         for name in crate::ui::sql_execution_review_reasons(&definition.sql_variant, &query.sql) {
-            if !statements.contains(&name) { statements.push(name); }
+            if !statements.contains(&name) {
+                statements.push(name);
+            }
         }
     }
-    (!statements.is_empty()).then_some(UnsafeReportReason::UnsafeSqlDetected { unsafe_statements: statements })
+    (!statements.is_empty()).then_some(UnsafeReportReason::UnsafeSqlDetected {
+        unsafe_statements: statements,
+    })
 }
 
 /// Requires fresh consent for unsafe runs unless this call carries matching approval.
@@ -5759,6 +6443,8 @@ fn save_failed_message(report_title: &str, path: &Path, error: &str) -> String {
 }
 
 fn show_error_dialog(parent: &gtk::ApplicationWindow, title: &str, message: &str) {
+    // Only which dialog it was: the message can name files and connections.
+    crate::analytics::track("error_shown", serde_json::json!({ "dialog": title }));
     AkhErrorDialog::new(message)
         .with_title(title)
         .with_button_label(trc("dialog.error.close", "Close"))
@@ -5770,6 +6456,25 @@ fn export_active_report_result(
     state: &AppState,
     path: &Path,
     request: &ExportRequest,
+    progress: &crate::export::progress::ProgressSink,
+) -> Result<(), String> {
+    export_active_report_timed(state, path, request, progress, &mut None)
+}
+
+/// Where the time of a PDF export went: drawing and joining the pages, and writing the file.
+#[derive(Clone, Copy, Debug)]
+struct PdfPhases {
+    timings: crate::ui::workspace::page_layout::renderer::pdf_parallel::PdfTimings,
+    write: Duration,
+}
+
+/// The same, also saying where the time went when the export was a PDF.
+fn export_active_report_timed(
+    state: &AppState,
+    path: &Path,
+    request: &ExportRequest,
+    progress: &crate::export::progress::ProgressSink,
+    phases: &mut Option<PdfPhases>,
 ) -> Result<(), String> {
     match request {
         ExportRequest::Csv { options } => {
@@ -5782,7 +6487,7 @@ fn export_active_report_result(
                 ));
             };
 
-            export_query_result_to_csv(path, query_result, options)
+            crate::export::csv::export_query_result_to_csv_with_progress(path, query_result, options, &state.settings.formats, progress)
         }
         ExportRequest::Pdf { pages } => {
             let Some(active_report) = state.active_report() else {
@@ -5794,38 +6499,189 @@ fn export_active_report_result(
             )
             .ok_or_else(|| String::from("This report has no page layout to export."))?;
             // Selected numbers are grid rows; each row prints all of its sheets (3A, 3B, ...).
-            let sheet_indexes = pages
-                .as_ref()
-                .map(|rows| plan.page_indexes_for_rows(rows));
-            let bytes = crate::ui::workspace::page_layout::renderer::cairo_draw::render_plan_pages_to_pdf(
+            let sheet_indexes = pages.as_ref().map(|rows| plan.page_indexes_for_rows(rows));
+            let (bytes, timings) = crate::ui::workspace::page_layout::renderer::pdf_parallel::render_plan_pages_to_pdf_timed(
                 &plan,
                 sheet_indexes.as_deref(),
+                progress,
             )
-            .map_err(|error| format!("{error:?}"))?;
-            std::fs::write(path, bytes).map_err(|error| error.to_string())
+            // The message as it is, so that an export the user stopped can be told from one that failed.
+            .map_err(|error| error.message)?;
+            progress.report_line("Writing the file…");
+            let write_started = std::time::Instant::now();
+            let written = std::fs::write(path, bytes).map_err(|error| error.to_string());
+            *phases = Some(PdfPhases { timings, write: write_started.elapsed() });
+            written
         }
-        ExportRequest::Xlsx => {
+        ExportRequest::Xlsx { raw_values } => {
             let Some(active_report) = state.active_report() else {
                 return Err(String::from("No active report is available to export."));
             };
 
             let worksheets = xlsx_worksheets_for_report(active_report)?;
-            export_query_results_to_xlsx(path, &worksheets)
+            let values = if *raw_values {
+                crate::export::ExportValues::Raw
+            } else {
+                crate::export::ExportValues::Formatted(&state.settings.formats)
+            };
+            crate::export::xlsx::export_query_results_to_xlsx_with_progress(path, &worksheets, values, progress)
         }
     }
 }
 
-/// Starts one export worker thread and returns a receiver that yields the final export result.
+/// The name that analytics knows a command by, if it is one worth counting. Commands that carry anything of the
+/// user's, and the small editing ones, are left out.
+fn feature_name(command: &ShellCommand) -> Option<&'static str> {
+    Some(match command {
+        ShellCommand::New => "new_report",
+        ShellCommand::Open => "open_report",
+        ShellCommand::Import => "import_report",
+        ShellCommand::Save => "save_report",
+        ShellCommand::SaveAs => "save_report_as",
+        ShellCommand::Export => "export_dialog",
+        ShellCommand::Print => "print",
+        ShellCommand::Preferences => "preferences",
+        ShellCommand::EditQuery | ShellCommand::EditQueryAtTab(_) => "edit_query",
+        ShellCommand::RefreshData => "refresh_data",
+        ShellCommand::ManageConnections => "manage_connections",
+        ShellCommand::ManageSchedules => "manage_schedules",
+        ShellCommand::ManagePrompts => "manage_prompts",
+        ShellCommand::ManageTemplates => "manage_templates",
+        ShellCommand::ReportAttachments => "report_attachments",
+        ShellCommand::CopyWithFormatting => "copy_with_formatting",
+        ShellCommand::CopyRawValues => "copy_raw_values",
+        ShellCommand::Manual => "manual",
+        ShellCommand::About => "about",
+        _ => return None,
+    })
+}
+
+/// The kind of database a connection reaches, as a word for analytics.
+fn connection_type_word(connection_type: crate::state::ConnectionType) -> &'static str {
+    match connection_type {
+        crate::state::ConnectionType::Sqlite => "sqlite",
+        crate::state::ConnectionType::Odbc => "odbc",
+    }
+}
+
+/// Tells analytics that a report was opened: the version of its file, how long it took and how big it is.
+fn track_report_opened(report: &ReportDefinition, file_version: u64, duration: Duration) {
+    use crate::state::PageObjectKindV1;
+    let objects = report.page_layout.as_ref().map_or(&[][..], |layout| layout.objects.as_slice());
+    let count = |wanted: fn(&PageObjectKindV1) -> bool| objects.iter().filter(|object| wanted(&object.kind)).count();
+    crate::analytics::track(
+        "report_opened",
+        serde_json::json!({
+            "file_version": file_version,
+            "current_file_version": crate::report_storage::current_report_format_version(),
+            "is_current_version": file_version == u64::from(crate::report_storage::current_report_format_version()),
+            "duration_ms": crate::analytics::millis(duration),
+            "query_count": report.queries.len(),
+            "prompt_count": report.prompts.len(),
+            "page_count": report.page_layout.as_ref().map_or(0, |layout| layout.page_definitions.len()),
+            "widget_count": objects.len(),
+            "table_count": count(|kind| matches!(kind, PageObjectKindV1::QueryTable(_))),
+            "chart_count": count(|kind| matches!(kind, PageObjectKindV1::Chart(_))),
+        }),
+    );
+}
+
+/// Tells analytics how long an export took and how big it was, without saying what was in it.
+fn track_export(
+    state: &AppState,
+    request: &ExportRequest,
+    path: &Path,
+    duration: Duration,
+    phases: Option<PdfPhases>,
+    result: &Result<(), String>,
+) {
+    let result_word = match result {
+        Ok(()) => "ok",
+        Err(message) if message == crate::export::progress::CANCELLED_MESSAGE => "cancelled",
+        Err(_) => "failed",
+    };
+    let mut properties = serde_json::json!({
+        "duration_ms": crate::analytics::millis(duration),
+        "result": result_word,
+    });
+    if let Some(object) = properties.as_object_mut() {
+        let mut insert = |key: &str, value: serde_json::Value| {
+            object.insert(key.to_string(), value);
+        };
+        match request {
+            ExportRequest::Csv { .. } => {
+                insert("format", "csv".into());
+                if let Some(result) = state.active_report().and_then(|report| report.active_query_result()) {
+                    insert("row_count", result.row_count.into());
+                    insert("column_count", result.columns.len().into());
+                }
+            }
+            ExportRequest::Xlsx { .. } => {
+                insert("format", "xlsx".into());
+                if let Some(report) = state.active_report()
+                    && let Ok(sheets) = xlsx_worksheets_for_report(report)
+                {
+                    insert("sheet_count", sheets.len().into());
+                    insert("row_count", sheets.iter().map(|sheet| sheet.query_result.row_count).sum::<usize>().into());
+                }
+            }
+            ExportRequest::Pdf { pages } => {
+                insert("format", "pdf".into());
+                if let Some(report) = state.active_report()
+                    && let Some(plan) =
+                        crate::ui::workspace::page_layout::renderer::output::plan_for_report(state, report)
+                {
+                    let count = pages.as_ref().map_or_else(
+                        || plan.pages.len(),
+                        |rows| plan.page_indexes_for_rows(rows).len(),
+                    );
+                    insert("page_count", count.into());
+                }
+                if let Some(phases) = phases {
+                    insert("render_ms", crate::analytics::millis(phases.timings.render).into());
+                    insert("merge_ms", crate::analytics::millis(phases.timings.merge).into());
+                    insert("write_ms", crate::analytics::millis(phases.write).into());
+                    insert("parts", phases.timings.parts.into());
+                    insert("workers", phases.timings.workers.into());
+                }
+            }
+        }
+        if result.is_ok()
+            && let Ok(metadata) = std::fs::metadata(path)
+        {
+            insert("file_size", crate::analytics::size_bucket(metadata.len()).into());
+        }
+    }
+    crate::analytics::track("export_finished", properties);
+    if result_word == "failed" {
+        let format = match request {
+            ExportRequest::Csv { .. } => "csv",
+            ExportRequest::Xlsx { .. } => "xlsx",
+            ExportRequest::Pdf { .. } => "pdf",
+        };
+        crate::crash_reporting::report("export.failed", format);
+    }
+}
+
+/// Starts one export worker thread and returns a receiver that yields what the export is doing and, last, how it went.
 fn spawn_export_worker(
     state: AppState,
     path: PathBuf,
     request: ExportRequest,
-) -> std::sync::mpsc::Receiver<Result<(), String>> {
+    cancel: crate::export::progress::ExportCancel,
+) -> std::sync::mpsc::Receiver<crate::export::progress::ExportEvent> {
+    use crate::export::progress::{ExportEvent, ProgressSink};
     let (worker_sender, worker_receiver) = std::sync::mpsc::channel();
 
     thread::spawn(move || {
-        let result = export_active_report_result(&state, path.as_path(), &request);
-        let _ = worker_sender.send(result);
+        let progress = ProgressSink::with_cancel(worker_sender.clone(), cancel);
+        let started = std::time::Instant::now();
+        let mut phases = None;
+        let result = export_active_report_timed(&state, path.as_path(), &request, &progress, &mut phases);
+        let duration = started.elapsed();
+        let _ = worker_sender.send(ExportEvent::Finished(result.clone()));
+        // After the window was told, so that working out the sizes does not keep it waiting.
+        track_export(&state, &request, path.as_path(), duration, phases, &result);
     });
 
     worker_receiver
@@ -5918,6 +6774,33 @@ fn show_dirty_report_dialog(
     .present();
 }
 
+/// The question that is asked before quitting while reports are scheduled and nothing keeps them running.
+pub(crate) fn scheduler_exit_dialog(
+    parent: &gtk::ApplicationWindow,
+    on_quit: impl Fn() + 'static,
+    on_cancel: impl Fn() + 'static,
+) -> crate::ui::confirmation_dialog::ConfirmationDialog {
+    crate::ui::confirmation_dialog::build_confirmation(
+        Some(parent.upcast_ref()),
+        "Quit Akhsia?",
+        "Scheduled reports will not run while Akhsia is closed. Any jobs in progress will be cancelled.",
+        "Quit",
+        false,
+        on_quit,
+        on_cancel,
+    )
+}
+
+/// Quits the application once every open template with unsaved changes has been dealt with.
+///
+/// Each template editor window asks about its own changes, one after another. Cancelling any of
+/// them keeps the application open.
+fn quit_application() {
+    crate::ui::template_editor_window::close_all_then(std::rc::Rc::new(|| {
+        relm4::main_application().quit();
+    }));
+}
+
 /// Shows the multi-report dirty prompt used when the whole app is closing.
 fn show_dirty_reports_exit_dialog(
     parent: &gtk::ApplicationWindow,
@@ -5932,7 +6815,11 @@ fn show_dirty_reports_exit_dialog(
         .join("\n");
     let resolve = move |decision: DirtyReportsExitDecision| {
         let input_sender = input_sender.clone();
-        move || input_sender.emit(AppInput::ResolveExitDirtyReports { decision: decision.clone() })
+        move || {
+            input_sender.emit(AppInput::ResolveExitDirtyReports {
+                decision: decision.clone(),
+            })
+        }
     };
     crate::ui::unsaved_changes_dialog::build_unsaved_changes_dialog(
         Some(parent.upcast_ref()),
@@ -5981,6 +6868,7 @@ fn register_accelerators(_window: &gtk::ApplicationWindow) {
     application.set_accels_for_action("app.accel-edit-query", &["<Primary><Shift>e"]);
     application.set_accels_for_action("app.accel-show-prompt", &["<Primary><Shift>p"]);
     application.set_accels_for_action("app.accel-refresh-data", &["F5"]);
+    application.set_accels_for_action("app.assistant-halt", &["F12"]);
     application.set_accels_for_action("app.accel-about", &["F1"]);
     application.set_accels_for_action("app.accel-cycle-next-report", &["<Primary>Tab"]);
     application.set_accels_for_action("app.accel-table-layout", &["<Alt>1"]);
@@ -5994,6 +6882,15 @@ fn install_accelerators(
     input_sender: relm4::Sender<AppInput>,
 ) -> AppAccelerators {
     let application = relm4::main_application();
+
+    // Stops the assistant's running turn from any window of the app, dialogs included. With no turn running it does nothing.
+    let halt = gio::SimpleAction::new("assistant-halt", None);
+    halt.connect_activate(|_, _| {
+        if let Some(assistant) = crate::assistant::service::current() {
+            assistant.halt_running();
+        }
+    });
+    application.add_action(&halt);
 
     AppAccelerators {
         new_action: install_accelerator_action(

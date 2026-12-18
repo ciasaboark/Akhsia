@@ -34,6 +34,8 @@ mod imp {
         #[template_child]
         pub query_rows: TemplateChild<gtk::Box>,
         #[template_child]
+        pub query_scroll: TemplateChild<gtk::ScrolledWindow>,
+        #[template_child]
         pub cancel_button: TemplateChild<gtk::Button>,
         /// Batch execution token used to track which execution the card reflects.
         pub batch_execution_token: Cell<u64>,
@@ -108,6 +110,34 @@ impl AkhRunningQueryOverlayCard {
                     QUERY_ROW_LABEL_CHARACTER_BUDGET,
                 ));
         }
+        self.scroll_to_activity(batch);
+    }
+
+    /// Scrolls the list of queries so the one that is running, or else the one that finished last, is
+    /// in the middle. It waits for the rows to be laid out, since their positions are not known before.
+    fn scroll_to_activity(&self, batch: &QueryExecutionBatchViewModelV1) {
+        use crate::query_execution::QueryExecutionQueryStatusV1 as Status;
+        let focus = batch
+            .query_rows
+            .iter()
+            .rposition(|row| matches!(row.status, Status::Running))
+            .or_else(|| batch.query_rows.iter().rposition(|row| matches!(row.status, Status::Succeeded | Status::Failed { .. })));
+        let Some(index) = focus else { return };
+        let card = self.downgrade();
+        glib::idle_add_local_once(move || {
+            let Some(card) = card.upgrade() else { return };
+            let imp = card.imp();
+            let mut child = imp.query_rows.first_child();
+            for _ in 0..index {
+                child = child.and_then(|row| row.next_sibling());
+            }
+            let Some(row) = child else { return };
+            let Some(bounds) = row.compute_bounds(&*imp.query_rows) else { return };
+            let adjustment = imp.query_scroll.vadjustment();
+            let middle = f64::from(bounds.y()) + f64::from(bounds.height()) / 2.0;
+            let target = (middle - adjustment.page_size() / 2.0).clamp(adjustment.lower(), (adjustment.upper() - adjustment.page_size()).max(adjustment.lower()));
+            adjustment.set_value(target);
+        });
     }
 
     /// Returns the current execution token represented by the card.

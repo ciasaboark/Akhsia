@@ -3,16 +3,17 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use adw::prelude::*;
 use relm4::gtk;
-use relm4::gtk::prelude::*;
 
 use crate::state::{
     EditHistory, LengthV1, LineObjectV1, PageObjectKindV1, PageObjectV1, PageUnitSystemV1,
     StrokeDashV1, length_to_points,
 };
 use crate::ui::blueprint::color_setting_row::AkhColorSettingRow;
-use crate::ui::workspace::page_layout::editor::inspector::{
-    build_delete_object_button, field_label, pinned_footer,
+use crate::ui::workspace::page_layout::editor::inspector::{build_delete_object_button, pinned_footer};
+use crate::ui::workspace::page_layout::editor::panel_rows::{
+    append_footer, card_column, card_row, choice_row, panel_title, spin_row,
 };
 use crate::ui::workspace::page_layout::editor::selection::SelectionState;
 use crate::ui::workspace::page_layout::editor::{EditorViewportState, PageEditorEdit, record_page_editor_edit};
@@ -78,8 +79,8 @@ impl Axis {
 #[derive(Clone)]
 struct AxisControls {
     axis: Axis,
-    start: gtk::SpinButton,
-    end: gtk::SpinButton,
+    start: adw::SpinRow,
+    end: adw::SpinRow,
     lock: gtk::Button,
     locked: Rc<Cell<bool>>,
 }
@@ -89,8 +90,8 @@ impl AxisControls {
         let (start, end) = axis.get(line);
         let controls = Self {
             axis,
-            start: coordinate_spin(units.to_display(start)),
-            end: coordinate_spin(units.to_display(end)),
+            start: coordinate_row("Start", units, units.to_display(start)),
+            end: coordinate_row("End", units, units.to_display(end)),
             lock: gtk::Button::new(),
             locked: Rc::new(Cell::new(locked)),
         };
@@ -109,27 +110,19 @@ impl AxisControls {
         }
     }
 
-    fn row(&self) -> gtk::Box {
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        row.append(&gtk::Label::new(Some("Start")));
-        self.start.set_hexpand(true);
-        row.append(&self.start);
-        row.append(&self.lock);
-        row.append(&gtk::Label::new(Some("End")));
-        self.end.set_hexpand(true);
-        row.append(&self.end);
-        row
+    /// Builds the card for this axis: its start and end, with the lock in the card's header.
+    fn group(&self, title: &str) -> adw::PreferencesGroup {
+        let group = adw::PreferencesGroup::builder().title(title).build();
+        group.set_header_suffix(Some(&self.lock));
+        group.add(&self.start);
+        group.add(&self.end);
+        group
     }
 }
 
-/// Builds one coordinate field in display units.
-fn coordinate_spin(value: f64) -> gtk::SpinButton {
-    let spin = gtk::SpinButton::with_range(-1000.0, 1000.0, 0.01);
-    spin.set_digits(2);
-    spin.set_numeric(true);
-    spin.set_width_chars(6);
-    spin.set_value(value);
-    spin
+/// Builds one coordinate row in display units.
+fn coordinate_row(title: &str, units: Units, value: f64) -> adw::SpinRow {
+    spin_row(&format!("{title} ({})", units.label), value, -1000.0, 1000.0, 0.01, 2)
 }
 
 /// Applies one end point edit; the closure arguments are the new start and end in points.
@@ -149,7 +142,7 @@ fn wire_axis(
         let controls = controls.clone();
         let suppress = suppress.clone();
         let set_points = set_points.clone();
-        controls.clone().start.connect_value_changed(move |spin| {
+        controls.clone().start.connect_value_notify(move |spin| {
             if suppress.get() {
                 return;
             }
@@ -168,7 +161,7 @@ fn wire_axis(
         let controls = controls.clone();
         let suppress = suppress.clone();
         let set_points = set_points.clone();
-        controls.clone().end.connect_value_changed(move |spin| {
+        controls.clone().end.connect_value_notify(move |spin| {
             if suppress.get() {
                 return;
             }
@@ -228,17 +221,9 @@ pub(crate) fn build_line_inspector(
     let scroller = gtk::ScrolledWindow::new();
     scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
     scroller.set_vexpand(true);
-    let root = gtk::Box::new(gtk::Orientation::Vertical, 10);
-    root.set_margin_top(14);
-    root.set_margin_bottom(14);
-    root.set_margin_start(14);
-    root.set_margin_end(14);
+    let root = card_column();
     scroller.set_child(Some(&root));
-
-    let title = gtk::Label::new(Some("Line"));
-    title.add_css_class("heading");
-    title.set_xalign(0.0);
-    root.append(&title);
+    root.append(&panel_title("Line"));
 
     // A horizontal line is the usual case, so the Y pair starts tied together. The editor canvas
     // reads the same lock state, so dragging the line's end handles follows the locks.
@@ -278,18 +263,9 @@ pub(crate) fn build_line_inspector(
     wire_axis(&x_controls, &y_controls, units, suppress.clone(), set_points.clone(), store_locks.clone());
     wire_axis(&y_controls, &x_controls, units, suppress, set_points, store_locks);
 
-    let heading = |text: &str| {
-        let label = gtk::Label::new(Some(text));
-        label.add_css_class("heading");
-        label.set_xalign(0.0);
-        label
-    };
-    root.append(&heading("X Coordinates"));
-    root.append(&x_controls.row());
-    root.append(&heading("Y Coordinates"));
-    root.append(&y_controls.row());
+    root.append(&x_controls.group("X Coordinates"));
+    root.append(&y_controls.group("Y Coordinates"));
 
-    root.append(&heading("Stroke"));
     append_stroke_controls(
         &root,
         &line,
@@ -314,7 +290,7 @@ pub(crate) fn build_line_inspector(
         host.clone(),
         canvas,
     ));
-    content.append(&footer);
+    append_footer(&content, &footer);
     host.append(&content);
 }
 
@@ -339,6 +315,8 @@ fn append_stroke_controls(
         })
     };
 
+    let group = adw::PreferencesGroup::builder().title("Stroke").build();
+
     let color = AkhColorSettingRow::configured("Line color", true, false, Some(&stroke.color));
     {
         let edit = edit.clone();
@@ -348,59 +326,61 @@ fn append_stroke_controls(
             }
         });
     }
-    root.append(&color);
+    group.add(&card_row(&color));
 
-    root.append(&field_label("Width (pt)"));
-    let width = gtk::SpinButton::with_range(0.25, 48.0, 0.25);
-    width.set_digits(2);
-    width.set_value(length_to_points(stroke.width));
+    let width = spin_row("Width (pt)", length_to_points(stroke.width), 0.25, 48.0, 0.25, 2);
     {
         let edit = edit.clone();
-        width.connect_value_changed(move |spin| {
-            let value = spin.value();
+        width.connect_value_notify(move |row| {
+            let value = row.value();
             edit(Box::new(move |line| line.stroke.width = LengthV1::points(value)));
         });
     }
-    root.append(&width);
+    group.add(&width);
 
-    root.append(&field_label("Style"));
-    let style = gtk::DropDown::from_strings(&["Solid", "Dashed", "Dotted"]);
-    style.set_selected(match stroke.dash {
-        StrokeDashV1::Solid => 0,
-        StrokeDashV1::Dashed => 1,
-        StrokeDashV1::Dotted => 2,
-    });
-    root.append(&style);
+    let style = choice_row(
+        "Style",
+        &["Solid", "Dashed", "Dotted"],
+        match stroke.dash {
+            StrokeDashV1::Solid => 0,
+            StrokeDashV1::Dashed => 1,
+            StrokeDashV1::Dotted => 2,
+        },
+    );
+    group.add(&style);
 
-    let dash_box = gtk::Box::new(gtk::Orientation::Vertical, 4);
-    dash_box.append(&field_label(&format!("Dash size ({})", units.label)));
     let shown_dash = stroke
         .dash_length
         .map(length_to_points)
         .unwrap_or(length_to_points(stroke.width) * 4.0);
-    let dash = gtk::SpinButton::with_range(0.01, 100.0, 0.01);
-    dash.set_digits(2);
-    dash.set_value(units.to_display(shown_dash));
+    let dash = spin_row(
+        &format!("Dash size ({})", units.label),
+        units.to_display(shown_dash),
+        0.01,
+        100.0,
+        0.01,
+        2,
+    );
     {
         let edit = edit.clone();
-        dash.connect_value_changed(move |spin| {
-            let value = units.to_points(spin.value());
+        dash.connect_value_notify(move |row| {
+            let value = units.to_points(row.value());
             edit(Box::new(move |line| line.stroke.dash_length = Some(LengthV1::points(value))));
         });
     }
-    dash_box.append(&dash);
-    dash_box.set_visible(stroke.dash == StrokeDashV1::Dashed);
-    root.append(&dash_box);
+    dash.set_visible(stroke.dash == StrokeDashV1::Dashed);
+    group.add(&dash);
 
-    style.connect_selected_notify(move |dropdown| {
-        let next = match dropdown.selected() {
+    style.connect_selected_notify(move |row| {
+        let next = match row.selected() {
             1 => StrokeDashV1::Dashed,
             2 => StrokeDashV1::Dotted,
             _ => StrokeDashV1::Solid,
         };
-        dash_box.set_visible(next == StrokeDashV1::Dashed);
+        dash.set_visible(next == StrokeDashV1::Dashed);
         edit(Box::new(move |line| line.stroke.dash = next));
     });
+    root.append(&group);
 }
 
 /// Applies one line edit and records it for undo when a value changed.

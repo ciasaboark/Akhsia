@@ -35,6 +35,7 @@ const KEY_INCLUDE_HEADERS: &str = "include_headers";
 const KEY_QUOTE_STYLE: &str = "quote_style";
 const KEY_ENCODING: &str = "encoding";
 const KEY_INCLUDE_BOM: &str = "include_bom";
+const KEY_RAW_VALUES: &str = "raw_values";
 const VALUE_DELIMITER_COMMA: &str = "comma";
 const VALUE_DELIMITER_TAB: &str = "tab";
 const VALUE_DELIMITER_PIPE: &str = "pipe";
@@ -68,6 +69,7 @@ pub(crate) fn default_settings() -> ExportPanelSettings {
         ExportSettingValue::String(VALUE_ENCODING_UTF8.to_string()),
     );
     settings.set(KEY_INCLUDE_BOM, ExportSettingValue::Bool(false));
+    settings.set(KEY_RAW_VALUES, ExportSettingValue::Bool(false));
     settings
 }
 
@@ -99,6 +101,8 @@ pub(crate) mod imp {
         pub encoding_dropdown: TemplateChild<gtk::DropDown>,
         #[template_child]
         pub bom_switch: TemplateChild<gtk::Switch>,
+        #[template_child]
+        pub raw_values_switch: TemplateChild<gtk::Switch>,
     }
 
     #[glib::object_subclass]
@@ -256,6 +260,10 @@ impl AkhCsvExportConfigPanel {
             KEY_INCLUDE_BOM,
             ExportSettingValue::Bool(self.content.imp().bom_switch.is_active()),
         );
+        settings.set(
+            KEY_RAW_VALUES,
+            ExportSettingValue::Bool(self.content.imp().raw_values_switch.is_active()),
+        );
         settings
     }
 
@@ -306,6 +314,10 @@ impl AkhCsvExportConfigPanel {
             KEY_INCLUDE_BOM,
             false,
         ));
+        self.content
+            .imp()
+            .raw_values_switch
+            .set_active(Self::bool_setting(settings, KEY_RAW_VALUES, false));
         self.sync_custom_delimiter_visibility();
         self.sync_custom_delimiter_error();
         self.emit_validity_changed();
@@ -348,6 +360,7 @@ impl AkhCsvExportConfigPanel {
             KEY_INCLUDE_HEADERS,
             ExportSettingValue::Bool(options.include_headers),
         );
+        settings.set(KEY_RAW_VALUES, ExportSettingValue::Bool(options.raw_values));
         settings.set(
             KEY_QUOTE_STYLE,
             ExportSettingValue::String(match options.quote_style {
@@ -366,6 +379,7 @@ impl AkhCsvExportConfigPanel {
     ) -> Result<CsvExportOptions, CsvPanelError> {
         let delimiter_choice = Self::delimiter_choice_from_settings(settings);
         let include_headers = Self::bool_setting(settings, KEY_INCLUDE_HEADERS, true);
+        let raw_values = Self::bool_setting(settings, KEY_RAW_VALUES, false);
         let quote_style = Self::quote_style_from_settings(settings);
 
         let delimiter = match delimiter_choice {
@@ -379,6 +393,7 @@ impl AkhCsvExportConfigPanel {
                         delimiter: b',',
                         include_headers,
                         quote_style,
+                        raw_values,
                     });
                 };
                 parse_csv_delimiter(&text).unwrap_or(b',')
@@ -389,6 +404,7 @@ impl AkhCsvExportConfigPanel {
             delimiter,
             include_headers,
             quote_style,
+            raw_values,
         })
     }
 
@@ -713,6 +729,15 @@ impl AkhCsvExportConfigPanel {
         self.content
             .imp()
             .bom_switch
+            .connect_active_notify(move |_| {
+                panel.emit_settings_changed();
+                panel.emit_validity_changed();
+            });
+
+        let panel = self.clone();
+        self.content
+            .imp()
+            .raw_values_switch
             .connect_active_notify(move |_| {
                 panel.emit_settings_changed();
                 panel.emit_validity_changed();

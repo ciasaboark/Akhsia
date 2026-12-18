@@ -8,6 +8,9 @@ use relm4::gtk::glib::{self, UserDirectory};
 use serde::{Deserialize, Serialize};
 
 use crate::export::format::ExportFormat;
+use crate::formatting::{
+    BooleanFormat, DurationFormat, FormatSettings, NumberFormat, StringFormat, TemporalFormat,
+};
 use crate::state::ConnectionProfile;
 use crate::state::TextAlignmentV1;
 
@@ -20,10 +23,18 @@ pub(crate) const MINIMAP_DIFF_SENSITIVITY_MAX: f64 = 1.0;
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default)]
 pub(crate) struct AppSettings {
+    /// Controls automatic report dispatch; disabled for existing and new profiles.
+    pub(crate) scheduler: SchedulerSettings,
+    /// Independent scheduled-job notification preferences.
+    pub(crate) notifications: NotificationSettings,
     /// Preferences used when creating or editing reports.
     pub(crate) reports: ReportsSettings,
     /// Preferences used when rendering report layouts.
     pub(crate) view: ViewSettings,
+    /// Default formats for numbers, dates, times, durations, booleans, text and nulls.
+    pub(crate) formats: FormatSettings,
+    /// Optional visual theme (the Windows-style themes are offered on Windows only).
+    pub(crate) appearance: AppearanceSettings,
     /// State recorded for optional desktop integration.
     pub(crate) desktop_integration: DesktopIntegrationSettings,
     /// Hidden file picker folder history.
@@ -32,20 +43,178 @@ pub(crate) struct AppSettings {
     pub(crate) export_dialog: ExportDialogSettings,
     /// The colors the user saved or used, and where the color picker was left.
     pub(crate) colors: ColorSettings,
+    /// Crash reports and other analytics, which the user has to turn on.
+    pub(crate) analytics: AnalyticsSettings,
+    /// Whether to look for newer versions, and what to do when one is found.
+    pub(crate) updates: UpdateSettings,
+    /// How the windows were left.
+    pub(crate) window: WindowSettings,
     /// Stores the saved DSN-less connection definitions.
     pub(crate) connection_profiles: Vec<ConnectionProfile>,
+}
+
+/// What to do when a newer version is found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum UpdateAction {
+    /// Look for updates only when the user asks; say nothing about what is found.
+    Ignore,
+    /// Tell the user that a newer version is available.
+    Notify,
+    /// Download the newer version and install it.
+    Install,
+}
+
+impl UpdateAction {
+    /// The action when the user has not chosen one. A portable copy cannot be updated without the user's say-so, so it
+    /// only notifies; an installed copy installs.
+    pub(crate) fn build_default() -> Self {
+        if cfg!(feature = "portable_config") {
+            Self::Notify
+        } else {
+            Self::Install
+        }
+    }
+}
+
+/// Update checks. Nothing is downloaded or installed unless the action allows it.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default)]
+pub(crate) struct UpdateSettings {
+    /// Whether the program looks for a newer version when it starts.
+    pub(crate) check_at_startup: bool,
+    /// The chosen action. None means the default for this build, which is shown until the user chooses.
+    pub(crate) when_available: Option<UpdateAction>,
+}
+
+impl UpdateSettings {
+    /// The action in effect: the chosen one, or the build's default.
+    pub(crate) fn action(&self) -> UpdateAction {
+        self.when_available.unwrap_or_else(UpdateAction::build_default)
+    }
+}
+
+impl Default for UpdateSettings {
+    fn default() -> Self {
+        Self { check_at_startup: true, when_available: None }
+    }
+}
+
+/// How the windows were left, to put them back the same at the next start.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub(crate) struct WindowSettings {
+    /// The main window.
+    pub(crate) main: MainWindowSettings,
+    /// Where the AI assistant was last shown: beside the main window, or in its own window.
+    pub(crate) assistant_panel: AssistantPlacement,
+}
+
+/// Where the AI assistant panel is shown. The assistant button opens it there.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum AssistantPlacement {
+    /// Beside the contents of the main window.
+    #[default]
+    Docked,
+    /// In a window of its own.
+    Detached,
+}
+
+/// The size and the state of the main window when it was last used.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub(crate) struct MainWindowSettings {
+    /// The width of the window when it was not maximized, in logical pixels. Nothing is saved yet while it is 0.
+    pub(crate) width: i32,
+    /// The height of the window when it was not maximized, in logical pixels.
+    pub(crate) height: i32,
+    /// Whether the window was maximized.
+    pub(crate) maximized: bool,
+}
+
+/// What the user has allowed to leave this machine. Nothing is sent until they turn it on.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub(crate) struct AnalyticsSettings {
+    /// Whether crash reports and other analytics may be sent to the developers.
+    pub(crate) enabled: bool,
+    /// A random id that tells the reports of one installation from another's, and says nothing about who the user
+    /// is. It is made when the program starts and has none yet, and the user can have a new one made.
+    pub(crate) tracking_id: String,
+    /// Whether the user has been asked, and answered, whether analytics may be sent. Only an answer sets it, so a
+    /// question that was closed without one is asked again at the next start.
+    pub(crate) prompt_shown: bool,
+}
+
+impl AnalyticsSettings {
+    /// A new random id.
+    pub(crate) fn new_tracking_id() -> String {
+        uuid::Uuid::new_v4().to_string()
+    }
 }
 
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
+            scheduler: SchedulerSettings::default(),
+            notifications: NotificationSettings::default(),
             reports: ReportsSettings::default(),
             view: ViewSettings::default(),
+            formats: FormatSettings::default(),
+            appearance: AppearanceSettings::default(),
             desktop_integration: DesktopIntegrationSettings::default(),
             files: FileSettings::default(),
             export_dialog: ExportDialogSettings::default(),
             colors: ColorSettings::default(),
+            analytics: AnalyticsSettings::default(),
+            updates: UpdateSettings::default(),
+            window: WindowSettings::default(),
             connection_profiles: Vec::new(),
+        }
+    }
+}
+
+/// Stores the selected visual theme by its stable identifier.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default)]
+pub(crate) struct AppearanceSettings {
+    /// Theme identifier: `default`, `windows11`, `windows10` or `windows98`.
+    pub(crate) theme: String,
+}
+
+impl Default for AppearanceSettings {
+    fn default() -> Self {
+        Self {
+            theme: String::from("default"),
+        }
+    }
+}
+
+/// Scheduler enablement is independent of login startup and tray availability.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub(crate) struct SchedulerSettings {
+    pub(crate) enabled: bool,
+    pub(crate) tray_enabled: bool,
+    pub(crate) start_at_login: bool,
+}
+
+/// Notification opt-outs default to showing all three lifecycle events.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default)]
+pub(crate) struct NotificationSettings {
+    pub(crate) job_started: bool,
+    pub(crate) job_completed: bool,
+    pub(crate) job_failed: bool,
+}
+impl Default for NotificationSettings {
+    /// Existing profiles receive the same enabled defaults as new profiles.
+    fn default() -> Self {
+        Self {
+            job_started: true,
+            job_completed: true,
+            job_failed: true,
         }
     }
 }
@@ -133,32 +302,69 @@ impl Default for AuthorSettings {
 pub(crate) struct ViewSettings {
     /// Preferences for the table-first report renderer.
     pub(crate) table_layout: TableLayoutSettings,
-    /// Preferences for the page set editor.
-    pub(crate) page_editor: PageEditorSettings,
+    /// What the Manage Templates window remembers.
+    pub(crate) template_manager: TemplateManagerSettings,
 }
 
 impl Default for ViewSettings {
     fn default() -> Self {
         Self {
             table_layout: TableLayoutSettings::default(),
-            page_editor: PageEditorSettings::default(),
+            template_manager: TemplateManagerSettings::default(),
         }
     }
 }
 
-/// Stores preferences for the page set editor.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(default)]
-pub(crate) struct PageEditorSettings {
-    /// Whether deleting a widget from its context menu asks for confirmation first. Turned off by
-    /// the "Don't ask again" box of the confirmation window.
-    pub(crate) confirm_widget_delete: bool,
+/// How the Manage Templates window lays its templates out.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum TemplateManagerLayout {
+    /// Large thumbnails.
+    #[default]
+    Cards,
+    /// A table with a row for each template.
+    List,
 }
 
-impl Default for PageEditorSettings {
-    fn default() -> Self {
-        Self { confirm_widget_delete: true }
+impl TemplateManagerLayout {
+    /// The name the layout is saved under.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Cards => "cards",
+            Self::List => "list",
+        }
     }
+
+    /// The layout saved under `name`. A name that is not known is the cards layout, which is the
+    /// default.
+    pub(crate) fn from_name(name: &str) -> Self {
+        match name {
+            "list" => Self::List,
+            _ => Self::Cards,
+        }
+    }
+}
+
+impl Serialize for TemplateManagerLayout {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.name())
+    }
+}
+
+impl<'de> Deserialize<'de> for TemplateManagerLayout {
+    /// Any saved value loads: one that is not a known layout, or not even text, is the default
+    /// layout, so a preferences file written by another version never fails to load.
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        Ok(value.as_str().map_or_else(Self::default, Self::from_name))
+    }
+}
+
+/// Stores what the Manage Templates window remembers.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub(crate) struct TemplateManagerSettings {
+    /// The layout it was last left in.
+    pub(crate) layout: TemplateManagerLayout,
 }
 
 /// Stores preferences for the table-first report renderer.
@@ -183,8 +389,6 @@ pub(crate) struct TableLayoutSettings {
     pub(crate) body: TableTextStylePreference,
     /// Whether alternating body row backgrounds should be applied.
     pub(crate) alternate_body_background_enabled: bool,
-    /// Whether null values should be displayed as text or blank cells.
-    pub(crate) null_display: NullDisplayMode,
 }
 
 impl Default for TableLayoutSettings {
@@ -206,7 +410,6 @@ impl Default for TableLayoutSettings {
             },
             body: TableTextStylePreference::default(),
             alternate_body_background_enabled: false,
-            null_display: NullDisplayMode::LiteralNull,
         }
     }
 }
@@ -311,6 +514,10 @@ pub(crate) struct FileSettings {
     pub(crate) last_import_report_dir: Option<String>,
     /// Last folder used by File -> Export.
     pub(crate) last_export_dir: Option<String>,
+    /// Last folder the chat's + button opened to add an image from. Kept apart from the other folders, so that the
+    /// assistant's picker starts where the user last attached a file.
+    #[serde(default)]
+    pub(crate) last_assistant_attach_dir: Option<String>,
 }
 
 impl Default for FileSettings {
@@ -320,6 +527,7 @@ impl Default for FileSettings {
             last_save_report_dir: None,
             last_import_report_dir: None,
             last_export_dir: None,
+            last_assistant_attach_dir: None,
         }
     }
 }
@@ -467,6 +675,16 @@ pub(crate) enum PreferenceValue {
     TextStyle(TextStyleConfig),
     /// Null display mode preference value.
     NullDisplay(NullDisplayMode),
+    /// Number format preference value.
+    NumberFormat(NumberFormat),
+    /// Date, time or date-time format preference value.
+    TemporalFormat(TemporalFormat),
+    /// Duration format preference value.
+    DurationFormat(DurationFormat),
+    /// Boolean format preference value.
+    BooleanFormat(BooleanFormat),
+    /// String format preference value.
+    StringFormat(StringFormat),
     /// Table minimap mode preference value.
     TableMinimapMode(TableMinimapMode),
     /// Floating point preference value.
@@ -491,9 +709,12 @@ impl PreferenceStore {
             Ok(store) => store,
             Err(error) => {
                 eprintln!("{error}");
+                let mut settings = AppSettings::default();
+                // Nothing can be saved, so the id is for this run only.
+                settings.analytics.tracking_id = AnalyticsSettings::new_tracking_id();
                 Self {
                     path: PathBuf::from("preferences.json"),
-                    settings: AppSettings::default(),
+                    settings,
                 }
             }
         }
@@ -502,7 +723,20 @@ impl PreferenceStore {
     /// Opens the preference store from one explicit path.
     pub(crate) fn open_at(path: PathBuf) -> Result<Self, String> {
         let settings = load_settings_from_path(&path)?;
-        Ok(Self { path, settings })
+        let mut store = Self { path, settings };
+        store.ensure_analytics_id();
+        Ok(store)
+    }
+
+    /// Makes the analytics ID if there is none, and keeps it. A preferences file that cannot be written leaves the
+    /// program with an id for this run only.
+    fn ensure_analytics_id(&mut self) {
+        if self.settings.analytics.tracking_id.trim().is_empty() {
+            self.settings.analytics.tracking_id = AnalyticsSettings::new_tracking_id();
+            if let Err(error) = self.persist() {
+                eprintln!("{error}");
+            }
+        }
     }
 
     /// Returns an immutable snapshot of the typed settings tree.
@@ -565,6 +799,21 @@ impl PreferenceStore {
         self.persist()
     }
 
+    /// Replaces how the main window was left and immediately writes the preferences file.
+    pub(crate) fn set_main_window(&mut self, main: MainWindowSettings) -> Result<(), String> {
+        self.settings.window.main = main;
+        self.persist()
+    }
+
+    /// Replaces where the AI assistant was last shown, and writes the preferences file when that changed.
+    pub(crate) fn set_assistant_placement(&mut self, placement: AssistantPlacement) -> Result<(), String> {
+        if self.settings.window.assistant_panel == placement {
+            return Ok(());
+        }
+        self.settings.window.assistant_panel = placement;
+        self.persist()
+    }
+
     /// Writes the current settings tree to the configured preferences path.
     fn persist(&self) -> Result<(), String> {
         let Some(settings_dir) = self.path.parent() else {
@@ -575,6 +824,7 @@ impl PreferenceStore {
         };
 
         fs::create_dir_all(settings_dir).map_err(|error| {
+            crate::crash_reporting::report_io("preferences.save", &error);
             format!(
                 "Unable to create the application preferences directory {}: {error}",
                 settings_dir.display()
@@ -584,6 +834,7 @@ impl PreferenceStore {
         let json = serde_json::to_string_pretty(&self.settings)
             .map_err(|error| format!("Unable to serialize application preferences: {error}"))?;
         fs::write(&self.path, json).map_err(|error| {
+            crate::crash_reporting::report_io("preferences.save", &error);
             format!(
                 "Unable to write application preferences to {}: {error}",
                 self.path.display()
@@ -592,10 +843,54 @@ impl PreferenceStore {
     }
 }
 
+/// One setting as it is written in the preferences file, found by its key.
+pub(crate) fn preference_json(settings: &AppSettings, key: &str) -> Option<serde_json::Value> {
+    let tree = serde_json::to_value(settings).ok()?;
+    tree.pointer(&format!("/{}", key.replace('.', "/"))).cloned()
+}
+
+/// The settings with one of them replaced by `value`, written as in the preferences file, together with the change
+/// that brings the saved settings there.
+pub(crate) fn with_preference_json(settings: &AppSettings, key: &str, value: &serde_json::Value) -> Result<(AppSettings, PreferenceValue), String> {
+    let mut tree = serde_json::to_value(settings).map_err(|error| error.to_string())?;
+    *tree.pointer_mut(&format!("/{}", key.replace('.', "/"))).ok_or("there is no such setting")? = value.clone();
+    let mut new: AppSettings = serde_json::from_value(tree).map_err(|error| error.to_string())?;
+    let change = get_preference_value(&new, key).ok_or("this setting cannot be changed")?;
+    // Some settings keep a value within bounds.
+    apply_preference_value(&mut new, key, change.clone())?;
+    Ok((new, change))
+}
+
 /// Returns one preference value from the typed settings tree.
-#[allow(dead_code)]
 fn get_preference_value(settings: &AppSettings, key: &str) -> Option<PreferenceValue> {
     match key {
+        "scheduler.enabled" => Some(PreferenceValue::Bool(settings.scheduler.enabled)),
+        "scheduler.tray_enabled" => Some(PreferenceValue::Bool(settings.scheduler.tray_enabled)),
+        "scheduler.start_at_login" => {
+            Some(PreferenceValue::Bool(settings.scheduler.start_at_login))
+        }
+        "updates.check_at_startup" => Some(PreferenceValue::Bool(settings.updates.check_at_startup)),
+        "updates.when_available" => Some(PreferenceValue::String(
+            match settings.updates.when_available {
+                None => "default",
+                Some(UpdateAction::Ignore) => "ignore",
+                Some(UpdateAction::Notify) => "notify",
+                Some(UpdateAction::Install) => "install",
+            }
+            .to_owned(),
+        )),
+        "analytics.enabled" => Some(PreferenceValue::Bool(settings.analytics.enabled)),
+        "analytics.prompt_shown" => Some(PreferenceValue::Bool(settings.analytics.prompt_shown)),
+        "analytics.tracking_id" => Some(PreferenceValue::String(settings.analytics.tracking_id.clone())),
+        "notifications.job_started" => {
+            Some(PreferenceValue::Bool(settings.notifications.job_started))
+        }
+        "notifications.job_completed" => {
+            Some(PreferenceValue::Bool(settings.notifications.job_completed))
+        }
+        "notifications.job_failed" => {
+            Some(PreferenceValue::Bool(settings.notifications.job_failed))
+        }
         "reports.default_author.name" => Some(PreferenceValue::String(
             settings.reports.default_author.name.clone(),
         )),
@@ -617,11 +912,11 @@ fn get_preference_value(settings: &AppSettings, key: &str) -> Option<PreferenceV
         "view.table_layout.freeze_header" => Some(PreferenceValue::Bool(
             settings.view.table_layout.freeze_header,
         )),
+        "view.template_manager.layout" => Some(PreferenceValue::String(
+            settings.view.template_manager.layout.name().to_string(),
+        )),
         "view.table_layout.show_row_numbers" => Some(PreferenceValue::Bool(
             settings.view.table_layout.show_row_numbers,
-        )),
-        "view.page_editor.confirm_widget_delete" => Some(PreferenceValue::Bool(
-            settings.view.page_editor.confirm_widget_delete,
         )),
         "view.table_layout.show_minimap" => Some(PreferenceValue::Bool(
             settings.view.table_layout.show_minimap,
@@ -638,9 +933,19 @@ fn get_preference_value(settings: &AppSettings, key: &str) -> Option<PreferenceV
         "view.table_layout.alternate_body_background_enabled" => Some(PreferenceValue::Bool(
             settings.view.table_layout.alternate_body_background_enabled,
         )),
-        "view.table_layout.null_display" => Some(PreferenceValue::NullDisplay(
-            settings.view.table_layout.null_display,
-        )),
+        "appearance.theme" => Some(PreferenceValue::String(settings.appearance.theme.clone())),
+        "formats.null_display" => Some(PreferenceValue::NullDisplay(settings.formats.null_display)),
+        "formats.numbers" => Some(PreferenceValue::NumberFormat(settings.formats.numbers.clone())),
+        "formats.dates" => Some(PreferenceValue::TemporalFormat(settings.formats.dates.clone())),
+        "formats.times" => Some(PreferenceValue::TemporalFormat(settings.formats.times.clone())),
+        "formats.date_times" => {
+            Some(PreferenceValue::TemporalFormat(settings.formats.date_times.clone()))
+        }
+        "formats.durations" => {
+            Some(PreferenceValue::DurationFormat(settings.formats.durations.clone()))
+        }
+        "formats.booleans" => Some(PreferenceValue::BooleanFormat(settings.formats.booleans.clone())),
+        "formats.strings" => Some(PreferenceValue::StringFormat(settings.formats.strings.clone())),
         "files.last_open_report_dir" => Some(PreferenceValue::OptionalString(
             settings.files.last_open_report_dir.clone(),
         )),
@@ -649,6 +954,9 @@ fn get_preference_value(settings: &AppSettings, key: &str) -> Option<PreferenceV
         )),
         "files.last_import_report_dir" => Some(PreferenceValue::OptionalString(
             settings.files.last_import_report_dir.clone(),
+        )),
+        "files.last_assistant_attach_dir" => Some(PreferenceValue::OptionalString(
+            settings.files.last_assistant_attach_dir.clone(),
         )),
         "files.last_export_dir" => Some(PreferenceValue::OptionalString(
             settings.files.last_export_dir.clone(),
@@ -664,6 +972,58 @@ fn apply_preference_value(
     value: PreferenceValue,
 ) -> Result<(), String> {
     match (key, value) {
+        ("scheduler.enabled", PreferenceValue::Bool(value)) => {
+            settings.scheduler.enabled = value;
+            Ok(())
+        }
+        ("scheduler.tray_enabled", PreferenceValue::Bool(value)) => {
+            settings.scheduler.tray_enabled = value;
+            Ok(())
+        }
+        ("scheduler.start_at_login", PreferenceValue::Bool(value)) => {
+            settings.scheduler.start_at_login = value;
+            Ok(())
+        }
+        ("updates.check_at_startup", PreferenceValue::Bool(value)) => {
+            settings.updates.check_at_startup = value;
+            Ok(())
+        }
+        ("updates.when_available", PreferenceValue::String(value)) => {
+            settings.updates.when_available = match value.as_str() {
+                "default" => None,
+                "ignore" => Some(UpdateAction::Ignore),
+                "notify" => Some(UpdateAction::Notify),
+                "install" => Some(UpdateAction::Install),
+                _ => return Err(String::from("That is not an update choice.")),
+            };
+            Ok(())
+        }
+        ("analytics.enabled", PreferenceValue::Bool(value)) => {
+            settings.analytics.enabled = value;
+            Ok(())
+        }
+        ("analytics.prompt_shown", PreferenceValue::Bool(value)) => {
+            settings.analytics.prompt_shown = value;
+            Ok(())
+        }
+        // Only an id of the kind the program makes is taken, so that nothing a person typed can end up as the id.
+        ("analytics.tracking_id", PreferenceValue::String(value)) => {
+            uuid::Uuid::parse_str(&value).map_err(|_| String::from("The analytics ID is not a valid ID."))?;
+            settings.analytics.tracking_id = value;
+            Ok(())
+        }
+        ("notifications.job_started", PreferenceValue::Bool(value)) => {
+            settings.notifications.job_started = value;
+            Ok(())
+        }
+        ("notifications.job_completed", PreferenceValue::Bool(value)) => {
+            settings.notifications.job_completed = value;
+            Ok(())
+        }
+        ("notifications.job_failed", PreferenceValue::Bool(value)) => {
+            settings.notifications.job_failed = value;
+            Ok(())
+        }
         ("reports.default_author.name", PreferenceValue::String(value)) => {
             settings.reports.default_author.name = value;
             Ok(())
@@ -692,12 +1052,12 @@ fn apply_preference_value(
             settings.view.table_layout.freeze_header = value;
             Ok(())
         }
-        ("view.table_layout.show_row_numbers", PreferenceValue::Bool(value)) => {
-            settings.view.table_layout.show_row_numbers = value;
+        ("view.template_manager.layout", PreferenceValue::String(value)) => {
+            settings.view.template_manager.layout = TemplateManagerLayout::from_name(&value);
             Ok(())
         }
-        ("view.page_editor.confirm_widget_delete", PreferenceValue::Bool(value)) => {
-            settings.view.page_editor.confirm_widget_delete = value;
+        ("view.table_layout.show_row_numbers", PreferenceValue::Bool(value)) => {
+            settings.view.table_layout.show_row_numbers = value;
             Ok(())
         }
         ("view.table_layout.show_minimap", PreferenceValue::Bool(value)) => {
@@ -721,8 +1081,40 @@ fn apply_preference_value(
             settings.view.table_layout.alternate_body_background_enabled = value;
             Ok(())
         }
-        ("view.table_layout.null_display", PreferenceValue::NullDisplay(value)) => {
-            settings.view.table_layout.null_display = value;
+        ("appearance.theme", PreferenceValue::String(value)) => {
+            settings.appearance.theme = value;
+            Ok(())
+        }
+        ("formats.null_display", PreferenceValue::NullDisplay(value)) => {
+            settings.formats.null_display = value;
+            Ok(())
+        }
+        ("formats.numbers", PreferenceValue::NumberFormat(value)) => {
+            settings.formats.numbers = value;
+            Ok(())
+        }
+        ("formats.dates", PreferenceValue::TemporalFormat(value)) => {
+            settings.formats.dates = value;
+            Ok(())
+        }
+        ("formats.times", PreferenceValue::TemporalFormat(value)) => {
+            settings.formats.times = value;
+            Ok(())
+        }
+        ("formats.date_times", PreferenceValue::TemporalFormat(value)) => {
+            settings.formats.date_times = value;
+            Ok(())
+        }
+        ("formats.durations", PreferenceValue::DurationFormat(value)) => {
+            settings.formats.durations = value;
+            Ok(())
+        }
+        ("formats.booleans", PreferenceValue::BooleanFormat(value)) => {
+            settings.formats.booleans = value;
+            Ok(())
+        }
+        ("formats.strings", PreferenceValue::StringFormat(value)) => {
+            settings.formats.strings = value;
             Ok(())
         }
         ("files.last_open_report_dir", PreferenceValue::OptionalString(value)) => {
@@ -735,6 +1127,10 @@ fn apply_preference_value(
         }
         ("files.last_import_report_dir", PreferenceValue::OptionalString(value)) => {
             settings.files.last_import_report_dir = value;
+            Ok(())
+        }
+        ("files.last_assistant_attach_dir", PreferenceValue::OptionalString(value)) => {
+            settings.files.last_assistant_attach_dir = value;
             Ok(())
         }
         ("files.last_export_dir", PreferenceValue::OptionalString(value)) => {
@@ -750,6 +1146,14 @@ pub(crate) fn resolve_export_dialog_initial_dir(saved_export_dir: Option<&str>) 
     saved_export_dir
         .and_then(|path| valid_absolute_directory_path(Path::new(path)))
         .or_else(|| glib::user_special_dir(UserDirectory::Documents))
+        .or_else(user_home_dir)
+}
+
+/// The folder the chat's + button starts in: the folder last attached from when it still exists, otherwise the user's
+/// home folder.
+pub(crate) fn resolve_assistant_attach_dir(saved_attach_dir: Option<&str>) -> Option<PathBuf> {
+    saved_attach_dir
+        .and_then(|path| valid_absolute_directory_path(Path::new(path)))
         .or_else(user_home_dir)
 }
 
@@ -772,25 +1176,43 @@ fn valid_absolute_directory_path(path: &Path) -> Option<PathBuf> {
 fn is_known_preference_key(key: &str) -> bool {
     matches!(
         key,
-        "reports.default_author.name"
+        "scheduler.enabled"
+            | "scheduler.tray_enabled"
+            | "scheduler.start_at_login"
+            | "analytics.enabled"
+            | "analytics.prompt_shown"
+            | "analytics.tracking_id"
+            | "notifications.job_started"
+            | "notifications.job_completed"
+            | "notifications.job_failed"
+            | "reports.default_author.name"
             | "reports.default_author.contact"
             | "view.table_layout.header.enabled"
             | "view.table_layout.header.style"
             | "view.table_layout.body.enabled"
             | "view.table_layout.body.style"
             | "view.table_layout.freeze_header"
+            | "view.template_manager.layout"
             | "view.table_layout.show_row_numbers"
-            | "view.page_editor.confirm_widget_delete"
             | "view.table_layout.show_minimap"
             | "view.table_layout.minimap_mode"
             | "view.table_layout.minimap_show_diff"
             | "view.table_layout.minimap_diff_sensitivity"
             | "view.table_layout.alternate_body_background_enabled"
-            | "view.table_layout.null_display"
+            | "appearance.theme"
+            | "formats.null_display"
+            | "formats.numbers"
+            | "formats.dates"
+            | "formats.times"
+            | "formats.date_times"
+            | "formats.durations"
+            | "formats.booleans"
+            | "formats.strings"
             | "files.last_open_report_dir"
             | "files.last_save_report_dir"
             | "files.last_import_report_dir"
             | "files.last_export_dir"
+            | "files.last_assistant_attach_dir"
     )
 }
 
@@ -855,12 +1277,37 @@ fn read_settings_file(path: &Path) -> Result<AppSettings, String> {
             path.display()
         )
     })?;
-    serde_json::from_str(&json).map_err(|error| {
+    parse_settings_json(&json).map_err(|error| {
         format!(
             "Unable to parse application preferences from {}: {error}",
             path.display()
         )
     })
+}
+
+/// Parses the preferences JSON, carrying forward settings that moved to a new place.
+fn parse_settings_json(json: &str) -> Result<AppSettings, serde_json::Error> {
+    let mut value: serde_json::Value = serde_json::from_str(json)?;
+
+    /*
+     * The Null Values choice used to live under view.table_layout. It now belongs to the
+     * formats settings, so copy the saved choice across unless the new location already has one.
+     */
+    let old_null_display = value
+        .pointer("/view/table_layout/null_display")
+        .cloned();
+    if let Some(old_null_display) = old_null_display
+        && value.pointer("/formats/null_display").is_none()
+        && let Some(root) = value.as_object_mut()
+    {
+        let formats = root
+            .entry("formats")
+            .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+        if let Some(formats) = formats.as_object_mut() {
+            formats.insert(String::from("null_display"), old_null_display);
+        }
+    }
+    serde_json::from_value(value)
 }
 
 /// Reads the legacy settings payload used before preferences were generalized.
@@ -879,12 +1326,19 @@ fn read_legacy_settings_file(path: &Path) -> Result<AppSettings, String> {
     })?;
 
     Ok(AppSettings {
+        scheduler: SchedulerSettings::default(),
+        notifications: NotificationSettings::default(),
         reports: ReportsSettings::default(),
         view: ViewSettings::default(),
+        formats: FormatSettings::default(),
+        appearance: AppearanceSettings::default(),
         desktop_integration: DesktopIntegrationSettings::default(),
         files: FileSettings::default(),
         export_dialog: ExportDialogSettings::default(),
         colors: ColorSettings::default(),
+        analytics: AnalyticsSettings::default(),
+        updates: UpdateSettings::default(),
+        window: WindowSettings::default(),
         connection_profiles: settings.connection_profiles,
     })
 }
@@ -904,14 +1358,194 @@ struct LegacySettingsFile {
 
 #[cfg(test)]
 mod tests {
+    /// Saving scheduler values must retain formatting, and formatting saves must retain scheduler values.
+    #[test]
+    fn scheduler_and_formats_survive_each_others_updates() {
+        let path=temp_preferences_path("scheduler-and-formats");
+        let _=fs::remove_file(&path);
+        let mut store=PreferenceStore::open_at(path.clone()).unwrap();
+        // Seed the moved null preference as well as a non-default string rule;
+        // defaults would hide an accidental reset by either preference page.
+        let strings=crate::formatting::StringFormat{case:crate::formatting::StringCase::Upper,trim:true};
+        store.set("formats.strings",PreferenceValue::StringFormat(strings.clone())).unwrap();
+        store.set("formats.null_display",PreferenceValue::NullDisplay(NullDisplayMode::Blank)).unwrap();
+        store.set("scheduler.enabled",PreferenceValue::Bool(true)).unwrap();
+        store.set("notifications.job_failed",PreferenceValue::Bool(false)).unwrap();
+        let mut store=PreferenceStore::open_at(path.clone()).unwrap();
+        assert_eq!(store.settings().formats.strings,strings);
+        assert_eq!(store.settings().formats.null_display,NullDisplayMode::Blank);
+        store.set("formats.booleans",PreferenceValue::BooleanFormat(crate::formatting::BooleanFormat::YesNo)).unwrap();
+        let store=PreferenceStore::open_at(path.clone()).unwrap();
+        assert!(store.settings().scheduler.enabled);
+        assert!(!store.settings().notifications.job_failed);
+        assert_eq!(store.settings().formats.strings,strings);
+        fs::remove_file(path).unwrap();
+    }
+
+    /// Nothing is sent off the machine until the user has said so, and what they said is kept.
+    #[test]
+    fn analytics_are_off_until_the_user_turns_them_on() {
+        assert!(!super::AppSettings::default().analytics.enabled);
+        assert!(!super::AppSettings::default().analytics.prompt_shown, "nobody has been asked yet");
+        assert!(!super::parse_settings_json("{}").expect("loads").analytics.enabled);
+        assert!(!super::parse_settings_json(r#"{"analytics":{"enabled":"yes"}}"#).map_or(false, |settings| settings.analytics.enabled));
+        let path = std::env::temp_dir().join(format!("akhsia-analytics-{}.json", uuid::Uuid::new_v4()));
+        let mut store = PreferenceStore::open_at(path.clone()).unwrap();
+        assert!(store.has("analytics.enabled"));
+        assert_eq!(store.get("analytics.enabled"), Some(PreferenceValue::Bool(false)));
+        assert_eq!(store.get("analytics.prompt_shown"), Some(PreferenceValue::Bool(false)));
+        store.set("analytics.prompt_shown", PreferenceValue::Bool(true)).unwrap();
+        assert!(PreferenceStore::open_at(path.clone()).unwrap().settings().analytics.prompt_shown, "the answer is kept");
+        store.set("analytics.enabled", PreferenceValue::Bool(true)).unwrap();
+        let store = PreferenceStore::open_at(path.clone()).unwrap();
+        assert!(store.settings().analytics.enabled);
+        fs::remove_file(path).unwrap();
+    }
+
+    /// The size and state of the main window are kept across runs, and nothing is saved until the window is used.
+    #[test]
+    fn the_main_window_is_remembered() {
+        assert_eq!(super::AppSettings::default().window.main, super::MainWindowSettings::default());
+        assert_eq!(super::parse_settings_json("{}").expect("loads").window.main, super::MainWindowSettings::default());
+        let path = std::env::temp_dir().join(format!("akhsia-window-{}.json", uuid::Uuid::new_v4()));
+        let mut store = PreferenceStore::open_at(path.clone()).unwrap();
+        let left = super::MainWindowSettings { width: 1234, height: 765, maximized: true };
+        store.set_main_window(left).unwrap();
+        assert_eq!(PreferenceStore::open_at(path.clone()).unwrap().settings().window.main, left);
+        fs::remove_file(path).unwrap();
+    }
+
+    /// The assistant opens where it was last shown, docked beside the window unless it was detached.
+    #[test]
+    fn the_assistant_placement_is_remembered() {
+        assert_eq!(super::AppSettings::default().window.assistant_panel, super::AssistantPlacement::Docked);
+        let json = r#"{"window": {"assistant_panel": "detached"}}"#;
+        assert_eq!(super::parse_settings_json(json).expect("loads").window.assistant_panel, super::AssistantPlacement::Detached);
+        let path = std::env::temp_dir().join(format!("akhsia-assistant-window-{}.json", uuid::Uuid::new_v4()));
+        let mut store = PreferenceStore::open_at(path.clone()).unwrap();
+        store.set_assistant_placement(super::AssistantPlacement::Detached).unwrap();
+        assert_eq!(PreferenceStore::open_at(path.clone()).unwrap().settings().window.assistant_panel, super::AssistantPlacement::Detached);
+        store.set_assistant_placement(super::AssistantPlacement::Docked).unwrap();
+        assert_eq!(PreferenceStore::open_at(path.clone()).unwrap().settings().window.assistant_panel, super::AssistantPlacement::Docked);
+        fs::remove_file(path).unwrap();
+    }
+
+    /// The analytics ID is made once, kept, and replaced only when the user asks for a new one.
+    #[test]
+    fn the_analytics_id_is_made_at_the_start_kept_and_replaced_on_request() {
+        let path = std::env::temp_dir().join(format!("akhsia-analytics-id-{}.json", uuid::Uuid::new_v4()));
+        let mut store = PreferenceStore::open_at(path.clone()).unwrap();
+        let first = store.settings().analytics.tracking_id.clone();
+        assert!(uuid::Uuid::parse_str(&first).is_ok(), "a random UUID: {first}");
+        assert_eq!(PreferenceStore::open_at(path.clone()).unwrap().settings().analytics.tracking_id, first, "kept across runs");
+        // A file that has an id keeps it, and one that has an empty id gets a new one.
+        std::fs::write(&path, r#"{"analytics":{"tracking_id":"  "}}"#).unwrap();
+        let regenerated = PreferenceStore::open_at(path.clone()).unwrap().settings().analytics.tracking_id.clone();
+        assert!(uuid::Uuid::parse_str(&regenerated).is_ok() && regenerated != first);
+
+        let replacement = super::AnalyticsSettings::new_tracking_id();
+        let mut store = PreferenceStore::open_at(path.clone()).unwrap();
+        store.set("analytics.tracking_id", PreferenceValue::String(replacement.clone())).unwrap();
+        assert_eq!(PreferenceStore::open_at(path.clone()).unwrap().settings().analytics.tracking_id, replacement);
+        assert!(store.set("analytics.tracking_id", PreferenceValue::String("jordan@example.com".into())).is_err(), "only an ID of the kind made here");
+        assert_eq!(store.settings().analytics.tracking_id, replacement);
+        assert_ne!(super::AnalyticsSettings::new_tracking_id(), super::AnalyticsSettings::new_tracking_id());
+        fs::remove_file(path).unwrap();
+    }
+
+    /// The template manager opens in the cards layout unless the list was saved, and a saved layout
+    /// that is not known, or not even text, is the cards too.
+    #[test]
+    fn the_template_manager_layout_is_cards_unless_the_list_was_saved() {
+        assert_eq!(super::AppSettings::default().view.template_manager.layout, super::TemplateManagerLayout::Cards);
+        let load = |json: &str| super::parse_settings_json(json).expect("loads").view.template_manager.layout;
+        assert_eq!(load(r#"{"view":{"template_manager":{"layout":"list"}}}"#), super::TemplateManagerLayout::List);
+        assert_eq!(load(r#"{"view":{"template_manager":{"layout":"cards"}}}"#), super::TemplateManagerLayout::Cards);
+        assert_eq!(load(r#"{"view":{"template_manager":{"layout":"hologram"}}}"#), super::TemplateManagerLayout::Cards);
+        assert_eq!(load(r#"{"view":{"template_manager":{"layout":5}}}"#), super::TemplateManagerLayout::Cards);
+        assert_eq!(load(r#"{"view":{"template_manager":{"layout":null}}}"#), super::TemplateManagerLayout::Cards);
+        assert_eq!(load(r#"{"view":{"template_manager":{}}}"#), super::TemplateManagerLayout::Cards);
+        assert_eq!(load(r#"{"view":{}}"#), super::TemplateManagerLayout::Cards);
+        // It is saved as its name.
+        let mut settings = super::AppSettings::default();
+        settings.view.template_manager.layout = super::TemplateManagerLayout::List;
+        let json = serde_json::to_string(&settings).expect("serializes");
+        assert!(json.contains(r#""layout":"list""#), "{json}");
+    }
+
+    /// The layout is a preference like the others: it can be read and set by its key, and a name
+    /// that is not known sets the cards.
+    #[test]
+    fn the_template_manager_layout_is_set_and_read_by_its_key() {
+        let mut settings = super::AppSettings::default();
+        let key = "view.template_manager.layout";
+        assert!(super::is_known_preference_key(key));
+        super::apply_preference_value(&mut settings, key, super::PreferenceValue::String("list".to_string())).expect("set");
+        assert_eq!(super::get_preference_value(&settings, key), Some(super::PreferenceValue::String("list".to_string())));
+        super::apply_preference_value(&mut settings, key, super::PreferenceValue::String("grid".to_string())).expect("set");
+        assert_eq!(super::get_preference_value(&settings, key), Some(super::PreferenceValue::String("cards".to_string())));
+    }
+
+    /// The theme defaults to the standard look, is read and set by its key, and files saved
+    /// before the setting existed still load.
+    #[test]
+    fn the_theme_defaults_to_standard_and_round_trips_by_its_key() {
+        let mut settings = super::AppSettings::default();
+        assert_eq!(settings.appearance.theme, "default");
+        let key = "appearance.theme";
+        assert!(super::is_known_preference_key(key));
+        super::apply_preference_value(&mut settings, key, super::PreferenceValue::String("windows98".to_string())).expect("set");
+        assert_eq!(super::get_preference_value(&settings, key), Some(super::PreferenceValue::String("windows98".to_string())));
+        let json = serde_json::to_string(&settings).expect("serializes");
+        assert_eq!(super::parse_settings_json(&json).expect("loads").appearance.theme, "windows98");
+        // An older file with no appearance section keeps the default theme.
+        assert_eq!(super::parse_settings_json(r#"{"view":{}}"#).expect("loads").appearance.theme, "default");
+    }
+
+    /// A preferences file written when the page editor asked before deleting a widget still loads.
+    #[test]
+    fn a_preferences_file_with_the_removed_delete_confirmation_still_loads() {
+        let settings = super::parse_settings_json(r#"{"view":{"page_editor":{"confirm_widget_delete":false}}}"#)
+            .expect("the unknown setting is ignored");
+        assert!(settings.view.table_layout.freeze_header);
+    }
+
     use super::{
         AppSettings, ColorPickerTab, ColorSettings, ColorSpaceSetting, ExportDialogSettings,
         ExportFormat, ExportPanelSettings, ExportSettingValue, NullDisplayMode, PreferenceStore,
-        PreferenceValue, SavedColor, TableMinimapMode, TextStyleConfig,
-        resolve_export_dialog_initial_dir,
+        PreferenceValue, SavedColor, TableMinimapMode, TextStyleConfig, UpdateAction,
+        resolve_assistant_attach_dir, resolve_export_dialog_initial_dir,
     };
     use std::fs;
     use std::path::Path;
+
+    /// The Updates choices: the startup check is on, the action is the build's default until chosen, and a choice made
+    /// is stored and can be returned to the default. Anything else is refused.
+    #[test]
+    fn update_choices_default_per_build_and_round_trip() {
+        let settings = AppSettings::default();
+        assert!(settings.updates.check_at_startup);
+        assert_eq!(settings.updates.when_available, None);
+        let expected = if cfg!(feature = "portable_config") { UpdateAction::Notify } else { UpdateAction::Install };
+        assert_eq!(settings.updates.action(), expected);
+
+        let (chosen, _) =
+            super::with_preference_json(&settings, "updates.when_available", &serde_json::json!("ignore")).unwrap();
+        assert_eq!(chosen.updates.when_available, Some(UpdateAction::Ignore));
+        // In the preferences file an unset choice is null; the typed setter accepts "default" for the same thing.
+        let (back, _) =
+            super::with_preference_json(&chosen, "updates.when_available", &serde_json::Value::Null).unwrap();
+        assert_eq!(back.updates.when_available, None);
+        let mut typed = chosen.clone();
+        super::apply_preference_value(&mut typed, "updates.when_available", PreferenceValue::String("default".into()))
+            .unwrap();
+        assert_eq!(typed.updates.when_available, None);
+
+        let (off, _) =
+            super::with_preference_json(&settings, "updates.check_at_startup", &serde_json::json!(false)).unwrap();
+        assert!(!off.updates.check_at_startup);
+        assert!(super::with_preference_json(&settings, "updates.when_available", &serde_json::json!("sometimes")).is_err());
+    }
 
     /// Returns a unique preferences path in the system temp directory.
     fn temp_preferences_path(test_name: &str) -> std::path::PathBuf {
@@ -938,7 +1572,7 @@ mod tests {
             "The default preferences should not create any connection profiles."
         );
         assert_eq!(
-            store.settings().view.table_layout.null_display,
+            store.settings().formats.null_display,
             NullDisplayMode::LiteralNull,
             "Table cells should show NULL text until the user chooses blank null cells."
         );
@@ -949,10 +1583,6 @@ mod tests {
         assert!(
             !store.settings().view.table_layout.show_row_numbers,
             "Row numbers should stay hidden until the user turns them on."
-        );
-        assert!(
-            store.settings().view.page_editor.confirm_widget_delete,
-            "Deleting a widget from the editor's menu should ask first until the user opts out."
         );
         assert!(
             !store.settings().view.table_layout.show_minimap,
@@ -992,10 +1622,13 @@ mod tests {
         let reloaded = PreferenceStore::open_at(path)
             .expect("The preferences file written by set_connection_profiles() should reload.");
 
+        // The only thing a new store adds to the defaults is the analytics ID that it makes.
+        let mut expected = AppSettings::default();
+        expected.analytics.tracking_id = reloaded.settings().analytics.tracking_id.clone();
+        assert!(!expected.analytics.tracking_id.is_empty());
         assert_eq!(
             serde_json::to_value(reloaded.settings()).expect("settings should serialize"),
-            serde_json::to_value(AppSettings::default())
-                .expect("default settings should serialize"),
+            serde_json::to_value(expected).expect("default settings should serialize"),
             "The persisted settings should reload as the same typed default tree."
         );
     }
@@ -1036,7 +1669,7 @@ mod tests {
             .expect("Header text style should be a supported structured preference.");
         store
             .set(
-                "view.table_layout.null_display",
+                "formats.null_display",
                 PreferenceValue::NullDisplay(NullDisplayMode::Blank),
             )
             .expect("Null display should be a supported enum preference.");
@@ -1052,12 +1685,6 @@ mod tests {
                 PreferenceValue::Bool(true),
             )
             .expect("Row numbers should be a supported boolean preference.");
-        store
-            .set(
-                "view.page_editor.confirm_widget_delete",
-                PreferenceValue::Bool(false),
-            )
-            .expect("The delete confirmation should be a supported boolean preference.");
         store
             .set(
                 "view.table_layout.show_minimap",
@@ -1110,7 +1737,7 @@ mod tests {
             "Structured text style preferences should round-trip through preferences.json."
         );
         assert_eq!(
-            reloaded.get("view.table_layout.null_display"),
+            reloaded.get("formats.null_display"),
             Some(PreferenceValue::NullDisplay(NullDisplayMode::Blank)),
             "Enum preferences should round-trip through preferences.json."
         );
@@ -1118,11 +1745,6 @@ mod tests {
             reloaded.get("view.table_layout.freeze_header"),
             Some(PreferenceValue::Bool(false)),
             "The frozen header choice should round-trip through preferences.json."
-        );
-        assert_eq!(
-            reloaded.get("view.page_editor.confirm_widget_delete"),
-            Some(PreferenceValue::Bool(false)),
-            "Opting out of the delete confirmation should round-trip through preferences.json."
         );
         assert_eq!(
             reloaded.get("view.table_layout.show_row_numbers"),
@@ -1222,17 +1844,28 @@ mod tests {
         let path = temp_preferences_path("colors");
         let _ = fs::remove_file(&path);
         let colors = ColorSettings {
-            saved: vec![SavedColor { color: String::from("#336699ff"), used_at: 7 }],
-            recent: vec![SavedColor { color: String::from("#ff000080"), used_at: 9 }],
+            saved: vec![SavedColor {
+                color: String::from("#336699ff"),
+                used_at: 7,
+            }],
+            recent: vec![SavedColor {
+                color: String::from("#ff000080"),
+                used_at: 9,
+            }],
             last_tab: Some(ColorPickerTab::Custom),
             last_colorspace: Some(ColorSpaceSetting::Hsl),
         };
 
         let mut store = PreferenceStore::open_at(path.clone()).expect("A new store should open.");
-        store.set_color_settings(colors.clone()).expect("Colors should persist.");
+        store
+            .set_color_settings(colors.clone())
+            .expect("Colors should persist.");
 
         let text = fs::read_to_string(&path).expect("The preferences file should exist.");
-        assert!(text.contains("\"colors\""), "The colors are in their own section: {text}");
+        assert!(
+            text.contains("\"colors\""),
+            "The colors are in their own section: {text}"
+        );
         assert!(text.contains("\"last_colorspace\": \"hsl\""), "{text}");
         let reloaded = PreferenceStore::open_at(path).expect("The file should reload.");
         assert_eq!(reloaded.settings().colors, colors);
@@ -1387,5 +2020,119 @@ mod tests {
             Some(Path::new("./")),
             "Relative saved export folders should never be reused verbatim."
         );
+    }
+    /// Writes a preferences file and opens a store on it.
+    fn store_with_file(test_name: &str, json: &str) -> PreferenceStore {
+        let path = temp_preferences_path(test_name);
+        fs::create_dir_all(path.parent().expect("temp path has a parent"))
+            .expect("the temp folder should be created");
+        fs::write(&path, json).expect("the preferences file should be written");
+        PreferenceStore::open_at(path).expect("the preferences file should load")
+    }
+
+    #[test]
+    fn the_saved_null_values_choice_moves_to_the_formats_settings() {
+        /*
+         * Null Values used to be a Table Layout preference. A user who chose blank cells must
+         * still get blank cells after the setting moved to Formats.
+         */
+        let store = store_with_file(
+            "null-migration",
+            r#"{ "view": { "table_layout": { "null_display": "blank", "freeze_header": false } } }"#,
+        );
+
+        assert_eq!(store.settings().formats.null_display, NullDisplayMode::Blank);
+        assert!(
+            !store.settings().view.table_layout.freeze_header,
+            "Other Table Layout preferences should be untouched by the migration."
+        );
+    }
+
+    #[test]
+    fn a_null_values_choice_already_in_formats_wins_over_the_old_location() {
+        let store = store_with_file(
+            "null-migration-existing",
+            r#"{
+                "view": { "table_layout": { "null_display": "blank" } },
+                "formats": { "null_display": "literal_null" }
+            }"#,
+        );
+
+        assert_eq!(store.settings().formats.null_display, NullDisplayMode::LiteralNull);
+    }
+
+    #[test]
+    fn format_preferences_round_trip_through_the_store() {
+        use crate::formatting::{
+            BooleanFormat, DurationFormat, DurationMode, NumberFormat, NumberMode, StringCase,
+            StringFormat, TemporalFormat,
+        };
+
+        let path = temp_preferences_path("format-round-trip");
+        let _ = fs::remove_file(&path);
+        let mut store = PreferenceStore::open_at(path.clone()).expect("a new store should open");
+        let numbers = NumberFormat {
+            mode: NumberMode::Currency,
+            template: String::from("#.##0,00"),
+            currency: String::from("EUR"),
+            ..NumberFormat::default()
+        };
+        let dates = TemporalFormat::Custom { pattern: String::from("dddd, MMMM Do") };
+        let durations = DurationFormat {
+            mode: DurationMode::Custom,
+            template: String::from("d[d] hh:mm"),
+            ..DurationFormat::default()
+        };
+        let strings = StringFormat { case: StringCase::Title, trim: true };
+        store.set("formats.numbers", PreferenceValue::NumberFormat(numbers.clone())).unwrap();
+        store.set("formats.dates", PreferenceValue::TemporalFormat(dates.clone())).unwrap();
+        store.set("formats.durations", PreferenceValue::DurationFormat(durations.clone())).unwrap();
+        store.set("formats.booleans", PreferenceValue::BooleanFormat(BooleanFormat::YesNo)).unwrap();
+        store.set("formats.strings", PreferenceValue::StringFormat(strings.clone())).unwrap();
+
+        let reloaded = PreferenceStore::open_at(path).expect("the saved file should reload");
+        assert_eq!(reloaded.get("formats.numbers"), Some(PreferenceValue::NumberFormat(numbers)));
+        assert_eq!(reloaded.get("formats.dates"), Some(PreferenceValue::TemporalFormat(dates)));
+        assert_eq!(reloaded.get("formats.durations"), Some(PreferenceValue::DurationFormat(durations)));
+        assert_eq!(reloaded.get("formats.booleans"), Some(PreferenceValue::BooleanFormat(BooleanFormat::YesNo)));
+        assert_eq!(reloaded.get("formats.strings"), Some(PreferenceValue::StringFormat(strings)));
+        assert!(reloaded.has("formats.times") && reloaded.has("formats.date_times"));
+    }
+
+    #[test]
+    fn a_format_value_of_the_wrong_kind_is_rejected() {
+        let path = temp_preferences_path("format-mismatch");
+        let _ = fs::remove_file(&path);
+        let mut store = PreferenceStore::open_at(path).expect("a new store should open");
+
+        assert!(store.set("formats.numbers", PreferenceValue::Bool(true)).is_err());
+    }
+    #[test]
+    fn a_preferences_file_with_an_unsupported_format_still_loads_everything_else() {
+        /*
+         * A file written by a newer build can hold a format this build does not know. That must
+         * not throw away the whole file: only that format returns to its built-in default.
+         */
+        let store = store_with_file(
+            "unsupported-format",
+            r#"{
+                "reports": { "default_author": { "name": "Jane" } },
+                "formats": { "numbers": { "mode": "astral" }, "null_display": "blank" }
+            }"#,
+        );
+
+        assert_eq!(store.settings().reports.default_author.name, "Jane");
+        assert_eq!(store.settings().formats.null_display, NullDisplayMode::Blank);
+        assert_eq!(store.settings().formats.numbers, crate::formatting::NumberFormat::default());
+    }
+
+    /// The + button starts where the user last attached from, and from home when that folder has gone.
+    #[test]
+    fn the_chat_attach_folder_is_remembered_and_falls_back_to_home() {
+        let existing = std::env::temp_dir();
+        assert_eq!(resolve_assistant_attach_dir(Some(existing.to_str().unwrap())), Some(existing));
+        let gone = std::env::temp_dir().join(format!("akhsia-gone-{}", uuid::Uuid::new_v4()));
+        assert_eq!(resolve_assistant_attach_dir(Some(gone.to_str().unwrap())), super::user_home_dir());
+        assert_eq!(resolve_assistant_attach_dir(None), super::user_home_dir());
     }
 }

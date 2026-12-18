@@ -65,7 +65,12 @@ pub(crate) struct AvailableQuery {
 
 /// Returns the database name text of every query that has one, keyed by query UUID text.
 pub(crate) fn available_database_labels() -> HashMap<String, String> {
-    available_queries()
+    database_labels_of(&available_queries())
+}
+
+/// Returns the database name text of every one of `queries` that has one, keyed by query UUID text.
+pub(crate) fn database_labels_of(queries: &[AvailableQuery]) -> HashMap<String, String> {
+    queries
         .iter()
         .filter_map(|query| query.database_label.clone().map(|label| (query_key(query.uuid), label)))
         .collect()
@@ -104,8 +109,16 @@ pub(crate) fn query_key(query_uuid: Uuid) -> String {
 ///
 /// `None` when the table is unbound or its stored value is not the UUID of a current query.
 pub(crate) fn query_display_name(table: &crate::state::QueryTableFrameObjectV1) -> Option<String> {
+    query_display_name_in(table, &available_queries())
+}
+
+/// Like [`query_display_name`], looking the query up in `queries`.
+pub(crate) fn query_display_name_in(
+    table: &crate::state::QueryTableFrameObjectV1,
+    queries: &[AvailableQuery],
+) -> Option<String> {
     let query_uuid = table.query_uuid()?;
-    available_queries()
+    queries
         .iter()
         .find(|query| query.uuid == query_uuid)
         .map(|query| query.name.clone())
@@ -202,7 +215,8 @@ pub(crate) fn build_default_page_set_for_query(
             );
             let widths = crate::ui::workspace::page_layout::common::query_table::measure_query_table_column_widths(
                 &columns,
-                &query_result.rows,
+                query_result,
+                &crate::formatting::app_formats(),
                 &crate::ui::workspace::page_layout::common::query_table_defaults::DEFAULT_QUERY_TABLE_TYPOGRAPHY_V1,
                 estimate_default_text_width,
             );
@@ -769,14 +783,8 @@ mod tests {
 
         let query_result = QueryResult {
             columns: vec![
-                ResultColumn {
-                    name: "first".to_string(),
-                    source: None,
-                },
-                ResultColumn {
-                    name: "second".to_string(),
-                    source: None,
-                },
+                ResultColumn::new("first".to_string(), None),
+                ResultColumn::new("second".to_string(), None),
             ],
             rows: Vec::new(),
             row_count: 0,
@@ -863,10 +871,7 @@ mod tests {
         assert_eq!(page_set.page_count, 1);
 
         let query_result = QueryResult {
-            columns: vec![ResultColumn {
-                name: "col-1".to_string(),
-                source: None,
-            }],
+            columns: vec![ResultColumn::new("col-1".to_string(), None)],
             rows: (0..48)
                 .map(|index| ResultRow {
                     values: vec![ResultCell::value(format!("row-{index}"))],

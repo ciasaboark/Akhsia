@@ -11,6 +11,8 @@ use relm4::gtk::cairo;
 use relm4::gtk::pango;
 
 use crate::app_settings::TableTextStylePreference;
+use crate::formatting::ColumnFormatter;
+use crate::ui::workspace::page_layout::common::column_text::{body_cell_text, column_formatter};
 use crate::image_support::{fit_image_to_frame, resolve_image_source};
 use crate::state::{
     CurrentDateObjectV1, ImageFrameObjectV1, LineObjectV1, PageObjectKindV1, QueryResult,
@@ -31,6 +33,10 @@ use crate::ui::workspace::page_layout::common::watermark::{
 use crate::ui::workspace::page_layout::renderer::pdf::{
     PdfExportError, current_date_text, current_generated_date_text, page_size_points,
 };
+use crate::ui::workspace::page_layout::renderer::redaction::{self, Align, Content, Treatment};
+
+mod table_preview;
+pub(crate) use table_preview::{TableMetrics, draw_result_table, measure_result_table};
 use crate::ui::workspace::page_layout::renderer::render_plan::{
     PageRenderPageV1, PageRenderPlanV1, PageRenderWidgetKindV1, PageRenderWidgetV1,
 };
@@ -501,20 +507,6 @@ fn cell_appearance(
     }
 }
 
-/// Returns the text shown in one body cell.
-fn body_cell_text<'a>(
-    column: &QueryTableColumnV1,
-    visible_index: usize,
-    row: &'a crate::state::ResultRow,
-) -> &'a str {
-    column
-        .last_seen_index
-        .and_then(|index| row.values.get(index))
-        .or_else(|| row.values.get(visible_index))
-        .map(|cell| cell.text_or_null())
-        .unwrap_or("")
-}
-
 /// Builds a reusable single-line layout for one table column style.
 fn make_cell_layout(context: &pango::Context, style: &TextStyleV1, wrap: bool) -> pango::Layout {
     build_pango_text_layout(
@@ -535,9 +527,48 @@ fn make_cell_layout(context: &pango::Context, style: &TextStyleV1, wrap: bool) -
 }
 
 /// Draws text with a prepared layout, clipped and vertically centered in a cell.
-fn draw_cell_text(cr: &cairo::Context, layout: &pango::Layout, text: &str, color: Rgba, rect: PointRect, wrap: bool) {
+///
+/// A preview that is being drawn under a redaction policy shows a placeholder bar of the same width in place of the
+/// text, or nothing, as the policy says for `content`.
+fn draw_cell_text(
+    cr: &cairo::Context,
+    layout: &pango::Layout,
+    text: &str,
+    color: Rgba,
+    rect: PointRect,
+    wrap: bool,
+    content: Content,
+) {
     if text.is_empty() || rect.width <= 0.0 {
         return;
+    }
+    match redaction::treatment(content) {
+        Treatment::Show => {}
+        Treatment::Hide => return,
+        Treatment::Skeleton => {
+            // The text is measured on one line, as wide as it is, and only then is the bar drawn.
+            layout.set_text(text);
+            layout.set_width(-1);
+            layout.set_height(-1);
+            let (_, logical) = layout.extents();
+            let align = match layout.alignment() {
+                pango::Alignment::Right => Align::Right,
+                pango::Alignment::Center => Align::Center,
+                _ => Align::Left,
+            };
+            if let Some(bar) = redaction::skeleton_bar(
+                rect.x,
+                rect.y,
+                rect.width,
+                rect.height,
+                f64::from(logical.width()) / f64::from(pango::SCALE),
+                f64::from(logical.height()) / f64::from(pango::SCALE),
+                align,
+            ) {
+                redaction::draw_bar(cr, bar);
+            }
+            return;
+        }
     }
     layout.set_text(text);
     // A wrapping layout may use as many lines as fit the cell; otherwise it stays on one line.
@@ -622,6 +653,7 @@ fn draw_query_table(
                 ..cell
             },
             true,
+            Content::HeaderCell,
         );
         cursor_x += width + fit.per_column;
     }
@@ -630,8 +662,10 @@ fn draw_query_table(
         draw_horizontal_rule(cr, rect.x, table_right, rect.y + header_height, stroke);
     }
 
-    // Build one layout, appearance and source index per column and reuse them for every row.
-    let body_columns: Vec<(CellAppearance, pango::Layout, Rgba, usize)> = page_columns
+    // Build one layout, appearance, source index and formatter per column and reuse them for
+    // every row.
+    let app_formats = crate::formatting::app_formats();
+    let body_columns: Vec<(CellAppearance, pango::Layout, Rgba, usize, ColumnFormatter)> = page_columns
         .iter()
         .map(|column| {
             let appearance = cell_appearance(&column.body_style, false, None);
@@ -641,14 +675,15 @@ fn draw_query_table(
                 .iter()
                 .position(|candidate| std::ptr::eq(*candidate, *column))
                 .unwrap_or(0);
-            (appearance, layout, color, visible_index)
+            let formatter = column_formatter(&app_formats, column, visible_index, query_result);
+            (appearance, layout, color, visible_index, formatter)
         })
         .collect();
 
     let mut row_top = rect.y + header_height;
     for row in &page_rows {
         let mut cell_x = rect.x + fit.fixed / 2.0;
-        for (column, (appearance, layout, color, visible_index)) in
+        for (column, (appearance, layout, color, visible_index, formatter)) in
             page_columns.iter().zip(body_columns.iter())
         {
             let width = column.width.max(MIN_COLUMN_WIDTH_POINTS).min(usable_width);
@@ -662,7 +697,7 @@ fn draw_query_table(
             draw_cell_text(
                 cr,
                 layout,
-                &column.format.apply(body_cell_text(column, *visible_index, row)),
+                &body_cell_text(column, *visible_index, row, formatter),
                 *color,
                 PointRect {
                     x: cell.x + TABLE_CELL_PADDING_POINTS,
@@ -670,6 +705,7 @@ fn draw_query_table(
                     ..cell
                 },
                 true,
+                Content::BodyCell,
             );
             cell_x += width + fit.per_column;
         }
@@ -740,8 +776,9 @@ pub(crate) fn measure_column_fit_width(
         .position(|candidate| std::ptr::eq(candidate, column))
         .unwrap_or(0);
     if let Some(result) = query_result {
+        let formatter = column_formatter(&crate::formatting::app_formats(), column, visible_index, query_result);
         for row in &result.rows {
-            let text = column.format.apply(body_cell_text(column, visible_index, row));
+            let text = body_cell_text(column, visible_index, row, &formatter);
             widest = widest.max(text_width(&body_layout, &text));
         }
     }
@@ -791,7 +828,9 @@ pub(crate) fn measure_row_fit_height(
     };
     let visible_columns: Vec<&QueryTableColumnV1> = table.table.columns.iter().filter(|column| column.visible).collect();
     let mut tallest = MIN_ROW_HEIGHT_POINTS;
+    let app_formats = crate::formatting::app_formats();
     for (visible_index, column) in visible_columns.iter().enumerate() {
+        let formatter = column_formatter(&app_formats, column, visible_index, query_result);
         let body = cell_appearance(&column.body_style, false, None);
         let layout = make_cell_layout(&context, &body.style, true);
         layout.set_height(-1000);
@@ -803,7 +842,7 @@ pub(crate) fn measure_row_fit_height(
         );
         for index in crate::ui::workspace::table::sampled_row_indices(result.rows.len()) {
             let Some(row) = result.rows.get(index) else { continue };
-            layout.set_text(&column.format.apply(body_cell_text(column, visible_index, row)));
+            layout.set_text(&body_cell_text(column, visible_index, row, &formatter));
             tallest = tallest.max(layout_height_points(&layout) + 4.0);
         }
     }
@@ -940,6 +979,10 @@ pub(crate) fn draw_simple_object_for_editor(
             draw_line(cr, line);
             true
         }
+        PageObjectKindV1::Chart(chart) => {
+            super::chart_draw::draw_chart_for_editor(cr, &bounds, chart, super::chart_draw::ChartDrawQuality::Responsive);
+            true
+        }
         _ => false,
     };
     let _ = cr.restore();
@@ -1011,12 +1054,32 @@ pub(crate) fn draw_page(cr: &cairo::Context, plan: &PageRenderPlanV1, page: &Pag
                 draw_current_date(cr, &context, current_date, &widget.bounds);
             }
             (PageRenderWidgetKindV1::Line, PageObjectKindV1::Line(line)) => draw_line(cr, line),
-            (PageRenderWidgetKindV1::ImageFrame, PageObjectKindV1::ImageFrame(frame)) => {
-                draw_image(cr, &context, plan, frame, &widget.bounds);
-            }
+            (PageRenderWidgetKindV1::ImageFrame, PageObjectKindV1::ImageFrame(frame)) => match redaction::treatment(Content::Picture) {
+                Treatment::Show => draw_image(cr, &context, plan, frame, &widget.bounds),
+                Treatment::Skeleton => {
+                    let rect = rect_points(&widget.bounds);
+                    redaction::draw_chart_skeleton(cr, rect.x, rect.y, rect.width, rect.height);
+                }
+                Treatment::Hide => {}
+            },
             (PageRenderWidgetKindV1::Watermark, PageObjectKindV1::Watermark(watermark)) => {
                 draw_watermark(cr, &context, watermark, &widget.bounds);
             }
+            (PageRenderWidgetKindV1::Chart, PageObjectKindV1::Chart(chart)) => match redaction::treatment(Content::Chart) {
+                Treatment::Show => super::chart_draw::draw_chart(
+                    cr,
+                    &widget.bounds,
+                    chart,
+                    super::chart_draw::ChartDrawQuality::Exact,
+                    &|key| plan.query_results_by_query_id.get(key),
+                ),
+                // A chart's shape is its data, so the placeholder does not follow it.
+                Treatment::Skeleton => {
+                    let rect = rect_points(&widget.bounds);
+                    redaction::draw_chart_skeleton(cr, rect.x, rect.y, rect.width, rect.height);
+                }
+                Treatment::Hide => {}
+            },
             (PageRenderWidgetKindV1::QueryTable, PageObjectKindV1::QueryTable(table)) => {
                 draw_query_table(
                     cr,
@@ -1054,6 +1117,15 @@ fn export_error(error: impl std::fmt::Display) -> PdfExportError {
     }
 }
 
+/// What happens to a page while a PDF is written, as it is reported to an observer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PdfPageEvent {
+    /// Drawing the page (by its index in the plan) has begun.
+    Started(usize),
+    /// The page has been drawn.
+    Finished(usize),
+}
+
 /// Renders the selected zero-based pages of a plan into PDF bytes.
 ///
 /// Passing `None` exports every page. Page indexes outside the plan are ignored.
@@ -1061,11 +1133,22 @@ pub(crate) fn render_plan_pages_to_pdf(
     plan: &PageRenderPlanV1,
     page_indexes: Option<&[usize]>,
 ) -> Result<Vec<u8>, PdfExportError> {
-    let selected: Vec<&PageRenderPageV1> = match page_indexes {
-        None => plan.pages.iter().collect(),
+    render_plan_pages_to_pdf_observed(plan, page_indexes, &|_| {}, &|| false)
+}
+
+/// Like [`render_plan_pages_to_pdf`], telling `observer` when each page begins and ends, and stopping with the
+/// cancelled message before the next page once `should_stop` says so.
+pub(crate) fn render_plan_pages_to_pdf_observed(
+    plan: &PageRenderPlanV1,
+    page_indexes: Option<&[usize]>,
+    observer: &dyn Fn(PdfPageEvent),
+    should_stop: &dyn Fn() -> bool,
+) -> Result<Vec<u8>, PdfExportError> {
+    let selected: Vec<(usize, &PageRenderPageV1)> = match page_indexes {
+        None => plan.pages.iter().enumerate().collect(),
         Some(indexes) => indexes
             .iter()
-            .filter_map(|index| plan.pages.get(*index))
+            .filter_map(|index| plan.pages.get(*index).map(|page| (*index, page)))
             .collect(),
     };
     if selected.is_empty() {
@@ -1073,7 +1156,7 @@ pub(crate) fn render_plan_pages_to_pdf(
     }
 
     let buffer = Rc::new(RefCell::new(Vec::new()));
-    let (first_width, first_height) = page_size_points(&selected[0].page_setup);
+    let (first_width, first_height) = page_size_points(&selected[0].1.page_setup);
     let surface = cairo::PdfSurface::for_stream(
         first_width,
         first_height,
@@ -1082,13 +1165,27 @@ pub(crate) fn render_plan_pages_to_pdf(
     .map_err(export_error)?;
     // PDF 1.4 keeps page dictionaries readable and works with every viewer and printer driver.
     let _ = surface.restrict(cairo::PdfVersion::_1_4);
+    if !plan.report_title.trim().is_empty() {
+        let _ = surface.set_metadata(cairo::PdfMetadata::Title, plan.report_title.trim());
+    }
+    if let Some(author) = plan.document_info.author.as_deref().filter(|text| !text.trim().is_empty()) {
+        let _ = surface.set_metadata(cairo::PdfMetadata::Author, author.trim());
+    }
+    if let Some(subject) = plan.document_info.subject.as_deref().filter(|text| !text.trim().is_empty()) {
+        let _ = surface.set_metadata(cairo::PdfMetadata::Subject, subject.trim());
+    }
     {
         let cr = cairo::Context::new(&surface).map_err(export_error)?;
-        for page in selected {
+        for (index, page) in selected {
+            if should_stop() {
+                return Err(export_error(crate::export::progress::CANCELLED_MESSAGE));
+            }
+            observer(PdfPageEvent::Started(index));
             let (width, height) = page_size_points(&page.page_setup);
             surface.set_size(width, height).map_err(export_error)?;
             draw_page(&cr, plan, page);
             cr.show_page().map_err(export_error)?;
+            observer(PdfPageEvent::Finished(index));
         }
     }
     surface.finish();
@@ -1242,6 +1339,7 @@ mod tests {
     fn pdf_export_rejects_an_empty_page_selection() {
         let plan = PageRenderPlanV1 {
             report_title: "Empty".to_string(),
+            document_info: Default::default(),
             assets: Default::default(),
             attachments: Default::default(),
             report_file_path: None,

@@ -1,0 +1,500 @@
+/* Windows 95 / 98 (3D beveled controls). Original CSS written for Akhsia.
+ * Bevels use stacked inset box-shadows: highlight #ffffff, light #dfdfdf,
+ * shadow #808080, dark shadow #0a0a0a on a #c0c0c0 face. */
+
+@define-color accent_bg_color #000080;
+@define-color accent_fg_color #ffffff;
+@define-color accent_color #000080;
+@define-color destructive_bg_color #c0c0c0;
+@define-color destructive_fg_color #800000;
+@define-color success_bg_color #008000;
+@define-color warning_bg_color #808000;
+@define-color error_bg_color #800000;
+@define-color window_bg_color #c0c0c0;
+@define-color window_fg_color #000000;
+@define-color view_bg_color #ffffff;
+@define-color view_fg_color #000000;
+@define-color headerbar_bg_color #c0c0c0;
+@define-color headerbar_fg_color #000000;
+@define-color headerbar_backdrop_color #c0c0c0;
+@define-color headerbar_border_color #808080;
+@define-color headerbar_shade_color #808080;
+@define-color sidebar_bg_color #c0c0c0;
+@define-color sidebar_fg_color #000000;
+@define-color sidebar_backdrop_color #c0c0c0;
+@define-color card_bg_color #c0c0c0;
+@define-color card_fg_color #000000;
+@define-color card_shade_color #808080;
+@define-color dialog_bg_color #c0c0c0;
+@define-color dialog_fg_color #000000;
+@define-color popover_bg_color #c0c0c0;
+@define-color popover_fg_color #000000;
+@define-color shade_color #808080;
+
+window, popover, tooltip {
+  font-family: "Microsoft Sans Serif", "Tahoma", "Segoe UI", sans-serif;
+}
+
+/* ---- Raised buttons ---- */
+button {
+  min-height: 21px;
+  min-width: 56px;
+  padding: 2px 8px;
+  border-radius: 0;
+  font-weight: normal;
+  color: #000000;
+  background-color: #c0c0c0;
+  background-image: none;
+  border: none;
+  box-shadow: inset -1px -1px #0a0a0a, inset 1px 1px #ffffff, inset -2px -2px #808080, inset 2px 2px #dfdfdf;
+}
+button:hover { background-color: #c0c0c0; }
+button:active, button:checked {
+  background-color: #c0c0c0;
+  padding: 3px 7px 1px 9px;
+  box-shadow: inset -1px -1px #ffffff, inset 1px 1px #0a0a0a, inset -2px -2px #dfdfdf, inset 2px 2px #808080;
+}
+button:disabled { color: #808080; text-shadow: 1px 1px #ffffff; filter: none; }
+button.image-button, button.text-button.image-button { min-width: 23px; padding: 2px 3px; }
+button.flat, headerbar button, toolbar button { box-shadow: none; background-color: transparent; }
+button.flat:hover, headerbar button:hover, toolbar button:hover {
+  box-shadow: inset -1px -1px #808080, inset 1px 1px #ffffff;
+}
+button.flat:active, headerbar button:active, toolbar button:active,
+button.flat:checked, headerbar button:checked, toolbar button:checked {
+  box-shadow: inset -1px -1px #ffffff, inset 1px 1px #808080;
+}
+button.suggested-action, button.destructive-action { font-weight: bold; color: #000000; }
+/* The default button has an extra black outline. */
+button.suggested-action {
+  box-shadow: 0 0 0 1px #000000, inset -1px -1px #0a0a0a, inset 1px 1px #ffffff, inset -2px -2px #808080, inset 2px 2px #dfdfdf;
+}
+button.destructive-action { color: #800000; }
+button:focus-visible { outline: 1px dotted #000000; outline-offset: -5px; }
+
+/* ---- Sunken white entries ---- */
+entry, spinbutton {
+  min-height: 21px;
+  padding: 2px 4px;
+  border-radius: 0;
+  color: #000000;
+  background-color: #ffffff;
+  background-image: none;
+  border: none;
+  box-shadow: inset -1px -1px #ffffff, inset 1px 1px #808080, inset -2px -2px #dfdfdf, inset 2px 2px #0a0a0a;
+}
+entry:hover, spinbutton:hover, entry:focus-within, spinbutton:focus-within { outline: none; }
+entry:disabled, spinbutton:disabled { background-color: #c0c0c0; color: #808080; }
+spinbutton entry { background: transparent; min-height: 0; box-shadow: none; }
+spinbutton button { min-height: 0; min-width: 14px; padding: 0 1px; }
+entry selection, textview selection, text selection { background-color: #000080; color: #ffffff; }
+textview, textview text { background-color: #ffffff; color: #000000; }
+
+/* ---- Sunken checks and radios ---- */
+check, radio {
+  min-width: 13px;
+  min-height: 13px;
+  padding: 0;
+  margin: 2px;
+  background-color: #ffffff;
+  background-image: none;
+  border: none;
+  color: #000000;
+  box-shadow: inset -1px -1px #ffffff, inset 1px 1px #808080, inset -2px -2px #dfdfdf, inset 2px 2px #0a0a0a;
+}
+check { border-radius: 0; }
+radio { border-radius: 100px; }
+check:hover, radio:hover { background-color: #ffffff; }
+check:checked, check:indeterminate, radio:checked { background-color: #ffffff; color: #000000; }
+radio:checked { -gtk-icon-source: none; background-image: radial-gradient(circle, #000000 0, #000000 2px, transparent 2.5px); }
+check:disabled, radio:disabled { opacity: 1; background-color: #c0c0c0; color: #808080; }
+
+/* ---- Switch: a sunken slot with a raised block ---- */
+switch {
+  min-width: 36px;
+  min-height: 18px;
+  border-radius: 0;
+  background-color: #ffffff;
+  background-image: none;
+  border: none;
+  box-shadow: inset -1px -1px #ffffff, inset 1px 1px #808080, inset -2px -2px #dfdfdf, inset 2px 2px #0a0a0a;
+}
+switch:checked { background-color: #000080; }
+switch slider {
+  min-width: 14px;
+  min-height: 12px;
+  margin: 3px;
+  border-radius: 0;
+  background-color: #c0c0c0;
+  background-image: none;
+  border: none;
+  box-shadow: inset -1px -1px #0a0a0a, inset 1px 1px #ffffff, inset -2px -2px #808080, inset 2px 2px #dfdfdf;
+}
+
+/* ---- Scale ---- */
+scale trough { min-height: 4px; min-width: 4px; border-radius: 0; background-color: #c0c0c0; border: none; box-shadow: inset -1px -1px #ffffff, inset 1px 1px #808080; }
+scale highlight { background-color: transparent; border: none; }
+scale slider {
+  min-width: 11px;
+  min-height: 21px;
+  margin: -9px -4px;
+  border-radius: 0;
+  border: none;
+  background-color: #c0c0c0;
+  background-image: none;
+  box-shadow: inset -1px -1px #0a0a0a, inset 1px 1px #ffffff, inset -2px -2px #808080, inset 2px 2px #dfdfdf;
+}
+
+/* ---- Progress: segmented navy blocks in a sunken trough ---- */
+progressbar trough {
+  min-height: 18px;
+  border-radius: 0;
+  background-color: #c0c0c0;
+  border: none;
+  box-shadow: inset -1px -1px #ffffff, inset 1px 1px #808080;
+}
+progressbar progress {
+  min-height: 14px;
+  margin: 2px;
+  border-radius: 0;
+  border: none;
+  background-color: #000080;
+  background-image: linear-gradient(to right, #000080 0, #000080 14px, #c0c0c0 14px, #c0c0c0 16px);
+  background-size: 16px 100%;
+}
+
+/* ---- Lists ---- */
+list, listview, columnview { background-color: #ffffff; color: #000000; }
+row, listview > row { border-radius: 0; }
+row:selected, row:selected:hover { background-color: #000080; color: #ffffff; }
+row:selected label { color: #ffffff; }
+frame, .frame { border: none; border-radius: 0; box-shadow: inset -1px -1px #ffffff, inset 1px 1px #808080, inset -2px -2px #dfdfdf, inset 2px 2px #0a0a0a; padding: 2px; }
+.card, .boxed-list { border-radius: 0; border: none; background-color: #c0c0c0; box-shadow: inset -1px -1px #0a0a0a, inset 1px 1px #ffffff, inset -2px -2px #808080, inset 2px 2px #dfdfdf; }
+
+/* ---- Menus ---- */
+popover > contents { border-radius: 0; background-color: #c0c0c0; border: none; box-shadow: inset -1px -1px #0a0a0a, inset 1px 1px #dfdfdf, inset -2px -2px #808080, inset 2px 2px #ffffff, 1px 1px 0 #0a0a0a; padding: 2px; }
+popover modelbutton, popover.menu modelbutton { border-radius: 0; min-height: 18px; padding: 0 20px; }
+popover modelbutton:hover { background-color: #000080; color: #ffffff; }
+popover modelbutton:hover label { color: #ffffff; }
+menubar, popovermenubar { background-color: #c0c0c0; }
+menubar > item, popovermenubar > item { border-radius: 0; padding: 3px 7px; }
+menubar > item:hover, popovermenubar > item:hover, menubar > item:checked { background-color: #000080; color: #ffffff; }
+
+/* ---- Chrome ---- */
+headerbar { background-color: #c0c0c0; box-shadow: inset 0 -1px #808080; border: none; }
+notebook > header { background-color: #c0c0c0; }
+notebook > header > tabs > tab { border-radius: 0; padding: 3px 9px; background-color: #c0c0c0; box-shadow: inset 1px 1px #ffffff, inset -1px 0 #0a0a0a, inset -2px 0 #808080; }
+notebook > header > tabs > tab:checked { box-shadow: inset 1px 1px #ffffff, inset -1px 0 #0a0a0a, inset -2px 0 #808080; }
+scrollbar slider { background-color: #c0c0c0; border-radius: 0; min-width: 14px; min-height: 14px; box-shadow: inset -1px -1px #0a0a0a, inset 1px 1px #ffffff, inset -2px -2px #808080, inset 2px 2px #dfdfdf; }
+scrollbar trough { background-color: #dfdfdf; }
+tooltip { background-color: #ffffe1; color: #000000; border: 1px solid #000000; border-radius: 0; }
+tooltip label { color: #000000; }
+
+/* ---- Client-drawn title bar: navy gradient with small raised buttons ---- */
+headerbar {
+  min-height: 18px;
+  padding: 2px 3px;
+  color: #ffffff;
+  background-color: #000080;
+  background-image: none;
+  border: none;
+  box-shadow: none;
+}
+headerbar label, headerbar label.title, headerbar windowtitle label { color: #ffffff; font-weight: bold; }
+headerbar button {
+  color: #000000;
+  background-color: #c0c0c0;
+  box-shadow: inset -1px -1px #0a0a0a, inset 1px 1px #ffffff, inset -2px -2px #808080, inset 2px 2px #dfdfdf;
+}
+headerbar button:hover { background-color: #c0c0c0; box-shadow: inset -1px -1px #0a0a0a, inset 1px 1px #ffffff, inset -2px -2px #808080, inset 2px 2px #dfdfdf; }
+headerbar button:active { box-shadow: inset -1px -1px #ffffff, inset 1px 1px #0a0a0a, inset -2px -2px #dfdfdf, inset 2px 2px #808080; }
+headerbar button.suggested-action { font-weight: bold; }
+windowcontrols > button {
+  min-width: 16px;
+  min-height: 14px;
+  margin: 1px 0 1px 2px;
+  padding: 0;
+  border-radius: 0;
+  border: none;
+  color: #000000;
+  background-color: #c0c0c0;
+  background-image: none;
+  box-shadow: inset -1px -1px #0a0a0a, inset 1px 1px #ffffff, inset -2px -2px #808080, inset 2px 2px #dfdfdf;
+}
+windowcontrols > button:hover { background-color: #c0c0c0; }
+windowcontrols > button:active { box-shadow: inset -1px -1px #ffffff, inset 1px 1px #0a0a0a, inset -2px -2px #dfdfdf, inset 2px 2px #808080; }
+windowcontrols > button.close { margin-left: 4px; }
+windowcontrols > button > image,
+windowcontrols > button:hover > image,
+windowcontrols > button:active > image {
+  background: none;
+  border-radius: 0;
+  box-shadow: none;
+  padding: 0;
+}
+
+/* ---- Refinements: keyboard-focused menu items, flat toolbar buttons that rise on hover ---- */
+popover modelbutton:focus, popover modelbutton:focus-visible { background-color: #000080; color: #ffffff; }
+popover modelbutton:focus label, popover modelbutton:focus-visible label { color: #ffffff; }
+.akh-main-toolbar button { background-color: transparent; box-shadow: none; }
+.akh-main-toolbar button:hover { box-shadow: inset -1px -1px #808080, inset 1px 1px #ffffff; }
+.akh-main-toolbar button:active, .akh-main-toolbar button:checked { box-shadow: inset -1px -1px #ffffff, inset 1px 1px #808080; padding: 3px 7px 1px 9px; }
+
+/* Square corners on client-drawn windows. */
+window, window.csd, window.background, decoration, headerbar { border-radius: 0; }
+
+/* ---- Classic always-visible scrollbars (overlay scrolling is switched off for this theme) ---- */
+scrollbar { background-color: #e0e0e0; background-image: none; border: none; box-shadow: none; margin: 0; padding: 0; }
+scrollbar trough { background: none; border: none; box-shadow: none; margin: 0; padding: 0; min-width: 0; min-height: 0; }
+scrollbar.vertical, scrollbar.vertical trough { min-width: 16px; }
+scrollbar.horizontal, scrollbar.horizontal trough { min-height: 16px; }
+scrollbar.vertical slider { min-width: 16px; min-height: 24px; margin: 0; padding: 0; }
+scrollbar.horizontal slider { min-height: 16px; min-width: 24px; margin: 0; padding: 0; }
+scrollbar slider:hover, scrollbar slider:active { background-color: #c0c0c0; }
+
+/* ---- Group boxes: etched frame instead of a raised card ---- */
+.card, .boxed-list, preferencesgroup > box > box > list {
+  background-color: transparent;
+  border: 1px solid #808080;
+  box-shadow: 1px 1px 0 #ffffff, inset 1px 1px 0 #ffffff;
+}
+row.combo, list > row, .boxed-list > row { background-color: transparent; }
+
+/* ---- Drop-down: sunken white box with a raised arrow button ---- */
+dropdown > button, row.combo > box > box > button {
+  background-color: #ffffff;
+  padding: 0;
+  box-shadow: inset -1px -1px #ffffff, inset 1px 1px #808080, inset -2px -2px #dfdfdf, inset 2px 2px #0a0a0a;
+}
+dropdown > button:hover, dropdown > button:active { background-color: #ffffff; padding: 0; box-shadow: inset -1px -1px #ffffff, inset 1px 1px #808080, inset -2px -2px #dfdfdf, inset 2px 2px #0a0a0a; }
+dropdown arrow {
+  min-width: 16px;
+  min-height: 17px;
+  margin: 2px 2px 2px 0;
+  background-color: #c0c0c0;
+  box-shadow: inset -1px -1px #0a0a0a, inset 1px 1px #ffffff, inset -2px -2px #808080, inset 2px 2px #dfdfdf;
+}
+
+/* ---- Dropdown / combo row: the current value is a list-item widget (css name "row")
+   inside the button. It must not draw its own list background or hover, so the
+   whole control reacts as one. ---- */
+dropdown > button row, dropdown > button listview, dropdown > button list,
+row.combo > box row, row.combo > box listview, row.combo > box list,
+row.combo > box > box row {
+  background-color: transparent;
+  background-image: none;
+  box-shadow: none;
+}
+dropdown > button row:hover, dropdown > button row:selected, dropdown > button row:selected:hover,
+row.combo > box row:hover, row.combo > box row:selected, row.combo > box row:selected:hover {
+  background-color: transparent;
+  color: inherit;
+}
+
+/* libadwaita pads its slider with a transparent border; remove it so the bar is 16px wide. */
+scrollbar slider { border: 0 solid transparent; border-width: 0; background-clip: border-box; outline: none; }
+
+/* Focus on a list row: classic dotted rectangle rather than libadwaita's accent ring. */
+row:focus-visible, list:focus-visible, row.combo:focus-visible { outline: 1px dotted #000000; outline-offset: -3px; }
+
+/* Menus: a plain 2px bevel with no extra padding from libadwaita. */
+popover.menu > contents, popover > contents { padding: 0; margin: 0; }
+popover.menu > contents > *, popover.menu scrolledwindow, popover.menu box.inner, popover.menu stack, popover.menu .menu { padding: 0; margin: 0; }
+popover modelbutton { margin: 0; min-height: 20px; }
+popover separator { margin: 2px 0; background-color: #808080; min-height: 1px; box-shadow: 0 1px #ffffff; }
+
+/* Menu items: regular weight, tight rows, small black submenu triangle. */
+popover modelbutton, popover modelbutton label, popover modelbutton box { font-weight: normal; }
+popover modelbutton, popover.menu modelbutton { min-height: 18px; padding: 0 8px 0 6px; }
+popover modelbutton .accelerator, popover modelbutton label.accelerator { margin-left: 16px; opacity: 1; }
+popover modelbutton arrow {
+  min-width: 8px;
+  min-height: 8px;
+  -gtk-icon-source: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'><path d='M2 0 L6 4 L2 8 Z' fill='black'/></svg>");
+}
+popover modelbutton:hover arrow, popover modelbutton:focus arrow {
+  -gtk-icon-source: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'><path d='M2 0 L6 4 L2 8 Z' fill='white'/></svg>");
+}
+popover.menu modelbutton > box > label, popover.menu modelbutton > label, popover.menu modelbutton label:not(.accelerator) { font-weight: 400; font-style: normal; }
+popover.menu modelbutton label { font-family: "Microsoft Sans Serif", "Tahoma", sans-serif; font-weight: 400; }
+popover modelbutton arrow.left, popover modelbutton:dir(rtl) arrow {
+  -gtk-icon-source: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'><path d='M6 0 L2 4 L6 8 Z' fill='black'/></svg>");
+}
+popover modelbutton:hover arrow.left, popover modelbutton:focus arrow.left {
+  -gtk-icon-source: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'><path d='M6 0 L2 4 L6 8 Z' fill='white'/></svg>");
+}
+
+/* ---- Inactive windows use the grey title bar ---- */
+headerbar:backdrop, window:backdrop headerbar {
+  background-color: #808080;
+  background-image: none;
+}
+headerbar:backdrop label, window:backdrop headerbar label { color: #c0c0c0; }
+
+
+/* ---- Title bar metrics, scaled from real Windows 95 (16x14 buttons, 18px bar, 4px
+   frame at 11px text) to this app's ~15px text: 5px grey frame, 24px bar, 22x18 buttons
+   (19:16 ratio) 3px from the bar edge, with glyphs filling about 63% of the button.
+   Selectors are deliberately specific so libadwaita's larger sizes lose. ---- */
+window, window.csd, window.background { background-color: #c0c0c0; }
+window.csd { box-shadow: inset -1px -1px #0a0a0a, inset 1px 1px #dfdfdf, inset -2px -2px #808080, inset 2px 2px #ffffff; }
+window headerbar, window.csd headerbar, window > headerbar, headerbar.titlebar {
+  min-height: 26px;
+  padding: 0 3px 0 0;
+  margin: 5px 5px 0 5px;
+}
+window headerbar > windowhandle, window headerbar > windowhandle > box { min-height: 26px; padding: 0; margin: 0; }
+headerbar windowcontrols, headerbar windowcontrols.end, headerbar windowcontrols.start { margin: 0; padding: 0; }
+headerbar windowcontrols > button,
+headerbar windowcontrols > button.minimize,
+headerbar windowcontrols > button.maximize,
+headerbar windowcontrols > button.close,
+window headerbar button {
+  min-width: 24px;
+  min-height: 20px;
+  padding: 0;
+  margin: 3px 0 3px 0;
+  background-color: #c0c0c0;
+  background-repeat: no-repeat;
+}
+headerbar windowcontrols > button.close { margin-left: 3px; }
+/* The stock icon is hidden; the glyph is painted as the button's background instead
+   (GtkImage ignores -gtk-icon-source when it has an icon name). */
+headerbar windowcontrols > button > image {
+  -gtk-icon-size: 1px;
+  min-width: 1px;
+  min-height: 1px;
+  opacity: 0;
+  margin: 0;
+  padding: 0;
+}
+headerbar windowcontrols > button.minimize {
+  background-size: 11px 3px;
+  background-position: 6px 13px;
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='11' height='3'><rect width='11' height='3'/></svg>");
+}
+headerbar windowcontrols > button.maximize {
+  background-size: 14px 12px;
+  background-position: center;
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='13' height='11'><path d='M0 0h13v3h-13zM0 3h2v8h-2zM11 3h2v8h-2zM0 9h13v2h-13z'/></svg>");
+}
+headerbar windowcontrols > button.close {
+  background-size: 14px 12px;
+  background-position: center;
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='14' height='12'><path d='M0 0h3l4 3.5L11 0h3v1.5L9.5 6 14 10.5V12h-3L7 8.5 3 12H0v-1.5L4.5 6 0 1.5z'/></svg>");
+}
+headerbar windowcontrols > button:active { background-position: 54% 58%; }
+/* Other header buttons (such as search) share the 22x18 face; the icon fills it. */
+window headerbar button > image { -gtk-icon-size: 14px; min-width: 14px; min-height: 14px; margin: 0; padding: 0; }
+headerbar label.title, headerbar windowtitle label { padding: 0; margin: 0; }
+
+/* The grey frame around the blue bar is a border painted over the bar's own background. */
+window headerbar, window.csd headerbar, window > headerbar, headerbar.titlebar {
+  margin: 0;
+  background-clip: padding-box;
+  border-style: solid;
+  border-color: #c0c0c0;
+  border-width: 5px 5px 0 5px;
+}
+headerbar:backdrop, window:backdrop headerbar { border-color: #c0c0c0; }
+
+/* libadwaita window headers (Preferences and other Adw windows) nest the bar inside a
+   toolbar view and size its title widget at 46px; match those paths too so every
+   window ends up with the same bar as the main window. */
+window toolbarview headerbar, window toolbarview > .top-bar headerbar, window.background.csd toolbarview headerbar,
+window toolbarview headerbar.default-decoration {
+  min-height: 26px;
+  padding: 0 3px 0 0;
+  margin: 0;
+  background-color: #000080;
+  background-image: none;
+  background-clip: padding-box;
+  border-style: solid;
+  border-color: #c0c0c0;
+  border-width: 5px 5px 0 5px;
+  box-shadow: none;
+}
+window toolbarview .top-bar, window toolbarview > .top-bar { background-color: #c0c0c0; box-shadow: none; border: none; }
+window toolbarview headerbar > windowhandle, window toolbarview headerbar > windowhandle > box { min-height: 26px; padding: 0; margin: 0; }
+window toolbarview headerbar windowtitle, headerbar windowtitle { min-height: 0; margin: 0; padding: 0; }
+window toolbarview headerbar windowtitle label, headerbar windowtitle label { min-height: 0; margin: 0; padding: 0; color: #ffffff; font-weight: bold; }
+window toolbarview headerbar windowtitle .subtitle { min-height: 0; margin: 0; padding: 0; }
+window toolbarview headerbar:backdrop { background-color: #808080; border-color: #c0c0c0; }
+window toolbarview headerbar:backdrop windowtitle label { color: #c0c0c0; }
+window toolbarview headerbar windowcontrols > button,
+window toolbarview headerbar button {
+  min-width: 24px;
+  min-height: 20px;
+  padding: 0;
+  margin: 3px 0;
+}
+window toolbarview headerbar windowcontrols > button.close { margin-left: 3px; }
+
+/* Highest-specificity copies so libadwaita's 13px vertical padding inside the bar loses. */
+window.background.csd headerbar > windowhandle > box,
+window.background.csd headerbar > windowhandle { padding: 0; margin: 0; min-height: 26px; }
+window.background.csd headerbar { min-height: 26px; margin: 0; padding: 0; }
+
+
+/* The Preferences header holds a (hidden at this width) view switcher whose buttons
+   still report a 34px minimum height, which stretched the bar. Collapse it. */
+headerbar viewswitcher { margin-top: -14px; margin-bottom: -14px; padding: 0; min-height: 0; }
+headerbar viewswitcher button { min-height: 0; padding: 0; margin: 0; }
+window headerbar button.image-button, window headerbar button.toggle, window headerbar button.image-button.toggle,
+window headerbar windowcontrols > button.image-button {
+  min-height: 20px;
+  min-width: 24px;
+  padding: 0;
+  margin-top: 3px;
+  margin-bottom: 3px;
+}
+window headerbar entry, window headerbar entry.search { min-height: 0; margin-top: -3px; margin-bottom: -3px; padding-top: 0; padding-bottom: 0; }
+
+/* ---- Round 2: spacing, text size, inactive colour ---- */
+/* Keep buttons 3px clear of the bar's left and right edges, like the top and bottom. */
+window.background.csd headerbar > windowhandle > box { padding: 0 3px; }
+/* Title text 10% larger. */
+window headerbar label.title, window headerbar windowtitle label, headerbar windowtitle label { font-size: 110%; }
+/* Button text stays black whether or not the window has focus. */
+window headerbar button label, window headerbar button.text-button, window headerbar button.text-button label,
+window:backdrop headerbar button label, window headerbar:backdrop button label,
+window toolbarview headerbar button label, window toolbarview headerbar:backdrop button label { color: #000000; }
+/* libadwaita fades the whole inactive header to 50%; that tinted the navy purple. */
+headerbar:backdrop > windowhandle, window headerbar:backdrop > windowhandle { filter: none; opacity: 1; }
+window toolbarview headerbar:backdrop, window.background.csd toolbarview headerbar:backdrop { background-color: #808080; }
+
+/* Below the bar the frame is the window's own padding (the titlebar sits outside it):
+   bevel 2px + 3px grey = the same 5px the bar's border gives. */
+window.csd.background { padding: 0 3px 3px 3px; }
+
+/* Menus opened from a header button inherit the title bar's white label colour; keep
+   them black, white on the highlighted row, and grey for disabled items and headings. */
+headerbar popover label, headerbar popover modelbutton label, window headerbar popover modelbutton label { color: #000000; }
+headerbar popover modelbutton:hover label, headerbar popover modelbutton:focus label,
+headerbar popover modelbutton:active label, headerbar popover modelbutton:checked label { color: #ffffff; }
+headerbar popover modelbutton:disabled label, headerbar popover label.heading, headerbar popover .heading { color: #808080; }
+headerbar popover modelbutton:hover:disabled label { color: #808080; }
+headerbar popover label.separator, headerbar popover .separator label, headerbar popover box.separator label,
+headerbar popover label.title, headerbar popover .title { color: #808080; }
+/* Text buttons in the bar (e.g. New Template) get room around their label. */
+window headerbar button label { margin: 0 8px; }
+/* The generic pressed-button padding shift would grow the bar by 4px; header buttons keep
+   their size when pressed and only the bevel flips. */
+window headerbar button:active, window headerbar button:checked,
+window toolbarview headerbar button:active, window toolbarview headerbar button:checked {
+  padding: 0;
+  margin-top: 3px;
+  margin-bottom: 3px;
+}
+
+/* The title bar's frame is its border. Painted grey it hid the window's top bevel, so make
+   it transparent and let the window's own bevel and face show through. */
+window headerbar, window.csd headerbar, window > headerbar, headerbar.titlebar, headerbar:backdrop,
+window toolbarview headerbar, window.background.csd toolbarview headerbar, window toolbarview headerbar.default-decoration,
+window toolbarview headerbar:backdrop, window:backdrop headerbar {
+  border-color: transparent;
+}window toolbarview .top-bar, window toolbarview > .top-bar, window toolbarview > .top-bar.raised { background-color: transparent; background-image: none; box-shadow: none; border: none; padding: 0; margin: 0; }
+/* In libadwaita windows the header sits inside the window's own 3px padding, which would
+   make its frame 8px; pull it back out so every window's frame is 5px. */
+window.background.csd toolbarview headerbar, window.background.csd toolbarview headerbar.default-decoration,
+window toolbarview headerbar:backdrop { margin: -3px -3px 0 -3px; }

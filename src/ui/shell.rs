@@ -117,6 +117,8 @@ impl SimpleComponent for ShellComponent {
 
             #[name(workspace_host)]
             gtk::Box {
+                // Notifications are stacked below the toolbar, beside the top of this area.
+                set_widget_name: crate::ui::notifications::ANCHOR_NAME,
                 set_orientation: gtk::Orientation::Vertical,
                 set_vexpand: true,
                 set_hexpand: true,
@@ -193,6 +195,13 @@ impl SimpleComponent for ShellComponent {
                         .output(ShellOutput::SetTableMinimapVisible(is_visible))
                         .expect("app component should stay alive for shell lifetime");
                     self.push_child_state();
+                }
+                MenuBarOutput::Command(ShellCommand::ReportAttachments) => {
+                    // The pictures belong to the page layout, so the workspace opens the window.
+                    self.workspace
+                        .sender()
+                        .send(WorkspaceInput::ShowReportAttachments)
+                        .expect("workspace component should stay alive for shell lifetime");
                 }
                 MenuBarOutput::Command(command) => {
                     sender

@@ -33,10 +33,13 @@ def main():
         raise RuntimeError("Native test compilation failed")
     environment = dict(os.environ, GSETTINGS_BACKEND="memory", PYTHONDONTWRITEBYTECODE="1")
     for selector in ["platform::tests", "fonts::tests", "i18n::tests",
-                     "windows_path_tests", "akh_wrapper::write::write_tests",
+                     "windows_path_tests",
                      "query_execution::odbc_text::tests::wide_results_preserve_unicode_and_reject_malformed_text"]:
         subprocess.run([artifacts["akhsia"], selector, "--test-threads=1"],
                        env=environment, check=True)
+    # The report file container and the thumbnail code are in the shared core crate, which the thumbnailers use too.
+    subprocess.run(["cargo", "test", "-p", "akhsia-core", "--", "--test-threads=1"],
+                   env=environment, check=True)
     subprocess.run([artifacts["package_windows_portable"], "--test-threads=1"],
                    env=environment, check=True)
     subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "scripts",

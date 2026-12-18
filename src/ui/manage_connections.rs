@@ -15,7 +15,7 @@ use crate::state::{ConnectionFieldValue, ConnectionProfile};
 use crate::ui::confirmation_dialog::{ConfirmationDialog, build_confirmation};
 use adw::prelude::*;
 use crate::ui::blueprint::error_dialog::AkhErrorDialog;
-use crate::ui::blueprint::manage_connections::create_connection_dialog::AkhCreateConnectionDialog;
+use crate::ui::blueprint::manage_connections::create_connection_dialog::{AkhCreateConnectionDialog, AkhCreateConnectionDialogContent};
 use crate::ui::blueprint::manage_connections::edit_connection_dialog::{
     AkhEditConnectionDialog, AkhEditConnectionDialogContent,
 };
@@ -46,6 +46,13 @@ enum ConnectionEditorMode {
 fn existing_manage_connections_window() -> Option<gtk::Window> {
     relm4::main_application().windows().into_iter().find(|window| {
         window.child().is_some_and(|child| child.is::<AkhManageConnectionDialogContent>())
+    })
+}
+
+/// Whether a window that edits connections is open. It works on its own copy of them, which it saves over any other.
+pub(crate) fn connection_windows_open() -> bool {
+    relm4::main_application().windows().into_iter().filter_map(|window| window.child()).any(|child| {
+        child.is::<AkhManageConnectionDialogContent>() || child.is::<AkhEditConnectionDialogContent>() || child.is::<AkhCreateConnectionDialogContent>()
     })
 }
 

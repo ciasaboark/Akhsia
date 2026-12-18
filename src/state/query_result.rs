@@ -1,4 +1,7 @@
 use super::query_table_column_matching::{ColumnValueTypeV1, CurrentQueryColumnV1};
+use std::borrow::Cow;
+
+use crate::formatting::{ColumnFormatter, DataKind, FormatSettings};
 
 /// Stores one column returned by the current query result set.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -7,9 +10,19 @@ pub(crate) struct ResultColumn {
     pub(crate) name: String,
     /// Normalized SELECT expression this column reads, when the SQL could be analysed.
     pub(crate) source: Option<String>,
+    /// The kind of values in the column: what the database reports, or, once the result is
+    /// complete, what the values themselves show. `Unknown` only while a result is still arriving
+    /// or when the result was never run (samples and tests), in which case formatting inspects
+    /// the values instead.
+    pub(crate) kind: DataKind,
 }
 
 impl ResultColumn {
+    /// Builds a column whose value kind is not known.
+    pub(crate) fn new(name: String, source: Option<String>) -> Self {
+        Self { name, source, kind: DataKind::Unknown }
+    }
+
     /// Converts one raw result column into the richer metadata shape used by
     /// the query-table reconciliation helpers.
     pub(crate) fn to_current_query_column(&self, index: usize) -> CurrentQueryColumnV1 {
@@ -51,6 +64,17 @@ impl ResultCell {
     pub(crate) fn text_or_null(&self) -> &str {
         self.text.as_deref().unwrap_or("NULL")
     }
+
+    /// Returns the text to show or write for this cell of the given column.
+    ///
+    /// The cell is formatted when there is a formatter for its column; with none, the raw text
+    /// is used and null reads `NULL`.
+    pub(crate) fn display_text<'a>(&'a self, formatters: &[ColumnFormatter], column: usize) -> Cow<'a, str> {
+        match formatters.get(column) {
+            Some(formatter) => formatter.text(self.text.as_deref()),
+            None => Cow::Borrowed(self.text_or_null()),
+        }
+    }
 }
 
 /// Stores the runtime data returned by executing a report query.
@@ -65,6 +89,55 @@ pub(crate) struct QueryResult {
 }
 
 impl QueryResult {
+    /// Starts the result of a query that has begun returning rows: its columns, with the types
+    /// the database reported, and no rows yet.
+    pub(crate) fn started(columns: Vec<ResultColumn>) -> Self {
+        Self { columns, rows: Vec::new(), row_count: 0 }
+    }
+
+    /// Adds the next chunk of rows; `rows_read` is how many rows the query has returned so far.
+    pub(crate) fn push_chunk(&mut self, rows: Vec<ResultRow>, rows_read: usize) {
+        self.row_count = rows_read;
+        self.rows.extend(rows);
+    }
+
+    /// Completes the result: columns the database gave no type for get the type their values
+    /// show, decided once from the whole result and kept with it.
+    ///
+    /// Waiting for the whole result matters: the first rows of a column can all look like numbers
+    /// while a later row does not, and a type inferred too early would then change.
+    pub(crate) fn finish(mut self) -> Self {
+        self.infer_unknown_column_kinds();
+        self
+    }
+
+    /// Fills in the kind of every column that has none, from the column's values.
+    pub(crate) fn infer_unknown_column_kinds(&mut self) {
+        let kinds: Vec<DataKind> = (0..self.columns.len())
+            .map(|index| match self.columns[index].kind {
+                DataKind::Unknown => crate::formatting::infer::infer_kind(
+                    self.rows.iter().filter_map(|row| row.values.get(index)?.text.as_deref()),
+                ),
+                known => known,
+            })
+            .collect();
+        for (column, kind) in self.columns.iter_mut().zip(kinds) {
+            column.kind = kind;
+        }
+    }
+
+    /// Resolves one formatter per column from the application's default formats alone.
+    pub(crate) fn column_formatters(&self, settings: &FormatSettings) -> Vec<ColumnFormatter> {
+        self.columns
+            .iter()
+            .enumerate()
+            .map(|(index, column)| {
+                let samples = self.rows.iter().filter_map(|row| row.values.get(index)?.text.as_deref());
+                ColumnFormatter::resolve(settings, None, column.kind, samples)
+            })
+            .collect()
+    }
+
     /// Returns the current result columns in the richer metadata shape used by
     /// the query-table matching helpers.
     pub(crate) fn current_query_columns(&self) -> Vec<CurrentQueryColumnV1> {

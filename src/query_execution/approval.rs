@@ -15,7 +15,7 @@ impl QueryCancellation {
     pub(crate) fn cancel(&self) { self.cancelled.store(true, Ordering::SeqCst); }
 
     /// Checks cancellation at a dispatch or database execution boundary.
-    fn is_cancelled(&self) -> bool { self.cancelled.load(Ordering::SeqCst) }
+    pub(super) fn is_cancelled(&self) -> bool { self.cancelled.load(Ordering::SeqCst) }
 }
 
 /// An immutable query authorized for one dispatch. Private fields and the absence

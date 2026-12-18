@@ -8,6 +8,7 @@ pub(crate) mod date_time_prompt_input;
 pub(crate) mod number_prompt_input;
 pub(crate) mod predefined_values_prompt_input;
 pub(crate) mod prompt_dialog_shell;
+pub(crate) mod scheduled_values;
 pub(crate) mod string_prompt_input;
 pub(crate) mod time_prompt_input;
 

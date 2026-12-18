@@ -431,6 +431,7 @@ mod tests {
     fn page_render_plan_lookup_returns_the_matching_page_for_a_valid_target() {
         let plan = PageRenderPlanV1 {
             report_title: "Test".to_string(),
+            document_info: Default::default(),
             assets: Default::default(),
             attachments: Default::default(),
             report_file_path: None,
@@ -476,6 +477,7 @@ page_set_name: String::new(),
     fn page_render_plan_lookup_rejects_missing_page_ids() {
         let plan = PageRenderPlanV1 {
             report_title: "Test".to_string(),
+            document_info: Default::default(),
             assets: Default::default(),
             attachments: Default::default(),
             report_file_path: None,
@@ -502,6 +504,7 @@ page_set_name: String::new(),
     fn page_render_plan_enumeration_returns_all_valid_targets_in_render_order() {
         let plan = PageRenderPlanV1 {
             report_title: "Test".to_string(),
+            document_info: Default::default(),
             assets: Default::default(),
             attachments: Default::default(),
             report_file_path: None,
@@ -544,6 +547,7 @@ page_set_name: String::new(),
     fn page_render_plan_enumeration_handles_continuation_pages() {
         let plan = PageRenderPlanV1 {
             report_title: "Test".to_string(),
+            document_info: Default::default(),
             assets: Default::default(),
             attachments: Default::default(),
             report_file_path: None,
@@ -588,6 +592,7 @@ page_set_name: String::new(),
     fn page_render_plan_validation_rejects_missing_page_ids_and_out_of_range_continuations() {
         let plan = PageRenderPlanV1 {
             report_title: "Test".to_string(),
+            document_info: Default::default(),
             assets: Default::default(),
             attachments: Default::default(),
             report_file_path: None,
@@ -664,6 +669,7 @@ page_set_name: String::new(),
     fn validate_page_render_target_rejects_missing_pages_page_indexes_and_continuation_indexes() {
         let plan = PageRenderPlanV1 {
             report_title: "Test".to_string(),
+            document_info: Default::default(),
             assets: Default::default(),
             attachments: Default::default(),
             report_file_path: None,
@@ -721,6 +727,7 @@ page_set_name: String::new(),
     fn page_render_page_for_target_matches_the_same_target_checks_as_validation() {
         let plan = PageRenderPlanV1 {
             report_title: "Test".to_string(),
+            document_info: Default::default(),
             assets: Default::default(),
             attachments: Default::default(),
             report_file_path: None,
@@ -774,6 +781,7 @@ page_set_name: String::new(),
     fn page_render_target_exists_returns_true_for_valid_targets() {
         let plan = PageRenderPlanV1 {
             report_title: "Test".to_string(),
+            document_info: Default::default(),
             assets: Default::default(),
             attachments: Default::default(),
             report_file_path: None,
@@ -817,6 +825,7 @@ page_set_name: String::new(),
     fn page_render_target_exists_returns_false_for_missing_pages_and_invalid_continuations() {
         let plan = PageRenderPlanV1 {
             report_title: "Test".to_string(),
+            document_info: Default::default(),
             assets: Default::default(),
             attachments: Default::default(),
             report_file_path: None,
@@ -851,6 +860,7 @@ page_set_name: String::new(),
     fn page_render_continuation_count_returns_the_number_of_derived_pages_for_a_page_id() {
         let plan = PageRenderPlanV1 {
             report_title: "Test".to_string(),
+            document_info: Default::default(),
             assets: Default::default(),
             attachments: Default::default(),
             report_file_path: None,
@@ -901,6 +911,7 @@ page_set_name: String::new(),
     fn validate_page_render_target_rejects_out_of_range_continuations() {
         let plan = PageRenderPlanV1 {
             report_title: "Test".to_string(),
+            document_info: Default::default(),
             assets: Default::default(),
             attachments: Default::default(),
             report_file_path: None,

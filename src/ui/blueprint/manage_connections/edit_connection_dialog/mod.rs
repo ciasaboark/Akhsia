@@ -155,6 +155,14 @@ impl AkhEditConnectionDialogContent {
             };
             let schema_editor =
                 AkhConnectionSchemaEditor::new(schema_draft_profile_id, schema_context);
+            if let ConnectionEditorVariant::Odbc(editor) = &connection_editor {
+                // Discover with what is typed in the dialog, not only what was saved.
+                let editor = editor.clone();
+                let drafts = schema_draft_profiles.clone();
+                schema_editor.set_before_refresh(move || {
+                    editor.sync_draft_connection(&drafts, schema_draft_profile_id);
+                });
+            }
             schema_page.append(&schema_editor);
             notebook.append_page(&schema_page, Some(&gtk::Label::new(Some("Schema"))));
             (

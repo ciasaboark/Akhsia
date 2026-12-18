@@ -127,7 +127,8 @@ where
 /// Pango while backend-only code can use a deterministic approximation.
 pub(crate) fn measure_query_table_column_widths<F>(
     columns: &[QueryTableColumnV1],
-    rows: &[ResultRow],
+    result: &crate::state::QueryResult,
+    formats: &crate::formatting::FormatSettings,
     typography: &QueryTableTypographyV1,
     measure_text: F,
 ) -> Vec<f64>
@@ -137,7 +138,9 @@ where
     columns
         .iter()
         .filter(|column| column.visible)
-        .map(|column| {
+        .enumerate()
+        .map(|(visible_index, column)| {
+            let formatter = super::column_text::column_formatter(formats, column, visible_index, Some(result));
             let label_width = widest_text_and_width(std::slice::from_ref(&column.label), |text| {
                 measure_text(text, typography.header_font_size_points)
             })
@@ -147,9 +150,11 @@ where
             let cell_values: Vec<String> = column
                 .last_seen_index
                 .map(|index| {
-                    rows.iter()
+                    result
+                        .rows
+                        .iter()
                         .filter_map(|row| row.values.get(index))
-                        .map(|cell| cell.text_or_null().to_string())
+                        .map(|cell| formatter.text(cell.text.as_deref()).into_owned())
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
@@ -1021,13 +1026,18 @@ mod tests {
         let mut column = query_column("alpha", 0.0);
         column.last_seen_index = Some(0);
         let columns = vec![column];
-        let rows = vec![ResultRow {
-            values: vec![ResultCell::value("long body value".to_string())],
-        }];
+        let result = crate::state::QueryResult {
+            columns: vec![crate::state::ResultColumn::new("alpha".to_string(), None)],
+            rows: vec![ResultRow {
+                values: vec![ResultCell::value("long body value".to_string())],
+            }],
+            row_count: 1,
+        };
 
         let widths = measure_query_table_column_widths(
             &columns,
-            &rows,
+            &result,
+            &crate::formatting::FormatSettings::default(),
             &DEFAULT_QUERY_TABLE_TYPOGRAPHY_V1,
             |text, font_size| f64::from(text.chars().count() as u32) * font_size,
         );
@@ -1055,14 +1065,8 @@ borders: Default::default(), background_color: None,
     fn query_result() -> QueryResult {
         QueryResult {
             columns: vec![
-                ResultColumn {
-                    name: "left".to_string(),
-                    source: None,
-                },
-                ResultColumn {
-                    name: "right".to_string(),
-                    source: None,
-                },
+                ResultColumn::new("left".to_string(), None),
+                ResultColumn::new("right".to_string(), None),
             ],
             rows: (0..5)
                 .map(|index| ResultRow {

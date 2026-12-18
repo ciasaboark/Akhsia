@@ -1,0 +1,24 @@
+# Changelog
+
+What has changed in each version of Akhsia.
+
+## 1.0.0
+
+Initial release.
+
+- Connections to SQLite files and to other databases through ODBC, with support for database schemas. Connections can
+  be exported to a file and imported on another computer.
+- Reports with SQL queries and prompts that ask for values each time a report runs.
+- Safe Mode, which runs only queries that read data.
+- A table layout of query results, with number, date and time formats.
+- Page sets with text, report title, database name, page number, current date, line, image, watermark, query table and
+  chart widgets. Query tables continue across pages.
+- Line, area, bar, horizontal bar, histogram, pie, funnel, heatmap, treemap, radar, waterfall, gauge and scatter charts.
+- Templates made from page sets.
+- Printing, and export to PDF, Excel and CSV.
+- Scheduled reports, with Akhsia running in the notification area.
+- Import of Cognos Impromptu reports.
+- An optional AI assistant, off by default, that works with Claude, OpenAI and Ollama and asks before it changes or
+  runs anything.
+- Update checks at startup, with automatic installation.
+- Windows installer, Windows portable folder and Linux AppImage.

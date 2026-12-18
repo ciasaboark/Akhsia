@@ -9,6 +9,7 @@ mod time;
 use std::collections::HashMap;
 
 use crate::state::ReportPrompt;
+pub(crate) use date_time::split_date_time_format;
 
 pub(crate) use report::{
     PromptExecutionBlocker, validate_prompt_references, validate_report_prompts,

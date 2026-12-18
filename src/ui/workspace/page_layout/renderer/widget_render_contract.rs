@@ -239,6 +239,7 @@ mod tests {
         // Create a minimal plan and page for context construction
         let plan = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPlanV1 {
             report_title: "Test".to_string(),
+            document_info: Default::default(),
             assets: crate::state::ReportAssetsV1::default(),
             attachments: crate::state::ReportAttachmentsV1::default(),
             report_file_path: None,
@@ -287,6 +288,7 @@ page_set_name: String::new(),
         // Create a minimal plan and page for context construction
         let plan = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPlanV1 {
             report_title: "Test".to_string(),
+            document_info: Default::default(),
             assets: crate::state::ReportAssetsV1::default(),
             attachments: crate::state::ReportAttachmentsV1::default(),
             report_file_path: None,

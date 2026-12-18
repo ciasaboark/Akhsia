@@ -18,6 +18,7 @@ pub(crate) fn register() {
         Ok(resource) => resource,
         Err(error) => {
             log::error!("The bundled icons could not be loaded: {error}");
+            crate::crash_reporting::report("startup.icons", "unreadable");
             return;
         }
     };
@@ -27,4 +28,16 @@ pub(crate) fn register() {
         return;
     };
     gtk::IconTheme::for_display(&display).add_resource_path(ICON_RESOURCE_PATH);
+    // Every window without an icon of its own (title bar, taskbar, Alt+Tab) shows the
+    // application icon instead of the generic GTK one.
+    gtk::Window::set_default_icon_name(APP_ICON_NAME);
 }
+
+/// The paper airplane that sends a message to it.
+pub(crate) const AI_SEND_ICON_NAME: &str = "ai-send-symbolic";
+
+/// The icon of the AI assistant.
+pub(crate) const AI_ICON_NAME: &str = "ai-sparkles-symbolic";
+
+/// Name of the application icon bundled at several sizes under `icons/<size>/apps/`.
+const APP_ICON_NAME: &str = "com.akhsia.desktop";

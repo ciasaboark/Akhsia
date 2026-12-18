@@ -181,6 +181,14 @@ impl AkhCreateConnectionDialogContent {
             persist_immediately: false,
         };
         let schema_editor = AkhConnectionSchemaEditor::new(schema_draft_profile_id, schema_context);
+        {
+            // Discover with what is typed in the dialog, not only what was saved.
+            let odbc_editor = odbc_editor.clone();
+            let drafts = schema_draft_profiles.clone();
+            schema_editor.set_before_refresh(move || {
+                odbc_editor.sync_draft_connection(&drafts, schema_draft_profile_id);
+            });
+        }
 
         notebook.append_page(&connection_page, Some(&gtk::Label::new(Some("Connection"))));
         notebook.append_page(&schema_editor, Some(&gtk::Label::new(Some("Schema"))));

@@ -1,8 +1,8 @@
 use std::collections::VecDeque;
 
 use super::{
-    CurrentDateObjectV1, ImageFrameObjectV1, LineObjectV1, PageFrameV1, PageObjectV1, QueryTableFrameObjectV1,
-    TextFrameObjectV1, WatermarkObjectV1,
+    ChartObjectV1, CurrentDateObjectV1, ImageFrameObjectV1, LineObjectV1, PageFrameV1, PageObjectV1, PageSetupV1,
+    QueryTableFrameObjectV1, TextFrameObjectV1, WatermarkObjectV1,
 };
 
 /// Default number of reversible edits retained for one report editing session.
@@ -54,6 +54,17 @@ pub(crate) enum PageLayoutEdit {
         before: CurrentDateObjectV1,
         /// Current-date payload after the edit.
         after: CurrentDateObjectV1,
+    },
+    /// Changed one chart's data or style.
+    UpdateChart {
+        /// Page definition that owns the changed object.
+        page_id: String,
+        /// Stable ID of the changed page object.
+        object_id: String,
+        /// Chart payload before the edit.
+        before: ChartObjectV1,
+        /// Chart payload after the edit.
+        after: ChartObjectV1,
     },
     /// Changed one watermark's preset, text, or visual style.
     UpdateWatermark {
@@ -110,6 +121,17 @@ pub(crate) enum PageLayoutEdit {
         /// Whether the object is locked after the edit.
         after: bool,
     },
+    /// Changed the page's size, orientation, units or margins.
+    UpdatePageSetup {
+        /// Page definition whose setup changed.
+        page_id: String,
+        /// Setup before the edit, and the page's size in points then.
+        before: PageSetupV1,
+        before_size: (f64, f64),
+        /// Setup after the edit, and the page's size in points then.
+        after: PageSetupV1,
+        after_size: (f64, f64),
+    },
     /// Several edits made by one action, undone and redone together.
     Batch(Vec<PageLayoutEdit>),
     /// Moved widgets in the stack of widgets that overlap on a page.
@@ -163,6 +185,7 @@ impl PageLayoutEdit {
         merge!(UpdateObjectFrame);
         merge!(UpdateTextFrame);
         merge!(UpdateCurrentDate);
+        merge!(UpdateChart);
         merge!(UpdateWatermark);
         merge!(UpdateLine);
         merge!(UpdateImageFrame);

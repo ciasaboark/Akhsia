@@ -1,10 +1,11 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use adw::prelude::*;
 use relm4::gtk;
-use relm4::gtk::prelude::*;
 
 use super::origin_picker::OriginPicker;
+use super::panel_rows::{centered_card_row, spin_row};
 use crate::state::{FrameOriginV1, LengthV1, PageFrameV1};
 use crate::ui::workspace::page_layout::common::layout_adapter::length_to_points;
 
@@ -16,7 +17,7 @@ pub(crate) fn build(
     min_size_points: f64,
     on_changed: impl Fn(PageFrameV1) + Clone + 'static,
 ) -> gtk::Box {
-    let root = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 18);
     let origin = Rc::new(Cell::new(frame.origin));
     let suppress_control_change = Rc::new(Cell::new(false));
 
@@ -27,21 +28,23 @@ pub(crate) fn build(
      */
     let display_frame =
         PageFrameV1::from_top_left_rect_with_origin(frame.to_top_left_rect(), frame.origin);
-    let x = spin_from_points(length_to_points(display_frame.x), -72_000.0);
-    let y = spin_from_points(length_to_points(display_frame.y), -72_000.0);
-    let width = spin_from_points(length_to_points(display_frame.width), min_size_points);
-    let height = spin_from_points(length_to_points(display_frame.height), min_size_points);
+    let x = spin_from_points("X", length_to_points(display_frame.x), -72_000.0);
+    let y = spin_from_points("Y", length_to_points(display_frame.y), -72_000.0);
+    let width = spin_from_points("Width", length_to_points(display_frame.width), min_size_points);
+    let height = spin_from_points("Height", length_to_points(display_frame.height), min_size_points);
 
-    root.append(&section_label("Alignment"));
-    root.append(&two_column_labels("X Coordinate", "Y Coordinate"));
-    root.append(&two_column_controls(&x, &y));
+    let position_group = adw::PreferencesGroup::builder().title("Alignment").build();
+    position_group.add(&x);
+    position_group.add(&y);
+    root.append(&position_group);
 
-    root.append(&section_label("Size"));
-    root.append(&two_column_labels("Width", "Height"));
-    root.append(&two_column_controls(&width, &height));
+    let size_group = adw::PreferencesGroup::builder().title("Size").build();
+    size_group.add(&width);
+    size_group.add(&height);
+    root.append(&size_group);
 
-    root.append(&section_label("Origin"));
-    root.append(&origin_grid(frame.origin, {
+    let origin_group = adw::PreferencesGroup::builder().title("Origin").build();
+    origin_group.add(&centered_card_row(&origin_grid(frame.origin, {
         let x = x.clone();
         let y = y.clone();
         let width = width.clone();
@@ -68,7 +71,8 @@ pub(crate) fn build(
             suppress_control_change.set(false);
             on_changed(next);
         }
-    }));
+    })));
+    root.append(&origin_group);
 
     connect_geometry_change(
         &x,
@@ -118,58 +122,16 @@ pub(crate) fn build(
     root
 }
 
-/// Builds one numeric spin control that displays a page length in inches.
-fn spin_from_points(points: f64, min_points: f64) -> gtk::SpinButton {
-    let spin = gtk::SpinButton::with_range(points_to_inches(min_points), 1000.0, 0.01);
-    spin.set_digits(2);
-    spin.set_numeric(true);
-    spin.set_value(points_to_inches(points));
-    spin
-}
-
-/// Builds one section label for the geometry panel.
-fn section_label(label: &str) -> gtk::Label {
-    let label = gtk::Label::new(Some(label));
-    label.add_css_class("heading");
-    label.set_xalign(0.0);
-    label
-}
-
-/// Builds two labels for a paired row.
-fn two_column_labels(left: &str, right: &str) -> gtk::Box {
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    row.append(&column_label(left));
-    row.append(&column_label(right));
-    row
-}
-
-/// Builds one pair of spin controls.
-fn two_column_controls(left: &gtk::SpinButton, right: &gtk::SpinButton) -> gtk::Box {
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    row.append(&unit_control(left));
-    row.append(&unit_control(right));
-    row
-}
-
-/// Builds one column label.
-fn column_label(label: &str) -> gtk::Label {
-    let label = gtk::Label::new(Some(label));
-    label.set_xalign(0.0);
-    label.set_hexpand(true);
-    label.add_css_class("caption");
-    label
-}
-
-/// Wraps a spin control with an inch unit label.
-fn unit_control(control: &gtk::SpinButton) -> gtk::Box {
-    let wrapper = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-    wrapper.set_hexpand(true);
-    control.set_hexpand(true);
-    wrapper.append(control);
-    let unit = gtk::Label::new(Some("in"));
-    unit.add_css_class("dim-label");
-    wrapper.append(&unit);
-    wrapper
+/// Builds one number row that displays a page length in inches.
+fn spin_from_points(title: &str, points: f64, min_points: f64) -> adw::SpinRow {
+    spin_row(
+        &format!("{title} (in)"),
+        points_to_inches(points),
+        points_to_inches(min_points),
+        1000.0,
+        0.01,
+        2,
+    )
 }
 
 /// Builds the origin selector: a rectangle with a point on each corner and edge and in the middle.
@@ -184,11 +146,11 @@ fn origin_grid(
 
 /// Connects one geometry control to emit the full frame after any value change.
 fn connect_geometry_change(
-    changed: &gtk::SpinButton,
-    x: &gtk::SpinButton,
-    y: &gtk::SpinButton,
-    width: &gtk::SpinButton,
-    height: &gtk::SpinButton,
+    changed: &adw::SpinRow,
+    x: &adw::SpinRow,
+    y: &adw::SpinRow,
+    width: &adw::SpinRow,
+    height: &adw::SpinRow,
     origin: Rc<Cell<FrameOriginV1>>,
     suppress_control_change: Rc<Cell<bool>>,
     min_size_points: f64,
@@ -199,7 +161,7 @@ fn connect_geometry_change(
     let y = y.clone();
     let width = width.clone();
     let height = height.clone();
-    changed.clone().connect_value_changed(move |_| {
+    changed.clone().connect_value_notify(move |_| {
         if suppress_control_change.get() {
             return;
         }
@@ -217,10 +179,10 @@ fn connect_geometry_change(
 /// Creates a frame from the current geometry controls.
 fn frame_from_controls(
     origin: FrameOriginV1,
-    x: &gtk::SpinButton,
-    y: &gtk::SpinButton,
-    width: &gtk::SpinButton,
-    height: &gtk::SpinButton,
+    x: &adw::SpinRow,
+    y: &adw::SpinRow,
+    width: &adw::SpinRow,
+    height: &adw::SpinRow,
     min_size_points: f64,
 ) -> PageFrameV1 {
     /*

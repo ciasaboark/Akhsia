@@ -85,6 +85,8 @@ fn normalize_legacy_image_sources(report: &mut ReportDefinition) {
                     height,
                     data_base64: asset.data_base64.clone(),
                     original_filename: asset.original_filename.clone(),
+                    source_file_hash: None,
+                    added_ms: None,
                 },
             );
         }
@@ -110,6 +112,7 @@ pub(crate) fn save_report(
 
     let validation_errors = validate_report_for_save(&report.page_layout, &cleaned_attachments);
     if !validation_errors.is_empty() {
+        crate::crash_reporting::report("report.save", "validation");
         let error_messages: Vec<String> = validation_errors
             .iter()
             .map(|e| format!("{}: {}", e.field, e.message))
@@ -147,14 +150,20 @@ pub(crate) fn save_report(
     };
 
     let json = serde_json::to_string_pretty(&stored_report)
-        .map_err(|error| format!("Unable to serialize report as JSON: {error}"))?;
+        .map_err(|error| {
+            crate::crash_reporting::report("report.save", "serialize");
+            format!("Unable to serialize report as JSON: {error}")
+        })?;
     write_v1_akh(path, json.as_bytes(), RecoveryConfigV1::default())
         .map_err(|error| match error {
             crate::akh_wrapper::WrapperError::Io => format!(
                 "The file could not be written. Check that the folder and file are writable and the disk has free space ({}).",
                 path.display()
             ),
-            other => format!("Unable to write report file {}: {other:?}", path.display()),
+            other => {
+                crate::crash_reporting::report("report.save", &format!("{other:?}"));
+                format!("Unable to write report file {}: {other:?}", path.display())
+            }
         })
 }
 
@@ -190,24 +199,35 @@ pub(crate) struct PersistedReportPreview<'a> {
 }
 
 impl<'a> PersistedReportPreview<'a> {
-    /// Builds a persisted preview payload from a runtime report preview.
-    pub(crate) fn from_report_preview(preview: &'a ReportPreview) -> Option<Self> {
-        if preview.disk_png.is_empty() {
-            return None;
+    /// Builds a persisted preview payload from the picture drawn of a report for saving.
+    pub(crate) fn from_saved(preview: &'a crate::ui::workspace::page_layout::renderer::report_preview::SavedPreview) -> Self {
+        Self {
+            width: preview.width as i32,
+            height: preview.height as i32,
+            png_bytes: preview.png.as_slice(),
         }
-
-        Some(Self {
-            width: preview.disk_width,
-            height: preview.disk_height,
-            png_bytes: preview.disk_png.as_slice(),
-        })
     }
 }
 
 /// Imports a `.akh` file and upgrades it into the current in-memory report model.
 pub(crate) fn import_report(path: &Path) -> Result<ReportDefinition, String> {
-    let wrapped = read_unversioned_akh(path)
-        .map_err(|error| format!("Unable to read report file {}: {error:?}", path.display()))?;
+    import_report_with_version(path).map(|(report, _)| report)
+}
+
+/// The version of the report file format that this build writes.
+pub(crate) const fn current_report_format_version() -> u32 {
+    CURRENT_REPORT_FORMAT_VERSION
+}
+
+/// Imports a `.akh` file like [`import_report`], and also says which version of the file format it was written in,
+/// before it was upgraded.
+pub(crate) fn import_report_with_version(path: &Path) -> Result<(ReportDefinition, u64), String> {
+    let wrapped = read_unversioned_akh(path).map_err(|error| {
+        if matches!(error, crate::akh_wrapper::WrapperError::PayloadHashMismatch) {
+            crate::crash_reporting::report("report.open.corrupt", "payload_hash_mismatch");
+        }
+        format!("Unable to read report file {}: {error:?}", path.display())
+    })?;
     // The header flag, not the extension, says what the file is.
     if wrapped.flags & crate::akh_wrapper::AKH_FLAG_TEMPLATE != 0 {
         return Err(format!(
@@ -238,9 +258,13 @@ pub(crate) fn import_report(path: &Path) -> Result<ReportDefinition, String> {
         // Version 7 widgets keep their settings among the fields every widget has. Those are not
         // read, so a version 7 widget keeps its place and starts from its default settings.
         7 | 8 => import_report_v7(raw_value),
-        _ => Err(format!(
-            "Report format version {format_version} is not supported by this build."
-        )),
+        _ => {
+            // How often people meet a file from a newer version, and which.
+            crate::crash_reporting::report("report.open.unsupported_version", &format!("v{format_version}"));
+            Err(format!(
+                "Report format version {format_version} is not supported by this build."
+            ))
+        }
     }?;
 
     // The schema token is represented by QueryPart::SelectedSchema, not by a
@@ -248,7 +272,7 @@ pub(crate) fn import_report(path: &Path) -> Result<ReportDefinition, String> {
     // to the rest of the application so they cannot be shown or saved again.
     let mut report = report;
     remove_reserved_schema_prompts(&mut report);
-    Ok(report)
+    Ok((report, format_version))
 }
 
 /// Removes legacy user prompts whose names are now reserved by the schema token.
@@ -260,6 +284,7 @@ fn remove_reserved_schema_prompts(report: &mut ReportDefinition) {
 
 /// Formats a legacy upgrade failure with the source file and starting version.
 fn legacy_upgrade_error(path: &Path, format_version: u64, reason: String) -> String {
+    crate::crash_reporting::report("report.open.upgrade", &format!("v{format_version}"));
     format!(
         "Error opening file {}. Unable to upgrade legacy v{format_version} to the current format: {reason}",
         path.display()
@@ -1995,6 +2020,42 @@ mod tests {
         );
     }
 
+    /// Confirms a page set's saved picture is written with the report and read back, and that a file
+    /// without one, or with one that cannot be read, still opens.
+    #[test]
+    fn a_page_sets_picture_is_saved_with_the_report_and_read_back() {
+        use crate::state::page_thumbnail::PageThumbnailV1;
+        let path = std::env::temp_dir().join(format!("akhsia-page-thumbnail-test-{}.akh", uuid::Uuid::new_v4()));
+        let mut layout = PageLayoutV1::default();
+        let page = PageDefinitionV1::new_default(String::from("set-a"), String::from("Sales"));
+        page.thumbnail.set(PageThumbnailV1 { fingerprint: String::from("f"), width: 4, height: 6, webp: vec![9, 8, 7] });
+        layout.page_definitions = vec![page, PageDefinitionV1::new_default(String::from("set-b"), String::from("No picture"))];
+        let report = ReportDefinition {
+            title: String::from("Thumbnail Test"),
+            description: None,
+            author: None,
+            sql_variant: String::from("Generic"),
+            query_text: String::from("select 1"),
+            query_parts: QueryPart::from_query_text(String::from("select 1")),
+            safe_mode: true,
+            connection_name: None,
+            queries: Vec::new(),
+            selected_schema: None,
+            layout: ReportLayout::Page,
+            page_layout: Some(layout),
+            assets: ReportAssetsV1::default(),
+            attachments: ReportAttachmentsV1::default(),
+            zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
+            prompts: Vec::new(),
+        };
+        save_report(&path, &report, None).expect("the report is saved");
+        let reopened = super::import_report(&path).expect("the report opens");
+        let definitions = &reopened.page_layout.as_ref().unwrap().page_definitions;
+        assert_eq!(definitions[0].thumbnail.get().map(|t| (t.fingerprint, t.width, t.height, t.webp)), Some((String::from("f"), 4, 6, vec![9, 8, 7])));
+        assert!(definitions[1].thumbnail.is_empty(), "a page set without a picture stays without");
+        let _ = fs::remove_file(&path);
+    }
+
     /// Confirms saved reports include the optional embedded preview payload.
     #[test]
     fn saves_report_preview_when_available() {
@@ -2351,6 +2412,7 @@ mod tests {
                         name: String::from("Page 1"),
                         width: 612.0,
                         height: 792.0,
+                        thumbnail: Default::default(),
                     }],
                     objects: Vec::new(),
                 last_page_set_id: None,
@@ -2403,6 +2465,8 @@ mod tests {
                 height: None,
                 data_base64: "referenced-data".to_string(),
                 original_filename: None,
+                source_file_hash: None,
+                added_ms: None,
             },
         );
         attachments.attachments.insert(
@@ -2415,6 +2479,8 @@ mod tests {
                 height: None,
                 data_base64: "unreferenced-data".to_string(),
                 original_filename: None,
+                source_file_hash: None,
+                added_ms: None,
             },
         );
 
@@ -2496,6 +2562,8 @@ mod tests {
                 height: None,
                 data_base64: "logo-data".to_string(),
                 original_filename: None,
+                source_file_hash: None,
+                added_ms: None,
             },
         );
         let mut body = serde_json::json!({
@@ -2525,6 +2593,8 @@ mod tests {
                 height: None,
                 data_base64: "shared-data".to_string(),
                 original_filename: None,
+                source_file_hash: None,
+                added_ms: None,
             },
         );
 
@@ -2623,6 +2693,8 @@ mod tests {
                 height: None,
                 data_base64: "embedded-data".to_string(),
                 original_filename: None,
+                source_file_hash: None,
+                added_ms: None,
             },
         );
 
@@ -2948,6 +3020,8 @@ mod tests {
                 height: Some(1),
                 data_base64: String::from("AAAA"),
                 original_filename: None,
+                source_file_hash: None,
+                added_ms: None,
             },
         );
         assert_eq!(cleanup_unreferenced_attachments(&report).attachments.len(), 1);
@@ -2973,5 +3047,126 @@ mod tests {
         let error = super::import_report(&path).expect_err("a newer file format is not read at all");
         let _ = fs::remove_file(&path);
         assert!(error.contains("not supported"), "{error}");
+    }
+    /// Builds a saved page report whose table has one column for each given format.
+    fn report_with_column_formats(formats: Vec<crate::formatting::ColumnDataFormatV1>) -> ReportDefinition {
+        let mut table = QueryTableObjectV1::new();
+        for (index, format) in formats.into_iter().enumerate() {
+            let mut column =
+                QueryTableColumnV1::field(format!("col-{index}"), format!("c{index}"), format!("Column {index}"));
+            column.format = format;
+            table.columns.push(column);
+        }
+        page_report(vec![PageObjectV1::new(
+            String::from("table"),
+            String::from("page-1"),
+            rect(5.0),
+            PageObjectKindV1::QueryTable(QueryTableFrameObjectV1 { query_id: String::from("q"), table }),
+        )])
+    }
+
+    /// The saved JSON of every table column, in order.
+    fn saved_columns(json: &mut serde_json::Value) -> Vec<&mut serde_json::Value> {
+        fn walk<'a>(value: &'a mut serde_json::Value, found: &mut Vec<&'a mut serde_json::Value>) {
+            match value {
+                serde_json::Value::Object(map) if map.contains_key("label") && map.contains_key("width") => {
+                    found.push(value);
+                }
+                serde_json::Value::Object(map) => map.values_mut().for_each(|child| walk(child, found)),
+                serde_json::Value::Array(items) => items.iter_mut().for_each(|child| walk(child, found)),
+                _ => {}
+            }
+        }
+        let mut found = Vec::new();
+        walk(json, &mut found);
+        found
+    }
+
+    /// The format of each column of the first table in an opened report.
+    fn opened_column_formats(report: &ReportDefinition) -> Vec<crate::formatting::ColumnDataFormatV1> {
+        let layout = report.page_layout.as_ref().expect("a page report");
+        let PageObjectKindV1::QueryTable(table) = &layout.objects[0].kind else { panic!("a query table") };
+        table.table.columns.iter().map(|column| column.format.clone()).collect()
+    }
+
+    #[test]
+    fn column_data_types_and_formats_survive_saving_and_opening() {
+        use crate::formatting::{
+            BooleanFormat, ColumnDataFormatV1, NumberFormat, NumberMode, StringCase, StringFormat, TemporalFormat,
+        };
+        let formats = vec![
+            ColumnDataFormatV1::Autodetect,
+            // Default (inherit) and a local format must stay different things in the file.
+            ColumnDataFormatV1::Number { format: None },
+            ColumnDataFormatV1::Number {
+                format: Some(NumberFormat { mode: NumberMode::Currency, template: "#.##0,00".into(), currency: "EUR".into(), ..NumberFormat::default() }),
+            },
+            ColumnDataFormatV1::DateTime { format: Some(TemporalFormat::Custom { pattern: "YYYY-MM-DD Z".into() }) },
+            ColumnDataFormatV1::Boolean { format: Some(BooleanFormat::YesNo) },
+            ColumnDataFormatV1::String { format: Some(StringFormat { case: StringCase::Title, trim: true }) },
+        ];
+        let path = temp_akh("column-formats-round-trip");
+        save_report(&path, &report_with_column_formats(formats.clone()), None).expect("saved");
+        let reopened = super::import_report(&path).expect("reopens");
+        let _ = fs::remove_file(&path);
+        assert_eq!(opened_column_formats(&reopened), formats);
+    }
+
+    #[test]
+    fn a_report_asking_for_an_unknown_data_type_or_format_opens_with_the_defaults() {
+        use crate::formatting::{ColumnDataFormatV1, NumberFormat, NumberMode, StringCase, StringFormat};
+        let path = temp_akh("unknown-column-formats");
+        let known_number = ColumnDataFormatV1::Number {
+            format: Some(NumberFormat { mode: NumberMode::Percentage, template: "0.0%".into(), currency: "USD".into(), ..NumberFormat::default() }),
+        };
+        save_report(
+            &path,
+            &report_with_column_formats(vec![
+                ColumnDataFormatV1::Number { format: None },
+                ColumnDataFormatV1::Date { format: None },
+                ColumnDataFormatV1::String { format: Some(StringFormat { case: StringCase::Upper, trim: false }) },
+                ColumnDataFormatV1::Duration { format: None },
+                known_number.clone(),
+            ]),
+            None,
+        )
+        .expect("saved");
+
+        // Edit the saved file the way a newer build, or a person, could have.
+        let mut json = saved_report_json_value(&path);
+        {
+            let mut columns = saved_columns(&mut json);
+            assert_eq!(columns.len(), 5, "the table's five columns are in the file");
+            // The column's data type and format are saved together in its `format` field.
+            // 0: a data type this build has never heard of.
+            columns[0]["format"]["data_type"] = serde_json::json!("hologram");
+            columns[0]["format"]["format"] = serde_json::json!({ "mode": "astral" });
+            // 1: a known data type with a format type this build does not support.
+            columns[1]["format"]["format"] = serde_json::json!({ "mode": "astral", "pattern": "x" });
+            // 2: a known data type whose format has a value this build does not support.
+            columns[2]["format"]["format"] = serde_json::json!({ "case": "sparkly", "trim": true });
+            // 3: a known data type whose format is not even an object.
+            columns[3]["format"]["format"] = serde_json::json!("hh:mm");
+            // 4 is left alone: what is understood must be kept.
+        }
+        crate::akh_wrapper::write_v1_akh(
+            &path,
+            &serde_json::to_vec(&json).unwrap(),
+            crate::akh_wrapper::RecoveryConfigV1::default(),
+        )
+        .expect("the edited file is written");
+
+        let reopened = super::import_report(&path).expect("the report opens without an error");
+        let _ = fs::remove_file(&path);
+        assert_eq!(
+            opened_column_formats(&reopened),
+            vec![
+                ColumnDataFormatV1::Autodetect,
+                ColumnDataFormatV1::Date { format: None },
+                ColumnDataFormatV1::String { format: None },
+                ColumnDataFormatV1::Duration { format: None },
+                known_number,
+            ]
+        );
     }
 }

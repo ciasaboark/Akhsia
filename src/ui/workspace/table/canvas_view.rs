@@ -16,10 +16,12 @@ use relm4::gtk::prelude::*;
 use super::super::zoom_bar::{ZoomActions, ZoomBar, ZoomMode};
 use super::WorkspaceInput;
 use super::grid::{fit_column_width, fit_row_height, BASE_HEADER_HEIGHT, BASE_ROW_HEIGHT, GridHit, GridLayout, GridPainter, GridStyle, MAX_ZOOM, MIN_ZOOM, parse_hex_color, style_override};
-use crate::app_settings::{NullDisplayMode, TableMinimapMode, TableTextStylePreference};
+use crate::app_settings::{TableMinimapMode, TableTextStylePreference};
+use crate::formatting::FormatSettings;
+use super::CellFormats;
 use crate::state::{
     QueryResult, ReportSelection, TableSelectionMode, apply_table_selection, next_column_gutter_selection,
-    ClipboardCopyJob, next_select_all_target,
+    ClipboardCopyJob, CopyKind, next_select_all_target,
 };
 
 /// How much one Ctrl + wheel notch changes the zoom.
@@ -128,6 +130,7 @@ pub(crate) fn build_toolbar(report_title: &str) -> gtk::Box {
     let bar = ZoomBar::new(actions, zoom_state().mode);
     toolbar.append(bar.widget());
     ZOOM_BAR.with(|slot| *slot.borrow_mut() = Some(Rc::downgrade(&bar)));
+    crate::ui::toolbar_dividers::keep_dividers_single(&toolbar);
     // The controls live as long as the toolbar does.
     unsafe {
         toolbar.set_data("zoom-bar", bar);
@@ -167,8 +170,8 @@ pub(crate) fn set_freeze_header(enabled: bool) {
 }
 
 /// Copies the selection of the table that is showing; returns whether there was one to copy.
-pub(crate) fn copy_selection(formatted: bool) -> bool {
-    showing_view().is_some_and(|view| view.copy_selection(formatted))
+pub(crate) fn copy_selection(kind: CopyKind) -> bool {
+    showing_view().is_some_and(|view| view.copy_selection(kind))
 }
 
 fn copy_progress_text(done: usize, total: usize) -> String {
@@ -366,7 +369,7 @@ struct CanvasState {
 struct TableCanvas {
     state: RefCell<CanvasState>,
     result: Rc<QueryResult>,
-    null_display: NullDisplayMode,
+    formats: CellFormats,
     style: GridStyle,
     size_key: u64,
     scroller: gtk::ScrolledWindow,
@@ -398,7 +401,7 @@ struct CopyRun {
 /// Builds the table view for one query result.
 pub(super) fn build(
     query_result: &QueryResult,
-    null_display: NullDisplayMode,
+    formats: &FormatSettings,
     header_style: &TableTextStylePreference,
     body_style: &TableTextStylePreference,
     show_minimap: bool,
@@ -421,8 +424,9 @@ pub(super) fn build(
         return scroller.upcast();
     }
 
+    let cell_formats = CellFormats::new(query_result, formats);
     // Widths that fit the content, measured once at 100%. Zoom only multiplies them.
-    let fit_widths: Vec<f64> = super::measure_sampled_column_widths(&scroller, query_result, 100.0, null_display, body_style)
+    let fit_widths: Vec<f64> = super::measure_sampled_column_widths(&scroller, query_result, 100.0, &cell_formats, body_style)
         .into_iter()
         .map(f64::from)
         .collect();
@@ -505,7 +509,7 @@ pub(super) fn build(
             right_margin,
         }),
         result: Rc::new(query_result.clone()),
-        null_display,
+        formats: cell_formats,
         style,
         size_key,
         scroller: scroller.clone(),
@@ -542,12 +546,12 @@ pub(super) fn build(
     }
     canvas.install_pointer_input();
     canvas.install_keyboard_input();
-    // The table takes the keyboard when it appears, so copy and the zoom keys work at once.
+    // The table takes the keyboard when it appears, so copy and the zoom keys work at once. It does not take the keyboard
+    // from anything else in the window: a report is rebuilt while it runs, and that must not move focus out of the
+    // assistant's composer.
     spacer.connect_map(|spacer| {
         let spacer = spacer.clone();
-        glib::idle_add_local_once(move || {
-            let _ = spacer.grab_focus();
-        });
+        glib::idle_add_local_once(move || crate::ui::focus::take_keyboard_if_free(spacer.upcast_ref()));
     });
 
     let overlay = gtk::Overlay::new();
@@ -585,7 +589,7 @@ pub(super) fn build(
         let tiles = Rc::new(super::minimap::table_tiles(
             query_result,
             &canvas.state.borrow().fit_widths.iter().map(|width| width.round() as i32).collect::<Vec<_>>(),
-            null_display,
+            &canvas.formats,
         ));
         let minimap = super::minimap::build(
             minimap_mode,
@@ -658,7 +662,7 @@ impl TableCanvas {
         GridPainter {
             layout: &state.layout,
             result: &self.result,
-            null_display: self.null_display,
+            formats: &self.formats,
             selection: &state.selection,
             style: &style,
             freeze_header: state.freeze_header,
@@ -806,8 +810,12 @@ impl TableCanvas {
             let control = modifiers.contains(crate::platform::primary_modifier());
             match key {
                 Key::c | Key::C if control => {
-                    let formatted = modifiers.contains(gtk::gdk::ModifierType::SHIFT_MASK);
-                    if canvas.copy_selection(formatted) {
+                    let kind = if modifiers.contains(gtk::gdk::ModifierType::SHIFT_MASK) {
+                        CopyKind::WithFormatting
+                    } else {
+                        CopyKind::Plain
+                    };
+                    if canvas.copy_selection(kind) {
                         return glib::Propagation::Stop;
                     }
                     glib::Propagation::Proceed
@@ -1009,7 +1017,15 @@ impl TableCanvas {
 
     /// Tells assistive tools what is selected now.
     fn announce_selection(&self, selection: &[ReportSelection]) {
-        let name = |column: usize| self.result.columns.get(column).map_or_else(String::new, |c| c.name.clone());
+        // Only the AT-SPI and AccessKit backends implement announcements. GTK's fallback
+        // ("test") context leaves that hook empty, so announcing through it calls a null
+        // pointer and kills the process. That is what happens on Windows unless GTK was built
+        // with AccessKit, so announce only when a real backend is in use.
+        let backend_announces = self.spacer.at_context().type_().name() != "GtkTestATContext";
+        if !backend_announces {
+            return;
+        }
+        let name =|column: usize| self.result.columns.get(column).map_or_else(String::new, |c| c.name.clone());
         let text = match selection.last() {
             None => "Selection cleared".to_string(),
             Some(ReportSelection::All) => "Selected all data".to_string(),
@@ -1043,16 +1059,12 @@ impl TableCanvas {
     /// Starts copying the selection to the clipboard without blocking the window; returns
     /// whether there was anything to copy. A popup with the progress and a Cancel button shows
     /// if the copy takes longer than `COPY_PROGRESS_DELAY_MS`.
-    fn copy_selection(self: &Rc<Self>, formatted: bool) -> bool {
+    fn copy_selection(self: &Rc<Self>, kind: CopyKind) -> bool {
         if self.copying.borrow().is_some() {
             return true;
         }
         let selection = self.state.borrow().selection.clone();
-        let job = if formatted {
-            ClipboardCopyJob::new_with_formatting(&self.result, &selection)
-        } else {
-            ClipboardCopyJob::new(&self.result, &selection)
-        };
+        let job = ClipboardCopyJob::new(&self.result, &selection, kind, self.formats.formatters());
         let Some(mut job) = job else { return false };
         let run = Rc::new(CopyRun {
             cancelled: Cell::new(false),
@@ -1318,7 +1330,7 @@ impl TableCanvas {
             match hit {
                 // A column edge fits the column to its widest sampled content on one line.
                 GridHit::ColumnEdge { column, .. } => {
-                    let fit = fit_column_width(&self.result, self.null_display, &self.style, column)
+                    let fit = fit_column_width(&self.result, &self.formats, &self.style, column)
                         .or_else(|| state.fit_widths.get(column).copied());
                     if let Some(fit) = fit {
                         state.layout.set_base_column_width(column, fit);
@@ -1326,11 +1338,11 @@ impl TableCanvas {
                 }
                 // A row edge fits the rows to their text at the columns' current widths.
                 GridHit::RowEdge { .. } => {
-                    let fit = fit_row_height(&state.layout, &self.result, self.null_display, &self.style, false);
+                    let fit = fit_row_height(&state.layout, &self.result, &self.formats, &self.style, false);
                     state.layout.set_base_body_row_height(fit.unwrap_or(BASE_ROW_HEIGHT));
                 }
                 GridHit::HeaderEdge => {
-                    let fit = fit_row_height(&state.layout, &self.result, self.null_display, &self.style, true);
+                    let fit = fit_row_height(&state.layout, &self.result, &self.formats, &self.style, true);
                     state.layout.set_base_header_height(fit.unwrap_or(BASE_HEADER_HEIGHT));
                 }
                 _ => return,

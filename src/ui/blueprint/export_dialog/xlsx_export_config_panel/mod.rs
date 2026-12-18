@@ -13,6 +13,7 @@ use crate::app_settings::{ExportPanelSettings, ExportSettingValue};
 const KEY_AUTOFIT_COLUMNS: &str = "autofit_columns";
 const KEY_APPLY_FORMATTING: &str = "apply_basic_formatting";
 const KEY_INCLUDE_DATA_TYPES: &str = "include_data_types";
+const KEY_RAW_VALUES: &str = "raw_values";
 
 /// Returns the default keyed settings used by the XLSX panel.
 pub(crate) fn default_settings() -> ExportPanelSettings {
@@ -20,6 +21,7 @@ pub(crate) fn default_settings() -> ExportPanelSettings {
     settings.set(KEY_AUTOFIT_COLUMNS, ExportSettingValue::Bool(true));
     settings.set(KEY_APPLY_FORMATTING, ExportSettingValue::Bool(true));
     settings.set(KEY_INCLUDE_DATA_TYPES, ExportSettingValue::Bool(true));
+    settings.set(KEY_RAW_VALUES, ExportSettingValue::Bool(false));
     settings
 }
 
@@ -39,6 +41,8 @@ pub(crate) mod imp {
         pub formatting_switch: TemplateChild<gtk::Switch>,
         #[template_child]
         pub data_types_switch: TemplateChild<gtk::Switch>,
+        #[template_child]
+        pub raw_values_switch: TemplateChild<gtk::Switch>,
     }
 
     #[glib::object_subclass]
@@ -182,7 +186,19 @@ impl AkhXlsxExportConfigPanel {
             KEY_INCLUDE_DATA_TYPES,
             ExportSettingValue::Bool(self.data_types_enabled()),
         );
+        settings.set(
+            KEY_RAW_VALUES,
+            ExportSettingValue::Bool(self.raw_values_enabled()),
+        );
         settings
+    }
+
+    /// Returns whether saved settings ask for the raw, unformatted values.
+    pub(crate) fn raw_values_from_settings(settings: &ExportPanelSettings) -> bool {
+        settings
+            .get(KEY_RAW_VALUES)
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false)
     }
 
     /// Applies keyed settings to the XLSX panel controls.
@@ -199,7 +215,16 @@ impl AkhXlsxExportConfigPanel {
             .imp()
             .data_types_switch
             .set_active(self.bool_setting(settings, KEY_INCLUDE_DATA_TYPES, true));
+        self.content
+            .imp()
+            .raw_values_switch
+            .set_active(self.bool_setting(settings, KEY_RAW_VALUES, false));
         self.emit_validity_changed();
+    }
+
+    /// Returns whether the raw values switch is enabled.
+    pub(crate) fn raw_values_enabled(&self) -> bool {
+        self.content.imp().raw_values_switch.is_active()
     }
 
     /// Returns whether the auto-fit switch is enabled.
@@ -258,6 +283,15 @@ impl AkhXlsxExportConfigPanel {
             .data_types_switch
             .connect_active_notify(move |_| {
                 panel.emit_suffix_changed();
+                panel.emit_settings_changed();
+                panel.emit_validity_changed();
+            });
+
+        let panel = self.clone();
+        self.content
+            .imp()
+            .raw_values_switch
+            .connect_active_notify(move |_| {
                 panel.emit_settings_changed();
                 panel.emit_validity_changed();
             });

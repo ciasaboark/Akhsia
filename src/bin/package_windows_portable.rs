@@ -8,14 +8,15 @@ use std::process::{Command, ExitCode};
 mod windows_runtime;
 
 const RELEASE_BINARY: &str = "target/release/akhsia.exe";
+const THUMBNAIL_HANDLER: &str = "target/release/akhsia_thumbnail.dll";
+const UPDATER_BINARY: &str = "target/release/akhsia-updater.exe";
 const STAGE_DIR: &str = "dist/windows-portable/Akhsia";
-const UNINSTALL_INCLUDE: &str = "dist/windows-portable/uninstall-files.nsh";
 
-/// Builds and stages a Windows portable release directory.
+/// Builds and stages a Windows portable release directory, then writes it as a zip.
 ///
-/// `cargo-packager` 0.11 does not expose a portable zip/archive format for
-/// Windows. This helper keeps the first portable pipeline deterministic by
-/// producing the folder that will later be zipped or fed into an installer.
+/// The portable release is the zip (`dist/windows-portable/Akhsia-<version>-portable-x64.zip`). Its files sit at the root
+/// of the zip, which is what the updater unpacks into a staging folder. The folder stays in place beside it, because the
+/// cargo-packager installer (Packager.windows.toml) is built from that folder.
 fn main() -> ExitCode {
     match package_windows_portable() {
         Ok(()) => ExitCode::SUCCESS,
@@ -41,7 +42,8 @@ fn package_windows_portable() -> Result<(), String> {
     build.args(["build", "--release", "--bin", "akhsia"]);
     // Installed applications keep preferences in the user profile, since their
     // program directory may be read-only. Both distributions share resource staging.
-    if !env::args().any(|argument| argument == "--installed") {
+    let portable = !env::args().any(|argument| argument == "--installed");
+    if portable {
         build.args(["--features", "portable_config"]);
     }
     run_command(
@@ -49,8 +51,27 @@ fn package_windows_portable() -> Result<(), String> {
         "generate credits and build the Windows release binary",
     )?;
 
+    // The Explorer thumbnail handler is a separate DLL with no GTK, so it is built on its own.
+    run_command(
+        Command::new("cargo").args(["build", "--release", "-p", "akhsia-thumbnail-windows"]),
+        "build the Windows thumbnail handler",
+    )?;
+
+    if portable {
+        // The helper that swaps the program files during an update. Only the portable release uses it.
+        run_command(
+            Command::new("cargo").args(["build", "--release", "-p", "akhsia-updater", "--bin", "akhsia-updater"]),
+            "build the portable updater",
+        )?;
+    }
+
     reset_stage_dir(Path::new(STAGE_DIR))?;
     copy_file(RELEASE_BINARY, Path::new(STAGE_DIR).join("Akhsia.exe"))?;
+    // The installer registers the handler itself. A portable copy offers it as a switch in Preferences.
+    copy_file(THUMBNAIL_HANDLER, Path::new(STAGE_DIR).join("akhsia_thumbnail.dll"))?;
+    if portable {
+        copy_file(UPDATER_BINARY, Path::new(STAGE_DIR).join("akhsia-updater.exe"))?;
+    }
     copy_file("LICENSE.md", Path::new(STAGE_DIR).join("LICENSE.md"))?;
     copy_optional_runtime_files(Path::new(STAGE_DIR))?;
     stage_locale_catalogs(Path::new("target/locale"), Path::new(STAGE_DIR))?;
@@ -62,65 +83,65 @@ fn package_windows_portable() -> Result<(), String> {
         Path::new(STAGE_DIR),
         &PathBuf::from(system_root).join("System32"),
     )?;
-    write_uninstall_file_list(Path::new(STAGE_DIR), Path::new(UNINSTALL_INCLUDE))?;
 
     println!("Windows portable release staged at {STAGE_DIR}");
+    if portable {
+        let zip_path = PathBuf::from(format!(
+            "dist/windows-portable/Akhsia-{}-portable-x64.zip",
+            env!("CARGO_PKG_VERSION")
+        ));
+        write_portable_zip(Path::new(STAGE_DIR), &zip_path)?;
+        println!("Windows portable release written to {}", zip_path.display());
+    }
     Ok(())
 }
 
-/// Generates NSIS commands for removing only files that were part of the package.
-fn write_uninstall_file_list(stage_dir: &Path, include_path: &Path) -> Result<(), String> {
+/// Writes the staged files as a zip, with paths relative to the stage folder and forward slashes. The zip is written to a
+/// temporary name first, so an interrupted run never leaves a finished-looking but partial release.
+fn write_portable_zip(stage_dir: &Path, zip_path: &Path) -> Result<(), String> {
+    let temporary = zip_path.with_extension("zip.partial");
+    let file = fs::File::create(&temporary)
+        .map_err(|error| format!("unable to create {}: {error}", temporary.display()))?;
+    let mut writer = zip::ZipWriter::new(file);
+    let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
     let mut files = Vec::new();
-    let mut directories = Vec::new();
-    collect_stage_paths(stage_dir, stage_dir, &mut files, &mut directories)?;
+    collect_files(stage_dir, Path::new(""), &mut files)?;
     files.sort();
-    // Deepest directories first so each empty directory can be removed safely.
-    directories.sort_by_key(|path| std::cmp::Reverse(path.components().count()));
-    let mut contents = String::from("!macro AkhsiaDeleteInstalledFiles\n");
-    for path in files {
-        contents.push_str(&format!("  Delete \"$INSTDIR\\{}\"\n", nsis_relative(&path)));
+    for relative in &files {
+        let name = relative
+            .components()
+            .map(|part| part.as_os_str().to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("/");
+        writer
+            .start_file(name.as_str(), options)
+            .map_err(|error| format!("unable to add {name} to the zip: {error}"))?;
+        let mut source = fs::File::open(stage_dir.join(relative))
+            .map_err(|error| format!("unable to read {name}: {error}"))?;
+        std::io::copy(&mut source, &mut writer).map_err(|error| format!("unable to write {name}: {error}"))?;
     }
-    for path in directories {
-        contents.push_str(&format!("  RMDir \"$INSTDIR\\{}\"\n", nsis_relative(&path)));
-    }
-    contents.push_str("!macroend\n");
-    if let Some(parent) = include_path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|error| format!("unable to create {}: {error}", parent.display()))?;
-    }
-    fs::write(include_path, contents)
-        .map_err(|error| format!("unable to write {}: {error}", include_path.display()))
+    let file = writer.finish().map_err(|error| format!("unable to finish the zip: {error}"))?;
+    file.sync_all().map_err(|error| format!("unable to save the zip: {error}"))?;
+    drop(file);
+    fs::rename(&temporary, zip_path)
+        .map_err(|error| format!("unable to move the zip into place: {error}"))
 }
 
-/// Collects files and directories relative to the package root for the NSIS include.
-fn collect_stage_paths(
-    root: &Path,
-    current: &Path,
-    files: &mut Vec<PathBuf>,
-    directories: &mut Vec<PathBuf>,
-) -> Result<(), String> {
-    for entry in fs::read_dir(current)
-        .map_err(|error| format!("unable to read {}: {error}", current.display()))?
+/// Every file under `root`, relative to `root`.
+fn collect_files(root: &Path, relative: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {
+    for entry in fs::read_dir(root.join(relative))
+        .map_err(|error| format!("unable to read {}: {error}", root.display()))?
     {
-        let entry = entry.map_err(|error| error.to_string())?;
-        let path = entry.path();
-        let relative = path
-            .strip_prefix(root)
-            .map_err(|error| format!("package entry is outside its root: {error}"))?
-            .to_path_buf();
-        if entry.file_type().map_err(|error| error.to_string())?.is_dir() {
-            collect_stage_paths(root, &path, files, directories)?;
-            directories.push(relative);
-        } else if path.is_file() {
-            files.push(relative);
+        let entry = entry.map_err(|error| format!("unable to read an entry under {}: {error}", root.display()))?;
+        let child = relative.join(entry.file_name());
+        let file_type = entry.file_type().map_err(|error| format!("unable to inspect {}: {error}", child.display()))?;
+        if file_type.is_dir() {
+            collect_files(root, &child, files)?;
+        } else if file_type.is_file() {
+            files.push(child);
         }
     }
     Ok(())
-}
-
-/// Escapes NSIS variable markers in a quoted relative package path.
-fn nsis_relative(path: &Path) -> String {
-    path.to_string_lossy().replace('/', "\\").replace('$', "$$")
 }
 
 /// Stages Akhsia's generated catalogs where runtime locale discovery expects them.
@@ -281,6 +302,30 @@ mod tests {
         let root =
             env::temp_dir().join(format!("akhsia-missing-catalogs-{}", uuid::Uuid::new_v4()));
         assert!(stage_locale_catalogs(&root.join("missing"), &root.join("stage")).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The updater unpacks the zip into a folder that must look like the install: files at the root, with forward
+    /// slashes between folders, and the same bytes as the staged files.
+    #[test]
+    fn the_portable_zip_holds_the_stage_files_at_its_root() {
+        let root = env::temp_dir().join(format!("akhsia-portable-zip-{}", uuid::Uuid::new_v4()));
+        let stage = root.join("stage");
+        fs::create_dir_all(stage.join("locale/en_US/LC_MESSAGES")).unwrap();
+        fs::write(stage.join("Akhsia.exe"), b"program").unwrap();
+        fs::write(stage.join("locale/en_US/LC_MESSAGES/akhsia.mo"), b"catalog").unwrap();
+        let zip_path = root.join("release.zip");
+
+        write_portable_zip(&stage, &zip_path).expect("the zip should be written");
+
+        let mut archive = zip::ZipArchive::new(fs::File::open(&zip_path).unwrap()).unwrap();
+        let mut names: Vec<String> = archive.file_names().map(str::to_owned).collect();
+        names.sort();
+        assert_eq!(names, vec!["Akhsia.exe", "locale/en_US/LC_MESSAGES/akhsia.mo"]);
+        let mut contents = String::new();
+        std::io::Read::read_to_string(&mut archive.by_name("Akhsia.exe").unwrap(), &mut contents).unwrap();
+        assert_eq!(contents, "program");
+        assert!(!zip_path.with_extension("zip.partial").exists());
         fs::remove_dir_all(root).unwrap();
     }
 }

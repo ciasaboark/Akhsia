@@ -357,9 +357,9 @@ pub(super) fn parse_time_format(format: &str) -> Result<(Vec<TimeFormatToken>, H
         }
     }
 
-    if hour_12_count + hour_24_count != 1 || minute_count != 1 || second_count != 1 {
+    if hour_12_count + hour_24_count != 1 || minute_count != 1 || second_count > 1 {
         return Err(String::from(
-            "Time format must contain exactly one hour, minute, and second block.",
+            "Time format must contain exactly one hour and minute block, and at most one second block.",
         ));
     }
     if hour_12_count == 1 && hour_24_count == 1 {
@@ -609,7 +609,7 @@ mod tests {
         for format in [
             "hh:mm:mm aa",
             "HH:hh:mm",
-            "HH:mm",
+            "HH:ss",
             "HHH:mm:ss",
             "HH:mmm:ss",
             "h:mm:ss",

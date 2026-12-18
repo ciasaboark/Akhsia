@@ -59,6 +59,7 @@ impl AkhPdfExportConfigPanel {
 
         let options = gtk::Box::new(gtk::Orientation::Vertical, 10);
         options.set_margin_top(8);
+        options.set_vexpand(true);
         stack.add_named(&options, Some("options"));
         widget.append(&stack);
 

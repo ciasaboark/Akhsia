@@ -92,6 +92,7 @@ mod tests {
         // Create a plan with one page
         let plan = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPlanV1 {
             report_title: "Test".to_string(),
+            document_info: Default::default(),
             assets: Default::default(),
             attachments: Default::default(),
             report_file_path: None,
@@ -127,6 +128,7 @@ page_set_name: String::new(),
         // Create a plan with one page
         let plan = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPlanV1 {
             report_title: "Test".to_string(),
+            document_info: Default::default(),
             assets: Default::default(),
             attachments: Default::default(),
             report_file_path: None,
@@ -181,6 +183,7 @@ page_set_name: String::new(),
         // Create a plan with one widget
         let plan = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPlanV1 {
             report_title: "Test".to_string(),
+            document_info: Default::default(),
             assets: Default::default(),
             attachments: Default::default(),
             report_file_path: None,
@@ -242,6 +245,7 @@ page_set_name: String::new(),
         // Create a plan with a simple text-frame widget
         let mut plan = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPlanV1 {
             report_title: "Test".to_string(),
+            document_info: Default::default(),
             assets: Default::default(),
             attachments: Default::default(),
             report_file_path: None,
@@ -298,6 +302,7 @@ page_set_name: String::new(),
         // Create a plan with a query-table widget that has overflow
         let mut plan = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPlanV1 {
             report_title: "Test".to_string(),
+            document_info: Default::default(),
             assets: Default::default(),
             attachments: Default::default(),
             report_file_path: None,
@@ -409,18 +414,9 @@ format: Default::default(),
         // Create query result
         let query_result = crate::state::QueryResult {
             columns: vec![
-                crate::state::ResultColumn {
-                    name: "field1".to_string(),
-                    source: None,
-                },
-                crate::state::ResultColumn {
-                    name: "field2".to_string(),
-                    source: None,
-                },
-                crate::state::ResultColumn {
-                    name: "field3".to_string(),
-                    source: None,
-                },
+                crate::state::ResultColumn::new("field1".to_string(), None),
+                crate::state::ResultColumn::new("field2".to_string(), None),
+                crate::state::ResultColumn::new("field3".to_string(), None),
             ],
             rows,
             row_count: 6,
@@ -491,6 +487,7 @@ page_set_name: String::new(),
         // Create a plan with a query-table widget that has multiple pages
         let mut plan = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPlanV1 {
             report_title: "Test".to_string(),
+            document_info: Default::default(),
             assets: Default::default(),
             attachments: Default::default(),
             report_file_path: None,
@@ -602,18 +599,9 @@ format: Default::default(),
         // Create query result
         let query_result = crate::state::QueryResult {
             columns: vec![
-                crate::state::ResultColumn {
-                    name: "field1".to_string(),
-                    source: None,
-                },
-                crate::state::ResultColumn {
-                    name: "field2".to_string(),
-                    source: None,
-                },
-                crate::state::ResultColumn {
-                    name: "field3".to_string(),
-                    source: None,
-                },
+                crate::state::ResultColumn::new("field1".to_string(), None),
+                crate::state::ResultColumn::new("field2".to_string(), None),
+                crate::state::ResultColumn::new("field3".to_string(), None),
             ],
             rows,
             row_count: 6,
@@ -721,6 +709,7 @@ page_set_name: String::new(),
         // Create a minimal plan and context for testing
         let plan = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPlanV1 {
             report_title: "Test".to_string(),
+            document_info: Default::default(),
             assets: crate::state::ReportAssetsV1::default(),
             attachments: crate::state::ReportAttachmentsV1::default(),
             report_file_path: None,
@@ -824,6 +813,7 @@ page_set_name: String::new(),
         // Create a minimal plan and context for testing
         let plan = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPlanV1 {
             report_title: "Test".to_string(),
+            document_info: Default::default(),
             assets: crate::state::ReportAssetsV1::default(),
             attachments: crate::state::ReportAttachmentsV1::default(),
             report_file_path: None,
@@ -911,6 +901,7 @@ header_height:  crate::state::DEFAULT_TABLE_HEADER_HEIGHT_POINTS, row_height: cr
         // Create a minimal plan and context for testing
         let plan = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPlanV1 {
             report_title: "Test".to_string(),
+            document_info: Default::default(),
             assets: crate::state::ReportAssetsV1::default(),
             attachments: crate::state::ReportAttachmentsV1::default(),
             report_file_path: None,
@@ -988,6 +979,7 @@ page_set_name: String::new(),
         // Create a plan with multiple pages
         let plan = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPlanV1 {
             report_title: "Test".to_string(),
+            document_info: Default::default(),
             assets: crate::state::ReportAssetsV1::default(),
             attachments: crate::state::ReportAttachmentsV1::default(),
             report_file_path: None,
@@ -1098,6 +1090,7 @@ page_set_name: String::new(),
         // Create a plan with widgets that have the same z_index
         let plan = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPlanV1 {
             report_title: "Test".to_string(),
+            document_info: Default::default(),
             assets: crate::state::ReportAssetsV1::default(),
             attachments: crate::state::ReportAttachmentsV1::default(),
             report_file_path: None,
@@ -1219,6 +1212,7 @@ page_set_name: String::new(),
         // Create a plan with one page
         let plan = crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPlanV1 {
             report_title: "Test".to_string(),
+            document_info: Default::default(),
             assets: crate::state::ReportAssetsV1::default(),
             attachments: crate::state::ReportAttachmentsV1::default(),
             report_file_path: None,
@@ -1307,6 +1301,7 @@ page_set_name: String::new(),
         fn sample_plan_with_continuation() -> PageRenderPlanV1 {
             PageRenderPlanV1 {
                 report_title: "Test Report".to_string(),
+                document_info: Default::default(),
                 assets: Default::default(),
                 attachments: Default::default(),
                 report_file_path: None,
@@ -1448,6 +1443,7 @@ page_set_name: String::new(),
         fn sample_context() -> PageRenderContextV1 {
             let plan = PageRenderPlanV1 {
                 report_title: "Test Report".to_string(),
+                document_info: Default::default(),
                 assets: Default::default(),
                 attachments: Default::default(),
                 report_file_path: None,
@@ -1476,6 +1472,7 @@ page_set_name: String::new(),
         fn sample_continuation_context() -> PageRenderContextV1 {
             let plan = PageRenderPlanV1 {
                 report_title: "Test Report".to_string(),
+                document_info: Default::default(),
                 assets: Default::default(),
                 attachments: Default::default(),
                 report_file_path: None,
@@ -1651,6 +1648,7 @@ page_set_name: String::new(),
         fn sample_context() -> PageRenderContextV1 {
             let plan = PageRenderPlanV1 {
                 report_title: "Test Report".to_string(),
+                document_info: Default::default(),
                 assets: Default::default(),
                 attachments: Default::default(),
                 report_file_path: None,
@@ -1699,6 +1697,7 @@ page_set_name: String::new(),
         fn renderer_contract_regression_suite_keeps_primary_and_continuation_targets_stable() {
             let plan = PageRenderPlanV1 {
                 report_title: "Test".to_string(),
+                document_info: Default::default(),
                 assets: Default::default(),
                 attachments: Default::default(),
                 report_file_path: None,
@@ -1781,6 +1780,7 @@ page_set_name: String::new(),
         fn renderer_contract_regression_suite_keeps_orchestration_backend_neutral() {
             let plan = PageRenderPlanV1 {
                 report_title: "Test".to_string(),
+                document_info: Default::default(),
                 assets: Default::default(),
                 attachments: Default::default(),
                 report_file_path: None,
@@ -1900,6 +1900,7 @@ page_set_name: String::new(),
             };
             let plan = PageRenderPlanV1 {
                 report_title: "Test".to_string(),
+                document_info: Default::default(),
                 assets: Default::default(),
                 attachments: Default::default(),
                 report_file_path: None,
@@ -2017,6 +2018,7 @@ page_set_name: String::new(),
             };
             let mut plan = PageRenderPlanV1 {
                 report_title: "Test".to_string(),
+                document_info: Default::default(),
                 assets: Default::default(),
                 attachments: Default::default(),
                 report_file_path: None,
@@ -2105,10 +2107,7 @@ format: Default::default(),
             plan.query_results_by_query_id.insert(
                 "f8dff525-e885-5d89-b8ee-857eb88dffda".to_string(),
                 crate::state::QueryResult {
-                    columns: vec![crate::state::ResultColumn {
-                        name: "field1".to_string(),
-                        source: None,
-                    }],
+                    columns: vec![crate::state::ResultColumn::new("field1".to_string(), None)],
                     rows: vec![crate::state::ResultRow {
                         values: vec![crate::state::ResultCell::value("test".to_string())],
                     }],
@@ -2182,6 +2181,7 @@ format: Default::default(),
             };
             let mut plan = PageRenderPlanV1 {
                 report_title: "Test".to_string(),
+                document_info: Default::default(),
                 assets: Default::default(),
                 attachments: Default::default(),
                 report_file_path: None,
@@ -2294,10 +2294,7 @@ format: Default::default(),
             plan.query_results_by_query_id.insert(
                 "f8dff525-e885-5d89-b8ee-857eb88dffda".to_string(),
                 crate::state::QueryResult {
-                    columns: vec![crate::state::ResultColumn {
-                        name: "field1".to_string(),
-                        source: None,
-                    }],
+                    columns: vec![crate::state::ResultColumn::new("field1".to_string(), None)],
                     rows: vec![crate::state::ResultRow {
                         values: vec![crate::state::ResultCell::value("test".to_string())],
                     }],
@@ -2385,6 +2382,7 @@ format: Default::default(),
         fn sample_parity_plan() -> PageRenderPlanV1 {
             PageRenderPlanV1 {
                 report_title: "Parity Report".to_string(),
+                document_info: Default::default(),
                 assets: Default::default(),
                 attachments: Default::default(),
                 report_file_path: None,

@@ -1,0 +1,14 @@
+# A developer tool, not part of the application: it prints the option tables of the `charts-rs`
+# crate as JSON, by compiling the library's own `schema.rs`. See README.md.
+[package]
+name = "chart-schema"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Keep this tool out of the application's build.
+[workspace]

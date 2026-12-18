@@ -39,7 +39,9 @@ pub(crate) fn build_default_page_layout_for_query_with_uuid(
         ),
         PageObjectKindV1::TextFrame(title_frame),
     ));
-    let mut date_frame = CurrentDateObjectV1::new(Some("%Y-%m-%d %H:%M".to_string()));
+    let mut date_frame = CurrentDateObjectV1::new(Some(
+        crate::formatting::moment::DEFAULT_CURRENT_DATE_PATTERN.to_string(),
+    ));
     date_frame.style = TextStyleV1 {
         font_size: LengthV1::points(10.0),
         alignment: TextAlignmentV1::Right,
@@ -217,7 +219,10 @@ mod tests {
         }
         match &layout.objects[1].kind {
             PageObjectKindV1::CurrentDate(date) => {
-                assert_eq!(date.format.as_deref(), Some("%Y-%m-%d %H:%M"));
+                assert_eq!(
+                    date.format.as_deref(),
+                    Some(crate::formatting::moment::DEFAULT_CURRENT_DATE_PATTERN)
+                );
             }
             _ => panic!("expected second object to be a current date object"),
         }

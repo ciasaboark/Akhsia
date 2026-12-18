@@ -72,6 +72,7 @@ pub(crate) fn split_date_time_format(format: &str) -> Result<DateTimeFormatParts
     validate_time_format(&time_format)?;
     Ok(DateTimeFormatParts {
         date_format,
+        separator: format[separator_start..time_start].to_string(),
         time_format,
     })
 }
@@ -79,6 +80,8 @@ pub(crate) fn split_date_time_format(format: &str) -> Result<DateTimeFormatParts
 /// Stores validated date-time format pieces.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DateTimeFormatParts {
+    /// Literal text separating date and time, preserved during scheduled resolution.
+    pub(crate) separator: String,
     /// Date portion of the date-time format.
     pub(crate) date_format: String,
     /// Time portion of the date-time format.

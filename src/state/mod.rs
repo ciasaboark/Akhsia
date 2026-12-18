@@ -1,6 +1,6 @@
 mod app_state;
+mod chart;
 pub(crate) mod conditional_formatting;
-pub(crate) mod column_format;
 mod connection_profile;
 mod connection_runtime_state;
 pub(crate) mod default_page_report;
@@ -8,6 +8,7 @@ mod edit_history;
 mod execution_state;
 mod open_report_state;
 pub(crate) mod page_number_text;
+pub(crate) mod page_thumbnail;
 mod query_result;
 pub(crate) mod query_table_column_matching;
 mod report_definition;
@@ -22,6 +23,10 @@ pub(crate) mod widget_config;
 pub(crate) mod value_formatting;
 
 pub(crate) use app_state::AppState;
+pub(crate) use chart::{
+    BLANK_VALUE, ChartComponentV1, ChartEntryV1, ChartFamilyV1, ChartFilterV1, ChartObjectV1, ChartRankV1, ChartRoleV1, ChartSeriesV1, ChartSliceOrderV1, ChartSummaryV1, ChartTypeV1, ChartYAxisV1, ROLE_CATEGORIES,
+    ROLE_LABELS, ROLE_ROWS, ROLE_SIZE, ROLE_SPLIT_BY, ROLE_TOTAL, ROLE_VALUES, STYLE_X_PREFIX, STYLE_X_SUFFIX, STYLE_Y_PREFIX, STYLE_Y_SUFFIX, FilterModeV1, FilterRuleV1, FilterRulesV1, TextOpV1, NumberOpV1, DateOpV1, TimeOpV1, RoleColumnV1, SERIES_PALETTE, SeriesLimitV1,
+};
 pub(crate) use connection_profile::{
     ConnectionFieldValue, ConnectionProfile, ConnectionSchema, ConnectionSchemaSource,
     ConnectionType,
@@ -62,6 +67,6 @@ pub(crate) use report_prompt::{
 pub(crate) use report_selection::{
     ReportSelection, TableSelectionMode, apply_table_selection, column_is_selected,
     data_cell_is_selected, header_cell_is_selected, next_column_gutter_selection,
-    ClipboardCopyJob, next_select_all_target, row_is_selected, selection_to_clipboard_text,
+    ClipboardCopyJob, CopyKind, next_select_all_target, row_is_selected, selection_to_clipboard_text,
 };
 pub(crate) use ui_state::UiState;

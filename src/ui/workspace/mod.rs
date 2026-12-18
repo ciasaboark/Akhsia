@@ -22,7 +22,8 @@ pub(crate) use common::{ReportViewActionState, ReportViewCapabilities};
 
 use super::ShellCommand;
 use super::new_report_dialog::unsafe_sql_statement_names;
-use crate::app_settings::{NullDisplayMode, TableMinimapMode, TableTextStylePreference};
+use crate::app_settings::{TableMinimapMode, TableTextStylePreference};
+use crate::formatting::FormatSettings;
 use crate::query_execution::QueryExecutionBatchViewModelV1;
 use crate::state::{
     AppState, ExecutionErrorAction, ExecutionState, PageLayoutV1, QueryResult, ReportAssetsV1,
@@ -86,8 +87,6 @@ pub(crate) fn action_state_for_state(state: &AppState) -> ReportViewActionState 
 
 /// Maximum dimension used for in-memory report previews.
 const REPORT_PREVIEW_MAX_DIMENSION_PX: i32 = 512;
-/// Maximum dimension used for PNG previews embedded into report files.
-const REPORT_PREVIEW_DISK_MAX_DIMENSION_PX: i32 = 256;
 /// Re-captures the visible report viewport often enough for preview switching UIs.
 const REPORT_PREVIEW_CAPTURE_INTERVAL_MS: u64 = 2_000;
 /// Short delay that lets GTK finish drawing a rebuilt report before snapshotting it.
@@ -116,7 +115,7 @@ pub(crate) struct WorkspaceHostComponent {
     input_sender: relm4::Sender<WorkspaceInput>,
     rendered_report_id: Option<u64>,
     rendered_report_layout: Option<ReportLayout>,
-    rendered_null_display: Option<NullDisplayMode>,
+    rendered_formats: Option<FormatSettings>,
     rendered_show_table_minimap: Option<bool>,
     rendered_table_minimap_mode: Option<TableMinimapMode>,
     rendered_table_minimap_show_diff: Option<bool>,
@@ -126,6 +125,8 @@ pub(crate) struct WorkspaceHostComponent {
     /// What the report's own settings put on screen: its title, and each query's name, UUID and
     /// database name. A change rebuilds the view so widgets that show them stay current.
     rendered_report_texts: Option<ReportTexts>,
+    /// The count of changes made to the shown report from outside its view, such as by the assistant.
+    rendered_outside_revision: u64,
     /// Which static overlay card is on screen. A card that has not changed is left alone, so it
     /// is not rebuilt, and so does not flicker or lose its "Show more" state, on every update.
     rendered_overlay_card: Option<OverlayCardKey>,
@@ -145,6 +146,8 @@ pub(crate) struct WorkspaceHostComponent {
 pub(crate) enum WorkspaceInput {
     /// Replaces the rendered workspace snapshot with the latest application state.
     SyncState(AppState),
+    /// Opens the window that shows the active report's pictures.
+    ShowReportAttachments,
     /// Requests a retry of the active report query after an inline failure.
     RetryActiveReport,
     /// Cancels the active in-flight refresh.
@@ -314,7 +317,7 @@ impl SimpleComponent for WorkspaceHostComponent {
             input_sender: sender.input_sender().clone(),
             rendered_report_id: None,
             rendered_report_layout: None,
-            rendered_null_display: None,
+            rendered_formats: None,
             rendered_show_table_minimap: None,
             rendered_table_minimap_mode: None,
             rendered_table_minimap_show_diff: None,
@@ -322,6 +325,7 @@ impl SimpleComponent for WorkspaceHostComponent {
             rendered_header_style: None,
             rendered_body_style: None,
             rendered_report_texts: None,
+            rendered_outside_revision: 0,
             rendered_overlay_card: None,
             rendered_active_query_index: None,
             rendered_query_results: Vec::new(),
@@ -353,6 +357,9 @@ impl SimpleComponent for WorkspaceHostComponent {
     /// Replaces the workspace snapshot when application state changes.
     fn update(&mut self, message: Self::Input, sender: ComponentSender<Self>) {
         match message {
+            WorkspaceInput::ShowReportAttachments => {
+                self.show_report_attachments(&sender);
+            }
             WorkspaceInput::SyncState(state) => {
                 self.state = state;
                 self.refresh_view();
@@ -512,6 +519,60 @@ impl SimpleComponent for WorkspaceHostComponent {
 }
 
 impl WorkspaceHostComponent {
+    /// Opens the report attachments window for the active report. Its changes go back through the workspace, so they
+    /// are saved with the report like any other page edit.
+    fn show_report_attachments(&self, sender: &ComponentSender<Self>) {
+        let Some(report) = self.state.active_report() else {
+            return;
+        };
+        let report_id = report.id;
+        let report_file_path = report.file_path().map(Path::to_path_buf);
+        let mut embedded_uses: std::collections::BTreeMap<String, Vec<String>> = std::collections::BTreeMap::new();
+        let mut linked: Vec<crate::ui::report_attachments_window::LinkedPicture> = Vec::new();
+        if let Some(layout) = report.report.page_layout.as_ref() {
+            for object in &layout.objects {
+                let crate::state::PageObjectKindV1::ImageFrame(frame) = &object.kind else {
+                    continue;
+                };
+                let page_name = layout
+                    .page_definitions
+                    .iter()
+                    .find(|page| page.id == object.page_id)
+                    .map(|page| page.name.clone())
+                    .unwrap_or_else(|| object.page_id.clone());
+                let used_by = format!("{} on page set {page_name}", object.id);
+                match &frame.source {
+                    crate::state::ImageSourceV1::Embedded { attachment_hash } => {
+                        embedded_uses.entry(attachment_hash.clone()).or_default().push(used_by);
+                    }
+                    crate::state::ImageSourceV1::Linked { path } => {
+                        let label = crate::image_support::get_image_display_path(path, report_file_path.as_deref());
+                        match linked.iter_mut().find(|known| known.label == label) {
+                            Some(known) => known.used_by.push(used_by),
+                            None => linked.push(crate::ui::report_attachments_window::LinkedPicture {
+                                source: frame.source.clone(),
+                                label,
+                                used_by: vec![used_by],
+                            }),
+                        }
+                    }
+                }
+            }
+        }
+        let view = crate::ui::report_attachments_window::AttachmentsView {
+            attachments: report.report.attachments.clone(),
+            embedded_uses,
+            linked,
+            report_file_path,
+        };
+        let parent = relm4::main_application().active_window();
+        let input_sender = sender.input_sender().clone();
+        let on_change: std::rc::Rc<dyn Fn(crate::state::ReportAttachmentsV1)> = std::rc::Rc::new(move |attachments| {
+            input_sender.emit(WorkspaceInput::PageAttachmentsChanged { report_id, attachments });
+        });
+        crate::ui::report_attachments_window::present(parent.as_ref(), view, on_change);
+    }
+
     /// Rebuilds the active workspace presentation from the latest application state.
     fn refresh_view(&mut self) {
         // The alternating row background is a preference; the tables redraw when it changes.
@@ -576,7 +637,7 @@ impl WorkspaceHostComponent {
         let Some(active_report) = active_report else {
             self.rendered_report_id = None;
             self.rendered_report_layout = None;
-            self.rendered_null_display = None;
+            self.rendered_formats = None;
             self.rendered_show_table_minimap = None;
             self.rendered_table_minimap_mode = None;
             self.rendered_table_minimap_show_diff = None;
@@ -619,7 +680,7 @@ impl WorkspaceHostComponent {
             query_entries.iter().map(|query| query.query_uuid).collect();
         let content = build_active_report_widget(
             active_report.report.layout,
-            self.state.view_table_null_display(),
+            self.state.view_formats(),
             self.state.view_table_show_minimap(),
             self.state.view_table_minimap_mode(),
             self.state.view_table_minimap_show_diff(),
@@ -642,7 +703,7 @@ impl WorkspaceHostComponent {
         self.active_report_host.append(&content.widget);
         self.rendered_report_id = Some(active_report.id);
         self.rendered_report_layout = Some(active_report.report.layout);
-        self.rendered_null_display = Some(self.state.view_table_null_display());
+        self.rendered_formats = Some(self.state.view_formats().clone());
         self.rendered_show_table_minimap = Some(self.state.view_table_show_minimap());
         self.rendered_table_minimap_mode = Some(self.state.view_table_minimap_mode());
         self.rendered_table_minimap_show_diff = Some(self.state.view_table_minimap_show_diff());
@@ -651,6 +712,7 @@ impl WorkspaceHostComponent {
         self.rendered_header_style = Some(self.state.view_table_header_style());
         self.rendered_body_style = Some(self.state.view_table_body_style());
         self.rendered_report_texts = Some(ReportTexts::of(&self.state, active_report));
+        self.rendered_outside_revision = active_report.outside_revision;
         self.rendered_active_query_index = Some(active_report.active_query_index);
         self.rendered_query_results = table_query_result_arcs(active_report);
         self.rendered_query_stack = content.query_stack;
@@ -673,7 +735,7 @@ impl WorkspaceHostComponent {
             return true;
         }
 
-        if self.rendered_null_display != Some(self.state.view_table_null_display()) {
+        if self.rendered_formats.as_ref() != Some(self.state.view_formats()) {
             return true;
         }
 
@@ -706,6 +768,17 @@ impl WorkspaceHostComponent {
 
         if self.rendered_report_texts.as_ref() != Some(&ReportTexts::of(&self.state, active_report)) {
             return true;
+        }
+
+        if self.rendered_outside_revision != active_report.outside_revision {
+            return true;
+        }
+
+        // Results arrive one query at a time while a batch runs. The pages are built once, when the batch is done, so
+        // that the tables are not rebuilt (and do not take the keyboard) after each query. The results still differ from
+        // the rendered ones afterwards, so that rebuild picks up everything.
+        if active_overlay_batch_view_model(&self.state).is_some() {
+            return false;
         }
 
         let next_results = table_query_result_arcs(active_report);
@@ -860,17 +933,10 @@ impl WorkspaceHostComponent {
             source_height,
             REPORT_PREVIEW_MAX_DIMENSION_PX,
         )?;
-        let disk_preview_size = scaled_preview_dimensions(
-            source_width,
-            source_height,
-            REPORT_PREVIEW_DISK_MAX_DIMENSION_PX,
-        )?;
         let native = report_viewport.native()?;
         let renderer = native.renderer()?;
         let paintable = gtk::WidgetPaintable::new(Some(&report_viewport));
         let texture = render_paintable_to_texture(&renderer, &paintable, preview_size)?;
-        let disk_texture = render_paintable_to_texture(&renderer, &paintable, disk_preview_size)?;
-        let disk_png = disk_texture.save_to_png_bytes().as_ref().to_vec();
 
         Some((
             active_report.id,
@@ -878,10 +944,7 @@ impl WorkspaceHostComponent {
                 texture,
                 width: preview_size.width,
                 height: preview_size.height,
-                disk_width: disk_preview_size.width,
-                disk_height: disk_preview_size.height,
                 captured_at: SystemTime::now(),
-                disk_png,
             },
         ))
     }
@@ -1269,7 +1332,7 @@ impl ReportTexts {
 
 fn build_active_report_widget(
     layout: ReportLayout,
-    null_display: NullDisplayMode,
+    formats: &FormatSettings,
     show_table_minimap: bool,
     table_minimap_mode: TableMinimapMode,
     table_minimap_show_diff: bool,
@@ -1296,7 +1359,7 @@ fn build_active_report_widget(
             let query_stack = build_table_query_stack(
                 query_views,
                 active_query_index,
-                null_display,
+                formats,
                 header_style,
                 body_style,
                 show_table_minimap,
@@ -1346,7 +1409,7 @@ fn build_active_report_widget(
 fn build_table_query_stack(
     query_views: &[TableQueryView<'_>],
     active_query_index: usize,
-    null_display: NullDisplayMode,
+    formats: &FormatSettings,
     header_style: &TableTextStylePreference,
     body_style: &TableTextStylePreference,
     show_table_minimap: bool,
@@ -1379,7 +1442,7 @@ fn build_table_query_stack(
         let child = match query_view.result {
             Some(query_result) => table::build_result_widget(
                 query_result,
-                null_display,
+                formats,
                 header_style,
                 body_style,
                 show_table_minimap,
@@ -1438,22 +1501,9 @@ fn build_table_query_tab_widget(
     }
 }
 
-/// Refreshes which tab button receives the active-tab CSS class.
+/// Refreshes which tab is shown as the selected one.
 fn refresh_query_tab_bar_active_state(tab_bar: &gtk::Box, active_query_index: usize) {
-    let mut child = tab_bar.first_child();
-    let mut index = 0usize;
-
-    while let Some(widget) = child {
-        child = widget.next_sibling();
-        if let Ok(button) = widget.downcast::<gtk::Button>() {
-            if index == active_query_index {
-                button.add_css_class("active-query-tab");
-            } else {
-                button.remove_css_class("active-query-tab");
-            }
-            index += 1;
-        }
-    }
+    table::select_query_tab(tab_bar, active_query_index);
 }
 
 /// The artwork for the Add Connection tile of the landing screen.
@@ -1594,20 +1644,27 @@ fn install_workspace_css(display: &gtk::gdk::Display) {
         }
 
         box.table-query-tab-bar {
-            padding: 4px 8px 0 8px;
+            padding: 0;
             border-top: 1px solid alpha(@theme_fg_color, 0.16);
             background-color: @theme_bg_color;
         }
 
-        button.table-query-tab {
-            border-radius: 0;
-            padding: 4px 12px;
+        /* Shading over the ends of a tab strip that has tabs beyond them. */
+        box.akh-tab-fade {
+            opacity: 0;
+            transition: opacity 150ms ease-out;
         }
 
-        button.table-query-tab.active-query-tab {
-            background-image: none;
-            background-color: alpha(@accent_color, 0.20);
-            box-shadow: inset 0 -2px @accent_color;
+        box.akh-tab-fade.shown {
+            opacity: 1;
+        }
+
+        box.akh-tab-fade.left {
+            background-image: linear-gradient(to right, alpha(@theme_fg_color, 0.18), alpha(@theme_fg_color, 0));
+        }
+
+        box.akh-tab-fade.right {
+            background-image: linear-gradient(to left, alpha(@theme_fg_color, 0.18), alpha(@theme_fg_color, 0));
         }
 
         box.page-layout-root,
@@ -1688,6 +1745,12 @@ fn install_workspace_css(display: &gtk::gdk::Display) {
 
         button.page-set-corner-action.destructive-action {
             color: @error_color;
+        }
+
+        box.page-set-thumbnail-placeholder {
+            background-color: white;
+            border: 1px solid alpha(black, 0.18);
+            box-shadow: 0 1px 3px alpha(black, 0.2);
         }
 
         drawingarea.page-layout-thumbnail {
@@ -1772,12 +1835,10 @@ fn install_workspace_css(display: &gtk::gdk::Display) {
             color: @error_color;
         }
 
-        box.page-layout-details {
-            padding: 14px;
-            border-radius: 8px;
-            border: 1px solid alpha(@theme_fg_color, 0.14);
-            background-image: none;
-            background-color: @theme_bg_color;
+        /* A side panel, not a card: it fills the height of the view and sits flush against the edge
+           of the window; the divider beside it is the only border. */
+        box.page-layout-side-panel {
+            background-color: @window_bg_color;
         }
         ",
     );
@@ -2148,18 +2209,12 @@ mod tests {
     fn query_result_updates_return_changed_query_names_in_order() {
         let query_names = vec!["Sales".to_string(), "Inventory".to_string()];
         let existing = Arc::new(QueryResult {
-            columns: vec![ResultColumn {
-                name: "amount".to_string(),
-                source: None,
-            }],
+            columns: vec![ResultColumn::new("amount".to_string(), None)],
             rows: Vec::new(),
             row_count: 0,
         });
         let next = Arc::new(QueryResult {
-            columns: vec![ResultColumn {
-                name: "amount".to_string(),
-                source: None,
-            }],
+            columns: vec![ResultColumn::new("amount".to_string(), None)],
             rows: Vec::new(),
             row_count: 0,
         });
@@ -2179,10 +2234,7 @@ mod tests {
     fn query_result_updates_skip_unchanged_inputs() {
         let query_names = vec!["Sales".to_string()];
         let result = Arc::new(QueryResult {
-            columns: vec![ResultColumn {
-                name: "amount".to_string(),
-                source: None,
-            }],
+            columns: vec![ResultColumn::new("amount".to_string(), None)],
             rows: Vec::new(),
             row_count: 0,
         });

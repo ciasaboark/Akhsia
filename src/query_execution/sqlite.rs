@@ -1,12 +1,13 @@
 use std::sync::mpsc;
 
 use rusqlite::types::{Value, ValueRef};
-use rusqlite::{Connection, OpenFlags, params_from_iter};
+use rusqlite::{Connection, InterruptHandle, OpenFlags, Statement, params_from_iter};
 
 use super::ReportExecutionEvent;
 use super::ReportExecutionUpdate;
 use super::{QueryExecutionFailurePolicyV1, QueryParameter};
 use crate::sql_completion::{SqlMetadata, SqlSchemaMetadata, SqlTableMetadata};
+use crate::formatting::DataKind;
 use crate::state::{ConnectionProfile, ResultCell, ResultColumn, ResultRow};
 
 const SQLITE_ROW_CHUNK_SIZE: usize = 100;
@@ -87,10 +88,7 @@ pub(super) fn execute_query_on_connection(
     let columns = statement
         .column_names()
         .iter()
-        .map(|name| ResultColumn {
-            name: (*name).to_string(),
-            source: None,
-        })
+        .map(|name| ResultColumn::new((*name).to_string(), None))
         .collect::<Vec<_>>();
     let mut columns = columns;
     super::select_sources::annotate_result_columns(&mut columns, &query.sql);
@@ -104,6 +102,9 @@ pub(super) fn execute_query_on_connection(
         })
         .collect();
     super::select_sources::apply_origins(&mut columns, &origins);
+    for (column, declared) in columns.iter_mut().zip(statement.columns()) {
+        column.kind = data_kind_from_declared_type(declared.decl_type());
+    }
 
     let _ = sender.send(ReportExecutionEvent {
         report_id,
@@ -125,6 +126,57 @@ pub(super) fn execute_query_on_connection(
         return Ok(0);
     }
 
+    // Only a query that changes nothing is stopped part way. A write that has started is left to finish.
+    let interrupt = statement.readonly().then(|| connection.get_interrupt_handle());
+    let result = interrupting_when_cancelled(interrupt, approval, || {
+        send_rows(&mut statement, &sqlite_params, columns.len(), sender, report_id, execution_token, connection_name, query_index)
+    });
+    // The error that an interrupted query ends with is the cancellation, not a failure of the query.
+    if approval.is_cancelled() { return Ok(0); }
+    result
+}
+
+/// How often a running query looks for its cancellation.
+const SQLITE_CANCEL_POLL: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Runs `work`, interrupting the connection for as long as the query is cancelled and `work` has not returned.
+///
+/// SQLite forgets an interrupt that arrives before the statement takes its first step, so it is repeated.
+fn interrupting_when_cancelled<T>(
+    interrupt: Option<InterruptHandle>,
+    approval: &super::ApprovedQuery,
+    work: impl FnOnce() -> T,
+) -> T {
+    let Some(interrupt) = interrupt else { return work() };
+    let cancellation = approval.cancellation_handle();
+    std::thread::scope(|scope| {
+        let (finished, running) = mpsc::channel::<()>();
+        scope.spawn(move || {
+            // The sender is dropped, and the wait ends at once, when the work is done.
+            while running.recv_timeout(SQLITE_CANCEL_POLL) == Err(mpsc::RecvTimeoutError::Timeout) {
+                if cancellation.is_cancelled() {
+                    interrupt.interrupt();
+                }
+            }
+        });
+        let result = work();
+        drop(finished);
+        result
+    })
+}
+
+/// Steps through the statement's rows and sends them on in chunks.
+#[allow(clippy::too_many_arguments)]
+fn send_rows(
+    statement: &mut Statement<'_>,
+    sqlite_params: &[Value],
+    column_count: usize,
+    sender: &mpsc::Sender<ReportExecutionEvent>,
+    report_id: u64,
+    execution_token: u64,
+    connection_name: &str,
+    query_index: usize,
+) -> Result<usize, String> {
     let mut rows_read = 0usize;
     let mut pending_rows = Vec::with_capacity(SQLITE_ROW_CHUNK_SIZE);
     let mut query_rows = statement
@@ -135,8 +187,8 @@ pub(super) fn execute_query_on_connection(
         .next()
         .map_err(|error| format!("Unable to fetch query rows: {error}"))?
     {
-        let mut values = Vec::with_capacity(columns.len());
-        for column_index in 0..columns.len() {
+        let mut values = Vec::with_capacity(column_count);
+        for column_index in 0..column_count {
             values.push(sqlite_value_to_cell(row.get_ref(column_index).map_err(
                 |error| format!("Unable to read a SQLite cell value: {error}"),
             )?));
@@ -294,8 +346,52 @@ fn sqlite_value_to_cell(value: ValueRef<'_>) -> ResultCell {
     }
 }
 
+/// Maps a declared column type to a value kind.
+///
+/// Declared types are free text, so only clear numeric, boolean and date/time names are
+/// trusted. Everything else stays unknown and the values decide.
+fn data_kind_from_declared_type(declared: Option<&str>) -> DataKind {
+    let Some(declared) = declared else { return DataKind::Unknown };
+    let declared = declared.to_ascii_uppercase();
+    let has = |word: &str| declared.contains(word);
+    if has("DATETIME") || has("TIMESTAMP") {
+        DataKind::DateTime
+    } else if has("DATE") {
+        DataKind::Date
+    } else if has("TIME") {
+        DataKind::Time
+    } else if has("BOOL") {
+        DataKind::Boolean
+    } else if has("INT") || has("REAL") || has("FLOA") || has("DOUB") || has("DECIMAL") || has("NUMERIC") {
+        DataKind::Number
+    } else {
+        DataKind::Unknown
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::data_kind_from_declared_type;
+    use crate::formatting::DataKind;
+
+    #[test]
+    fn declared_types_are_trusted_only_when_they_clearly_name_a_kind() {
+        let kind = |declared| data_kind_from_declared_type(Some(declared));
+        assert_eq!(kind("INTEGER"), DataKind::Number);
+        assert_eq!(kind("bigint"), DataKind::Number);
+        assert_eq!(kind("DECIMAL(10,2)"), DataKind::Number);
+        assert_eq!(kind("DOUBLE PRECISION"), DataKind::Number);
+        assert_eq!(kind("BOOLEAN"), DataKind::Boolean);
+        assert_eq!(kind("DATE"), DataKind::Date);
+        assert_eq!(kind("TIME"), DataKind::Time);
+        assert_eq!(kind("DATETIME"), DataKind::DateTime);
+        assert_eq!(kind("TIMESTAMP"), DataKind::DateTime);
+        assert_eq!(kind("TEXT"), DataKind::Unknown);
+        assert_eq!(kind("VARCHAR(20)"), DataKind::Unknown);
+        assert_eq!(kind(""), DataKind::Unknown);
+        assert_eq!(data_kind_from_declared_type(None), DataKind::Unknown);
+    }
+
     /// Verify the database itself enforces the mode, independently of the SQL editor's safety
     /// checks. Enabling writes must permit DML but must not silently create a missing database.
     #[test]
@@ -555,12 +651,100 @@ mod tests {
         fs::remove_file(database_path).expect("Test should clean up temporary SQLite database.");
     }
 
+    /// Cancelling must stop a query that SQLite is already working on, not only one that has yet to start.
+    #[test]
+    fn cancelling_a_running_query_stops_it() {
+        // Counting this far takes tens of seconds, so a prompt return means the query was interrupted.
+        let query = super::super::ApprovedQuery::for_test(ExecutableQuery {
+            sql: String::from("WITH RECURSIVE numbers(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM numbers WHERE n < 100000000) SELECT SUM(n) FROM numbers"),
+            params: Vec::new(),
+        });
+        let cancellation = query.cancellation_handle();
+        let canceller = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            cancellation.cancel();
+        });
+        let connection = Connection::open_in_memory().expect("an in-memory database");
+        let (sender, _receiver) = mpsc::channel();
+        let started = std::time::Instant::now();
+        let result = super::execute_query_on_connection(&connection, &query, &sender, 1, 1, "test", 0);
+        canceller.join().unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "the query ran on for {:?}", started.elapsed());
+        assert_eq!(result, Ok(0), "a cancelled query is not a failure");
+        // The connection is reused for later queries, which the cancellation must not affect.
+        assert_eq!(connection.query_row("SELECT 1", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
+    }
+
     #[test]
     fn sqlite_failure_policy_is_batch_fatal() {
         assert_eq!(
             sqlite_failure_policy(),
             QueryExecutionFailurePolicyV1::FailBatch,
             "SQLite failures should default to the batch-fatal policy so later queued queries in the same batch stop."
+        );
+    }
+    /// Runs a query on an in-memory database and assembles its result the way the app does.
+    fn run_and_assemble(sql: &str, setup: &str) -> (crate::state::QueryResult, usize, Vec<DataKind>) {
+        use crate::query_execution::{ApprovedQuery, ExecutableQuery, ReportExecutionUpdate};
+        let connection = rusqlite::Connection::open_in_memory().expect("an in-memory database");
+        connection.execute_batch(setup).expect("the table is filled");
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let query = ApprovedQuery::read_only(ExecutableQuery { sql: sql.to_string(), params: Vec::new() }, "Generic SQL")
+            .expect("a read-only query");
+        super::execute_query_on_connection(&connection, &query, &sender, 1, 1, "test", 0).expect("the query runs");
+
+        let mut result = None;
+        let mut chunks = 0;
+        let mut kinds_at_start = Vec::new();
+        for event in receiver.try_iter() {
+            match event.update {
+                ReportExecutionUpdate::Started { columns } => {
+                    kinds_at_start = columns.iter().map(|column| column.kind).collect();
+                    result = Some(crate::state::QueryResult::started(columns));
+                }
+                ReportExecutionUpdate::RowsChunk { rows, rows_read } => {
+                    chunks += 1;
+                    result.as_mut().expect("rows follow the start").push_chunk(rows, rows_read);
+                }
+                _ => {}
+            }
+        }
+        (result.expect("the query started").finish(), chunks, kinds_at_start)
+    }
+
+    #[test]
+    fn a_streamed_result_keeps_the_types_the_database_declared_and_settles_the_rest_at_the_end() {
+        let mut setup = String::from(
+            "CREATE TABLE items (id INTEGER, price REAL, qty TEXT, flag TEXT, code TEXT, bought DATE);",
+        );
+        setup.push_str("BEGIN;");
+        for index in 1..=250 {
+            // The quantity looks numeric except for one stray value in the second chunk.
+            let qty = if index == 150 { "n/a".to_string() } else { index.to_string() };
+            let flag = if index % 2 == 0 { "yes" } else { "no" };
+            setup.push_str(&format!(
+                "INSERT INTO items VALUES ({index}, {index}.5, '{qty}', '{flag}', '{index:05}', '2024-01-{:02}');",
+                index % 28 + 1
+            ));
+        }
+        setup.push_str("COMMIT;");
+
+        let (result, chunks, kinds_at_start) = run_and_assemble("SELECT * FROM items ORDER BY id", &setup);
+
+        assert!(chunks >= 3, "250 rows arrive in several chunks, got {chunks}");
+        assert_eq!(result.row_count, 250);
+        assert_eq!(result.rows.len(), 250);
+        // From the database: declared numeric and date columns are typed at the start; text is not.
+        assert_eq!(
+            kinds_at_start,
+            [DataKind::Number, DataKind::Number, DataKind::Unknown, DataKind::Unknown, DataKind::Unknown, DataKind::Date]
+        );
+        // Once the result is complete, the unknown columns are settled from all of their values.
+        let kinds: Vec<DataKind> = result.columns.iter().map(|column| column.kind).collect();
+        assert_eq!(
+            kinds,
+            [DataKind::Number, DataKind::Number, DataKind::Text, DataKind::Boolean, DataKind::Text, DataKind::Date],
+            "the stray quantity makes qty text; yes/no is boolean; 00001 is an identifier"
         );
     }
 }
