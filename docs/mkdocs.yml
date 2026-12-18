@@ -179,6 +179,5 @@ nav:
           - Analytics: manual/preferences/analytics.md
           - Desktop Integration: manual/preferences/desktop-integration.md
       - Keyboard shortcuts: manual/keyboard-shortcuts.md
-  - Installation:
-      - install/index.md
+  - Installation: install/index.md
   - Changelog: changelog.md

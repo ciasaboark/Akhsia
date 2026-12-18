@@ -4,8 +4,6 @@ Akhsia runs on Windows and Linux, on 64-bit x86 computers. Download it from the
 [Akhsia home page](https://apps.phobotic.io/akhsia/#download), which picks the right file for your computer and lists
 the downloads for the other systems too.
 
-There is no Mac version yet.
-
 ## Choose a download
 
 | System | Download | Best for |
@@ -45,9 +43,10 @@ There is no Mac version yet.
 
         The first time, Windows may show **Windows protected your PC**. Click **More info**, then **Run anyway**.
 
-    The portable version keeps its settings, saved connections and schedules inside its own folder, next to
-    `Akhsia.exe`. Copy the folder, and everything comes with it. Windows doesn't know it is there: it isn't in the Start
-    menu, and reports don't open with it when you double-click them.
+    !!! note "The portable version stays in its folder"
+        The portable version keeps its settings, saved connections and schedules inside its own folder, next to
+        `Akhsia.exe`. Copy the folder, and everything comes with it. Windows doesn't know it is there: it isn't in the
+        Start menu, and reports don't open with it when you double-click them.
 
 === "Linux AppImage"
 
@@ -143,5 +142,5 @@ nothing**, **Notify** or **Download and install**, and **Check now** looks for a
 
 ## Build Akhsia from source
 
-To build Akhsia yourself, or to run it on a system that has no download, such as macOS, follow `INSTALL.md` in the top
+To build Akhsia yourself, or to run it on a system that has no download, follow `INSTALL.md` in the top
 folder of the source code.
