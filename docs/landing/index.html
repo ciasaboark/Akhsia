@@ -24,6 +24,10 @@
     --card: #fffdf6;
     --line: #e6dcc2;
     --radius: 10px;
+    /* Headings and links on the page background, and text on the teal download panel, in either theme. */
+    --heading: #0b4a52;
+    --on-teal: #fbf3df;
+    --on-teal-soft: #e8d9b0;
   }
   @media (prefers-color-scheme: dark) {
     :root {
@@ -34,6 +38,7 @@
       --cream: #062a2f;
       --teal-link: #7fd9e0;
       --teal-soft: #0d3d44;
+      --heading: #9fe0e4;
     }
   }
   * { box-sizing: border-box; }
@@ -53,7 +58,7 @@
   /* Header */
   .top { border-bottom: 3px solid var(--gold-bright); background: var(--cream); position: sticky; top: 0; z-index: 2; }
   .top .wrap { display: flex; align-items: center; justify-content: space-between; min-height: 4.2rem; gap: 1rem; }
-  .brand { display: flex; align-items: center; gap: .6rem; text-decoration: none; color: var(--teal); font-weight: 700; font-size: 1.15rem; }
+  .brand { display: flex; align-items: center; gap: .6rem; text-decoration: none; color: var(--heading); font-weight: 700; font-size: 1.15rem; }
   .brand img { width: 2rem; height: 2rem; }
   .top nav { display: flex; gap: 1.4rem; font-size: .95rem; }
   .top nav a { color: var(--ink); text-decoration: none; }
@@ -62,23 +67,23 @@
   /* Hero */
   .hero { padding: 4.5rem 0 3.5rem; text-align: center; }
   .hero img { width: 7.5rem; height: 7.5rem; margin: 0 auto 1.6rem; filter: drop-shadow(0 .4rem .9rem rgba(7, 52, 58, .25)); }
-  .hero h1 { font-size: clamp(2.1rem, 4.8vw, 3.2rem); line-height: 1.12; color: var(--teal); margin: 0 0 1rem; font-weight: 700; letter-spacing: -.01em; }
+  .hero h1 { font-size: clamp(2.1rem, 4.8vw, 3.2rem); line-height: 1.12; color: var(--heading); margin: 0 0 1rem; font-weight: 700; letter-spacing: -.01em; }
   .hero p.lead { font-size: 1.2rem; color: var(--muted); max-width: 40rem; margin: 0 auto 2rem; }
   .actions { display: flex; flex-wrap: wrap; justify-content: center; gap: .8rem; }
   .button { display: inline-block; padding: .75rem 1.45rem; border-radius: 999px; font-weight: 600; text-decoration: none; border: 2px solid var(--teal); }
-  .button.primary { background: var(--teal); color: var(--cream); }
+  .button.primary { background: var(--teal); color: var(--on-teal); }
   .button.primary:hover { background: var(--teal-deep); }
-  .button.secondary { color: var(--teal); background: transparent; }
+  .button.secondary { color: var(--heading); background: transparent; }
   .button.secondary:hover { background: var(--teal-soft); }
 
   /* Sections */
   section { padding: 3.5rem 0; border-top: 1px solid var(--line); }
-  h2 { color: var(--teal); font-size: 1.75rem; margin: 0 0 .6rem; font-weight: 700; }
+  h2 { color: var(--heading); font-size: 1.75rem; margin: 0 0 .6rem; font-weight: 700; }
   h2 + p.intro { color: var(--muted); margin: 0 0 2rem; max-width: 46rem; }
   .cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1.2rem; }
   .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 1.5rem; }
   .card .mark { width: 2.2rem; height: 3px; background: var(--gold); border-radius: 2px; margin-bottom: 1rem; }
-  .card h3 { margin: 0 0 .4rem; font-size: 1.15rem; color: var(--teal); }
+  .card h3 { margin: 0 0 .4rem; font-size: 1.15rem; color: var(--heading); }
   .card p { margin: 0; color: var(--muted); font-size: .98rem; }
 
   /* Downloads */
@@ -87,9 +92,9 @@
   .system { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; }
   .system label { font-size: .95rem; color: var(--muted); }
   .system select { font: inherit; padding: .45rem .7rem; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--ink); }
-  .primary-download { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1rem; background: var(--teal); color: var(--cream); border-radius: var(--radius); padding: 1.4rem 1.6rem; margin-bottom: 1.2rem; }
+  .primary-download { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1rem; background: var(--teal); color: var(--on-teal); border: 1px solid var(--line); border-radius: var(--radius); padding: 1.4rem 1.6rem; margin-bottom: 1.2rem; }
   .primary-download .title { font-size: 1.2rem; font-weight: 700; }
-  .primary-download .meta { color: var(--cream-deep); font-size: .92rem; }
+  .primary-download .meta { color: var(--on-teal-soft); font-size: .92rem; }
   .primary-download a.button { background: var(--gold-bright); border-color: var(--gold-bright); color: var(--teal-deep); }
   .primary-download a.button:hover { background: #f0c95a; }
   .files { list-style: none; margin: 0; padding: 0; display: grid; gap: .7rem; }
@@ -98,13 +103,21 @@
   .files .note { display: block; color: var(--muted); font-size: .92rem; }
   .files a { font-weight: 600; text-decoration: none; white-space: nowrap; }
   .files a:hover { text-decoration: underline; }
+  .files .size { color: var(--muted); font-weight: 400; font-size: .9rem; margin-right: .8rem; }
+  .files .sig { font-weight: 400; font-size: .9rem; margin-right: 1rem; }
+  .files .get { display: flex; align-items: baseline; flex-wrap: wrap; }
+  .notice { background: var(--card); border: 1px solid var(--line); border-left: 4px solid var(--gold); border-radius: var(--radius); padding: .9rem 1.2rem; margin: 0 0 1.2rem; }
+  .notes { margin-top: 1.2rem; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: .9rem 1.2rem; }
+  .notes summary { cursor: pointer; font-weight: 600; color: var(--heading); }
+  .notes div { white-space: pre-line; margin-top: .6rem; }
+  [hidden] { display: none !important; }
   .fine { color: var(--muted); font-size: .92rem; margin: 1.2rem 0 0; }
 
   /* Documentation */
   .docs-links { display: grid; grid-template-columns: repeat(2, 1fr); gap: 1.2rem; }
   .docs-links a { display: block; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 1.3rem 1.4rem; text-decoration: none; color: var(--ink); }
   .docs-links a:hover { border-color: var(--gold); }
-  .docs-links strong { display: block; color: var(--teal); font-size: 1.1rem; margin-bottom: .25rem; }
+  .docs-links strong { display: block; color: var(--heading); font-size: 1.1rem; margin-bottom: .25rem; }
   .docs-links span { color: var(--muted); font-size: .95rem; }
 
   footer { border-top: 3px solid var(--gold-bright); padding: 2rem 0 2.5rem; color: var(--muted); font-size: .92rem; }
@@ -172,35 +185,39 @@
       <div class="download-head">
         <div>
           <h2>Download</h2>
-          <p class="intro" style="margin:0">Version <span id="version">0.1.0</span>. Akhsia is free software.</p>
+          <p class="intro" style="margin:0" id="release-line">Akhsia is free software.</p>
         </div>
-        <div class="system">
+        <div class="system" id="system-picker" hidden>
           <label for="system">Show downloads for</label>
-          <select id="system">
-            <option value="windows">Windows</option>
-            <option value="linux">Linux</option>
-          </select>
+          <select id="system"></select>
         </div>
       </div>
 
-      <div class="primary-download">
+      <p class="notice" id="notice" hidden></p>
+
+      <div class="primary-download" id="primary" hidden>
         <div>
-          <div class="title" id="primary-title">Download for Windows</div>
-          <div class="meta" id="primary-meta">Installer, recommended</div>
+          <div class="title" id="primary-title"></div>
+          <div class="meta" id="primary-meta"></div>
         </div>
         <a class="button" id="primary-link" href="releases/">Download</a>
       </div>
 
       <ul class="files" id="files"></ul>
 
+      <details class="notes" id="notes" hidden>
+        <summary>What's new in <span id="notes-version"></span></summary>
+        <div id="notes-text"></div>
+      </details>
+
       <noscript>
-        <ul class="files">
-          <li><span><span class="label">Windows</span> <span class="note">Installer and portable build</span></span> <a href="releases/">Open the releases folder</a></li>
-          <li><span><span class="label">Linux</span> <span class="note">AppImage</span></span> <a href="releases/">Open the releases folder</a></li>
-        </ul>
+        <p class="notice">Every release is in the <a href="releases/">releases folder</a>: the Windows installer
+        (<code>-setup.exe</code>), the portable Windows build (<code>-portable.zip</code>) and the Linux AppImage.</p>
       </noscript>
 
-      <p class="fine">Installation steps for each system are in the <a href="docs/install/">installation guide</a>.</p>
+      <p class="fine">Installation steps for each system are in the <a href="docs/install/">installation guide</a>.
+        Each file is signed with <a href="https://jedisct1.github.io/minisign/">minisign</a>; its signature is the
+        <code>.minisig</code> file next to it. Older versions are in the <a href="releases/">releases folder</a>.</p>
     </div>
   </section>
 
@@ -225,76 +242,228 @@
 
 <script>
 (function () {
-  // The version in the file names under releases/. Change it here when a release is published.
-  var VERSION = "0.1.0";
-  var RELEASES = "releases/";
+  // The download list comes from the release manifest the publish job writes, so the page never needs editing for a
+  // release. Each package in it is keyed <os>-<arch>-<kind>, such as windows-x86_64-nsis, and has a url and a
+  // signature; the signature file is the url plus .minisig.
+  var MANIFEST = "releases/latest.json";
 
-  var SYSTEMS = {
-    windows: {
-      name: "Windows",
-      files: [
-        { label: "Installer", note: "Recommended. Adds Start menu and desktop shortcuts.", file: "akhsia-" + VERSION + "-windows-x64-setup.exe" },
-        { label: "Portable", note: "Runs from a folder, without installing.", file: "akhsia-" + VERSION + "-windows-x64-portable.zip" }
-      ]
-    },
-    linux: {
-      name: "Linux",
-      files: [
-        { label: "AppImage", note: "Make it executable, then run it. No installation needed.", file: "akhsia-" + VERSION + "-linux-x86_64.AppImage" }
-      ]
-    }
+  var SYSTEMS = { windows: "Windows", linux: "Linux", macos: "macOS", darwin: "macOS" };
+  var ARCHES = { x86_64: "x86-64", aarch64: "ARM64", i686: "32-bit x86", armv7: "ARMv7" };
+  // What each kind of file is, and how strongly to recommend it: the lowest rank is a platform's main download.
+  var KINDS = {
+    nsis: { rank: 0, label: "Installer", note: "Recommended. Adds Start menu and desktop shortcuts." },
+    msi: { rank: 1, label: "Installer (MSI)", note: "For installing with Windows management tools." },
+    portable: { rank: 2, label: "Portable", note: "Runs from a folder, without installing." },
+    appimage: { rank: 0, label: "AppImage", note: "Make it executable, then run it. No installation needed." },
+    deb: { rank: 1, label: "Debian package", note: "For Debian, Ubuntu and their relatives." },
+    rpm: { rank: 1, label: "RPM package", note: "For Fedora, openSUSE and their relatives." },
+    dmg: { rank: 0, label: "Disk image", note: "Open it and drag Akhsia to Applications." }
   };
 
-  // Works out the system from the browser. Returns null when it is not one of the three.
-  function detectSystem() {
+  var $ = function (id) { return document.getElementById(id); };
+
+  // The visitor's system and processor, as far as the browser says. Either may be null when it can't tell.
+  function detect() {
     var platform = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || "";
     var agent = navigator.userAgent || "";
-    if (/win/i.test(platform) || /Windows/i.test(agent)) return "windows";
-    if (/linux|x11/i.test(platform) || (/Linux|X11/i.test(agent) && !/Android/i.test(agent))) return "linux";
-    return null;
+    var os = null;
+    if (/win/i.test(platform) || /Windows/.test(agent)) os = "windows";
+    else if (/mac/i.test(platform) || /Macintosh|Mac OS X/.test(agent)) os = "macos";
+    else if (/Android|iPhone|iPad/.test(agent)) os = null;
+    else if (/linux|x11/i.test(platform) || /Linux|X11/.test(agent)) os = "linux";
+
+    var arch = null;
+    if (/aarch64|arm64/i.test(platform + " " + agent)) arch = "aarch64";
+    else if (/x86_64|x64|amd64|Win64|WOW64/i.test(platform + " " + agent)) arch = "x86_64";
+    var guess = { os: os, arch: arch };
+
+    // Chromium-based browsers can say what the processor really is; others, and Windows on ARM in older browsers,
+    // report x86-64.
+    if (navigator.userAgentData && navigator.userAgentData.getHighEntropyValues) {
+      return navigator.userAgentData.getHighEntropyValues(["architecture", "bitness"]).then(function (v) {
+        if (v.architecture === "arm" && v.bitness === "64") guess.arch = "aarch64";
+        else if (v.architecture === "x86" && v.bitness === "64") guess.arch = "x86_64";
+        return guess;
+      }, function () { return guess; });
+    }
+    return Promise.resolve(guess);
   }
 
-  var select = document.getElementById("system");
-  var detected = detectSystem();
-  var current = detected || "windows";
-  select.value = current;
+  // The manifest's packages grouped by platform, each platform's files with the main download first.
+  function platformsOf(manifest) {
+    var platforms = {};
+    Object.keys(manifest.packages || {}).forEach(function (key) {
+      var parts = key.split("-");
+      var pkg = manifest.packages[key];
+      if (parts.length < 3 || !pkg || typeof pkg.url !== "string" || !/^https?:\/\//.test(pkg.url)) return;
+      var os = parts[0], arch = parts[1], kind = parts.slice(2).join("-");
+      var id = os + "-" + arch;
+      var known = KINDS[kind] || { rank: 9, label: kind, note: "" };
+      if (!platforms[id]) {
+        platforms[id] = {
+          id: id, os: os, arch: arch,
+          name: (SYSTEMS[os] || os) + " (" + (ARCHES[arch] || arch) + ")",
+          files: []
+        };
+      }
+      platforms[id].files.push({
+        rank: known.rank, label: known.label, note: known.note, url: pkg.url,
+        name: decodeURIComponent(pkg.url.split("/").pop())
+      });
+    });
+    var list = Object.keys(platforms).map(function (id) { return platforms[id]; });
+    list.forEach(function (p) {
+      p.files.sort(function (a, b) { return a.rank - b.rank || a.label.localeCompare(b.label); });
+    });
+    // Windows first, then Linux, then the rest; x86-64 before other processors.
+    var order = ["windows", "linux", "macos"];
+    list.sort(function (a, b) {
+      var oa = order.indexOf(a.os), ob = order.indexOf(b.os);
+      oa = oa < 0 ? 99 : oa; ob = ob < 0 ? 99 : ob;
+      return oa - ob || (a.arch === "x86_64" ? -1 : 0) - (b.arch === "x86_64" ? -1 : 0) || a.name.localeCompare(b.name);
+    });
+    return list;
+  }
 
-  function render(key) {
-    var system = SYSTEMS[key];
-    var first = system.files[0];
-    document.getElementById("primary-title").textContent = "Download for " + system.name;
-    document.getElementById("primary-meta").textContent = detected === key
-      ? "Detected for your system. " + first.label + (system.files.length > 1 ? ", recommended" : "")
-      : first.label + (system.files.length > 1 ? ", recommended" : "");
-    var link = document.getElementById("primary-link");
-    link.href = RELEASES + first.file;
-    link.setAttribute("aria-label", "Download Akhsia for " + system.name + ": " + first.label);
+  // Which platform to show first, and a sentence to show when it isn't an exact match for the visitor.
+  function choose(platforms, seen) {
+    var exact = platforms.filter(function (p) { return p.os === seen.os && p.arch === (seen.arch || "x86_64"); })[0];
+    if (exact) return { platform: exact, exact: true };
+    var sameOs = platforms.filter(function (p) { return p.os === seen.os; })[0];
+    var systemName = (SYSTEMS[seen.os] || "your system") + (seen.arch ? " on " + (ARCHES[seen.arch] || seen.arch) : "");
+    if (sameOs && seen.os === "windows" && seen.arch === "aarch64") {
+      return { platform: sameOs, note: "There is no ARM64 build for Windows yet. The x86-64 build runs on Windows on ARM through emulation." };
+    }
+    if (sameOs) {
+      return { platform: sameOs, note: "There is no build for " + systemName + " yet. The downloads below are for other processors." };
+    }
+    if (seen.os) {
+      return { platform: platforms[0], note: "There is no build for " + systemName + " yet. Choose another system below." };
+    }
+    return { platform: platforms[0] };
+  }
 
-    var list = document.getElementById("files");
-    list.innerHTML = "";
-    system.files.forEach(function (item) {
+  function formatSize(bytes) {
+    if (!(bytes > 0)) return "";
+    var mb = bytes / (1024 * 1024);
+    return mb >= 10 ? Math.round(mb) + " MB" : mb.toFixed(1) + " MB";
+  }
+
+  // Sizes come from the server, so they are filled in as they arrive; a file whose size can't be had shows none.
+  var sizes = {};
+  function sizeOf(url) {
+    if (!sizes[url]) {
+      sizes[url] = fetch(url, { method: "HEAD" }).then(function (r) {
+        return r.ok ? Number(r.headers.get("Content-Length")) : 0;
+      }, function () { return 0; });
+    }
+    return sizes[url];
+  }
+
+  function render(platform, detail) {
+    var main = platform.files[0];
+    $("primary").hidden = false;
+    $("primary-title").textContent = "Download for " + platform.name;
+    $("primary-meta").textContent = (detail.exact ? "Detected for your system. " : "") + main.label +
+      (platform.files.length > 1 ? ", recommended" : "") + " · " + main.name;
+    var link = $("primary-link");
+    link.href = main.url;
+    link.setAttribute("aria-label", "Download Akhsia for " + platform.name + ": " + main.label);
+
+    var list = $("files");
+    list.textContent = "";
+    platform.files.forEach(function (file) {
       var li = document.createElement("li");
       var text = document.createElement("span");
       var label = document.createElement("span");
       label.className = "label";
-      label.textContent = item.label;
+      label.textContent = file.label;
       var note = document.createElement("span");
       note.className = "note";
-      note.textContent = item.note;
+      note.textContent = (file.note ? file.note + " " : "") + file.name;
       text.appendChild(label);
       text.appendChild(note);
+
+      var get = document.createElement("span");
+      get.className = "get";
+      var size = document.createElement("span");
+      size.className = "size";
+      sizeOf(file.url).then(function (bytes) { size.textContent = formatSize(bytes); });
+      var sig = document.createElement("a");
+      sig.className = "sig";
+      sig.href = file.url + ".minisig";
+      sig.textContent = "Signature";
+      sig.setAttribute("aria-label", "minisign signature of " + file.name);
       var a = document.createElement("a");
-      a.href = RELEASES + item.file;
+      a.href = file.url;
       a.textContent = "Download";
-      a.setAttribute("aria-label", "Download Akhsia for " + system.name + ": " + item.label);
+      a.setAttribute("aria-label", "Download Akhsia for " + platform.name + ": " + file.label);
+      get.appendChild(size);
+      get.appendChild(sig);
+      get.appendChild(a);
+
       li.appendChild(text);
-      li.appendChild(a);
+      li.appendChild(get);
       list.appendChild(li);
     });
   }
 
-  select.addEventListener("change", function () { render(select.value); });
-  render(current);
+  function showNotice(text) {
+    $("notice").textContent = text;
+    $("notice").hidden = !text;
+  }
+
+  function failed() {
+    var notice = $("notice");
+    notice.textContent = "The list of downloads could not be loaded. Every release is in the ";
+    var a = document.createElement("a");
+    a.href = "releases/";
+    a.textContent = "releases folder";
+    notice.appendChild(a);
+    notice.appendChild(document.createTextNode("."));
+    notice.hidden = false;
+  }
+
+  // "no-cache" still uses the browser's copy, but only after the server confirms it is current.
+  var manifest = fetch(MANIFEST, { cache: "no-cache" }).then(function (r) {
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    return r.json();
+  });
+
+  Promise.all([manifest, detect()]).then(function (results) {
+    var data = results[0], seen = results[1];
+    var platforms = platformsOf(data);
+    if (!platforms.length) throw new Error("no packages");
+
+    var released = data.pub_date ? new Date(data.pub_date) : null;
+    $("release-line").textContent = "Version " + data.version +
+      (released && !isNaN(released) ? ", released " + released.toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" }) : "") +
+      ". Akhsia is free software.";
+    if (data.notes && String(data.notes).trim()) {
+      $("notes-version").textContent = data.version;
+      $("notes-text").textContent = String(data.notes).trim();
+      $("notes").hidden = false;
+    }
+
+    var first = choose(platforms, seen);
+    var select = $("system");
+    platforms.forEach(function (p) {
+      var option = document.createElement("option");
+      option.value = p.id;
+      option.textContent = p.name;
+      select.appendChild(option);
+    });
+    select.value = first.platform.id;
+    $("system-picker").hidden = platforms.length < 2;
+    showNotice(first.note || "");
+    render(first.platform, first);
+
+    select.addEventListener("change", function () {
+      var chosen = platforms.filter(function (p) { return p.id === select.value; })[0];
+      showNotice("");
+      render(chosen, { exact: chosen.id === first.platform.id && first.exact });
+    });
+  }).catch(failed);
 })();
 </script>
 </body>
