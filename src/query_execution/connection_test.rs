@@ -12,6 +12,10 @@ pub(crate) fn test_connection(profile: ConnectionProfile, timeout: Duration) -> 
     std::thread::spawn(move || {
         let started = std::time::Instant::now();
         let result = probe(&profile, timeout);
+        match &result {
+            Ok(()) => log::info!("The connection \"{}\" ({}) was tested and works ({} ms)", profile.name, profile.driver_name, started.elapsed().as_millis()),
+            Err(error) => log::warn!("The connection \"{}\" ({}) was tested and failed: {error}", profile.name, profile.driver_name),
+        }
         crate::analytics::track(
             "connection_tested",
             serde_json::json!({

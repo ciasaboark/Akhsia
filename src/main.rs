@@ -38,6 +38,7 @@ mod platform;
 mod render_pool;
 mod prompt_validation;
 mod query_execution;
+mod redaction;
 mod report_storage;
 mod scheduler;
 mod sql_completion;
@@ -168,6 +169,14 @@ fn main() {
     let _single_instance = claim_single_instance();
     // Only the copy that keeps running writes the log, so that two copies never rotate the same file.
     let _log_handle = logging::start();
+    log::info!(
+        "Akhsia {} ({} {}, {}, {} build)",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        if cfg!(feature = "portable_config") { "portable" } else { "installed" },
+        if cfg!(debug_assertions) { "debug" } else { "release" },
+    );
     // A portable update that was interrupted is undone before anything reads the program files.
     #[cfg(all(windows, feature = "portable_config"))]
     app_update::recover_interrupted_update();
@@ -284,6 +293,7 @@ fn main() {
         let _ = UPDATE_MARKER.set(marker);
     }
     application.run::<AppModel>(services.clone());
+    log::info!("Akhsia closed");
     analytics::finish();
     services.shutdown();
 }

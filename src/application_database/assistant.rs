@@ -237,6 +237,15 @@ pub(crate) struct StoredSecrets {
     pub(crate) client_id: Option<String>,
 }
 
+impl StoredSecrets {
+    /// Tells the log of these secrets, so that they are replaced wherever they turn up.
+    pub(crate) fn remember(&self) {
+        for secret in [&self.api_key, &self.access_token, &self.refresh_token] {
+            crate::redaction::remember(secret.expose());
+        }
+    }
+}
+
 /// One entry of the audit log.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct AuditEntry {
@@ -379,6 +388,7 @@ impl ApplicationDatabase {
             .await
             .map_err(text)?;
         if let Some(secrets) = secrets {
+            secrets.remember();
             let secret = |secret: &Secret| -> Value { (!secret.is_empty()).then(|| secret.expose().to_owned()).into() };
             transaction
                 .execute_raw(Statement::from_sql_and_values(
@@ -416,17 +426,20 @@ impl ApplicationDatabase {
         let secret = |name: &str| -> Result<Secret, String> {
             Ok(Secret::new(row.try_get::<Option<String>>("", name).map_err(text)?.unwrap_or_default()))
         };
-        Ok(StoredSecrets {
+        let secrets = StoredSecrets {
             api_key: secret("api_key")?,
             access_token: secret("access_token")?,
             refresh_token: secret("refresh_token")?,
             expires_at: row.try_get("", "expires_at").map_err(text)?,
             client_id: row.try_get("", "client_id").map_err(text)?,
-        })
+        };
+        secrets.remember();
+        Ok(secrets)
     }
 
     /// Replaces the tokens of a connection, unless somebody else replaced or removed `old` meanwhile.
     pub(crate) async fn replace_ai_tokens(&self, id: &str, old: &Secret, secrets: &StoredSecrets) -> Result<(), String> {
+        secrets.remember();
         let secret = |secret: &Secret| -> Value { (!secret.is_empty()).then(|| secret.expose().to_owned()).into() };
         self.ai_execute(
             "UPDATE ai_secrets SET access_token = ?, refresh_token = ?, expires_at = ? WHERE connection_id = ? AND refresh_token = ?",

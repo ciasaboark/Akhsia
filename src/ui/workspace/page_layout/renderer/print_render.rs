@@ -72,6 +72,11 @@ impl PrintRender {
                 let sink = ProgressSink::with_cancel(sender.clone(), cancel);
                 let started = std::time::Instant::now();
                 let bytes = render_plan_pages_to_pdf_parallel(&plan, Some(&sheets), &sink).map_err(|error| error.message);
+                match &bytes {
+                    Ok(_) => log::info!("{} pages were made ready to print in {} ms", sheets.len(), started.elapsed().as_millis()),
+                    Err(message) if message == crate::export::progress::CANCELLED_MESSAGE => log::info!("Printing was cancelled"),
+                    Err(message) => log::warn!("The pages to print could not be made: {message}"),
+                }
                 crate::analytics::track(
                     "print_pages_ready",
                     serde_json::json!({

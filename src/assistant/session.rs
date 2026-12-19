@@ -746,6 +746,8 @@ impl ChatSession {
         let (canceller, cancelled) = cancellation();
         let steering = Steering::default();
         let model = selection.model_id(stored).unwrap_or_default();
+        // What was asked and said is never logged, only that a turn ran and where.
+        log::info!("The assistant started a turn with {model} on \"{}\" ({})", stored.connection.title(), stored.connection.kind.id());
         let halt: Rc<dyn Fn()> = {
             let session = self.clone();
             Rc::new(move || session.stop())
@@ -1388,9 +1390,7 @@ impl ChatSession {
             }
             Event::ToolFinished { call, status, detail } => {
                 self.audit("tool_result", &call.name, status.id(), &detail);
-                if status != CallStatus::Succeeded {
-                    log::debug!("An assistant tool call ended as {}.", status.id());
-                }
+                log::info!("The assistant's call of {} ended as {}", call.name, status.id());
                 if status == CallStatus::Superseded {
                     self.forget_allowance(&call.id);
                 }
@@ -1439,6 +1439,19 @@ impl ChatSession {
             self.state.borrow_mut().notes.push(INTERRUPTED.to_owned());
         }
         let unsent = interrupted_for.or(unsent);
+        if let Some(running) = self.state.borrow().running.as_ref() {
+            let (connection, model) = (&running.connection, &running.model);
+            match &end {
+                TurnEnd::Completed => log::info!("The assistant's turn with {model} on \"{connection}\" finished"),
+                TurnEnd::Cancelled => log::info!("The assistant's turn with {model} on \"{connection}\" was stopped"),
+                TurnEnd::Failed(error) => log::warn!("The assistant's turn with {model} on \"{connection}\" failed: {}", error.short_message()),
+                TurnEnd::TokensExhausted(message) | TurnEnd::CallLimit(message) | TurnEnd::RepeatedFailures(message) => {
+                    log::warn!("The assistant's turn with {model} on \"{connection}\" ended early: {message}")
+                }
+                TurnEnd::Truncated => log::warn!("The assistant's turn with {model} on \"{connection}\" was cut short at the model's length limit"),
+                TurnEnd::Refused => log::warn!("The assistant's turn with {model} on \"{connection}\" ended: the model declined to answer"),
+            }
+        }
         match end {
             TurnEnd::Completed => {}
             TurnEnd::Cancelled => {
