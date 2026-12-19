@@ -765,8 +765,13 @@ impl TemplatesWindow {
         });
         simple("folder", |manager| {
             let _ = std::fs::create_dir_all(&manager.folder);
-            let uri = gio::File::for_path(&manager.folder).uri();
-            let _ = gio::AppInfo::launch_default_for_uri(&uri, None::<&gio::AppLaunchContext>);
+            if let Err(error) = crate::platform::open_path(&manager.folder) {
+                crate::ui::blueprint::error_dialog::AkhErrorDialog::new(&format!("Unable to open the templates folder: {error}"))
+                    .with_title("Templates")
+                    .with_subtitle("The templates folder could not be opened")
+                    .with_button_label("Close")
+                    .show_modal(manager.parent());
+            }
         });
         self.window.insert_action_group("manager", Some(&group));
         self.menu_button.set_menu_model(Some(&Self::menu_model()));

@@ -231,9 +231,68 @@ pub(crate) fn simplify_path(path: &std::path::Path) -> std::path::PathBuf {
     path.to_path_buf()
 }
 
+/// The kinds of address [`open_uri`] opens: web pages and local files. Anything else is refused, so that nothing that
+/// reaches it can start a program by its address.
+const OPENABLE_SCHEMES: [&str; 3] = ["http", "https", "file"];
+
+/// Whether `uri` is of a kind [`open_uri`] opens.
+fn is_openable(uri: &str) -> bool {
+    uri.split_once(':').is_some_and(|(scheme, _)| OPENABLE_SCHEMES.iter().any(|allowed| scheme.eq_ignore_ascii_case(allowed)))
+}
+
+/// Asks the system to open a web page or a `file:` address with the user's default application, such as the browser
+/// for a web page. On Linux GIO does it; on Windows and macOS the system's own call does, as GIO on Windows needs a
+/// helper program that is not installed with Akhsia.
+pub(crate) fn open_uri(uri: &str) -> Result<(), String> {
+    if !is_openable(uri) {
+        log::warn!("Refused to open {uri}: only web and file addresses are opened");
+        return Err(format!("{uri} is not a web or file address."));
+    }
+    launch(uri).inspect_err(|error| log::warn!("Unable to open {uri}: {error}"))
+}
+
+/// Asks the system to open a file with its default application, or a folder in the file manager.
+pub(crate) fn open_path(path: &std::path::Path) -> Result<(), String> {
+    use relm4::gtk::gio::prelude::FileExt;
+    open_uri(&relm4::gtk::gio::File::for_path(path).uri())
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn launch(uri: &str) -> Result<(), String> {
+    use relm4::gtk::gio;
+    gio::AppInfo::launch_default_for_uri(uri, None::<&gio::AppLaunchContext>).map_err(|error| error.to_string())
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn launch(uri: &str) -> Result<(), String> {
+    use relm4::gtk::gio::prelude::FileExt;
+    // A file is handed over as its path, which is what the system's call takes for one.
+    let file = relm4::gtk::gio::File::for_uri(uri);
+    let result = match file.uri_scheme().as_deref() {
+        Some(scheme) if scheme.eq_ignore_ascii_case("file") => match file.path() {
+            Some(path) => open::that_detached(path),
+            None => return Err(format!("{uri} does not name a local file.")),
+        },
+        _ => open::that_detached(uri),
+    };
+    result.map_err(|error| error.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::simplify_extended_path as simplify;
+
+    #[test]
+    fn only_web_and_file_addresses_are_opened() {
+        for uri in ["https://apps.phobotic.io/akhsia/", "http://localhost:8000/x", "file:///tmp/a%20b.akh", "HTTPS://EXAMPLE.COM"] {
+            assert!(super::is_openable(uri), "{uri}");
+        }
+        for uri in ["javascript:alert(1)", "ms-settings:privacy", "smb://server/share", "akhsia:connections", r"C:\Windows\calc.exe", "calc.exe", ""] {
+            assert!(!super::is_openable(uri), "{uri}");
+            // Refused before anything is asked of the system.
+            assert!(super::open_uri(uri).is_err(), "{uri}");
+        }
+    }
 
     #[test]
     fn a_drive_path_loses_its_extended_prefix() {

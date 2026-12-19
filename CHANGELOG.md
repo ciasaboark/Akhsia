@@ -4,6 +4,9 @@ What has changed in each version of Akhsia.
 
 ## Unreleased
 
+- On Windows, Help › Manual, the About window's website link, the update notice's changelog link, the AI assistant's
+  sign-in page, the templates folder and export folders open again. They failed with "Failed to execute helper
+  program". The templates folder now says so when it cannot be opened.
 - The Windows portable version can update itself. The update was refused with "the update does not contain
   Akhsia.exe", because the download keeps the program in an Akhsia folder.
 - New AI assistant commands: /model, /connection, /reasoning and /thinking list the choices in the composer, with the
