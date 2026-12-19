@@ -372,7 +372,13 @@ impl Panel {
         self.widgets.send_shown.set_reveal_child(!running || written);
         self.widgets.hint.set_label(if self.session.can_send_now() { SEND_NOW_HINT } else { CANCEL_HINT });
         self.widgets.hint_shown.set_reveal_child(running && self.widgets.focus.contains_focus());
-        if running {
+        self.claim_escape();
+    }
+
+    /// Tells the window whether the composer has a use for Escape now: to hide the choices listed at the cursor, or to
+    /// send what is waiting or stop the turn that runs. Otherwise the window keeps Escape for its own use.
+    fn claim_escape(&self) {
+        if self.session.is_running() || self.choices_shown() {
             self.widgets.input.add_css_class(super::TAKES_ESCAPE);
         } else {
             self.widgets.input.remove_css_class(super::TAKES_ESCAPE);
@@ -434,7 +440,9 @@ impl Panel {
             }
             menu.append_submenu(Some("Model"), &models);
         }
-        if !self.widgets.reasoning.is_visible() && !choices.levels.is_empty() {
+        // Whenever its chooser is hidden, even for a model without levels, where it holds only the default; otherwise
+        // the choice would vanish from the panel instead of moving here.
+        if !self.widgets.reasoning.is_visible() {
             let levels = gio::Menu::new();
             for (id, name) in std::iter::once(("", DEFAULT_REASONING)).chain(choices.levels.iter().map(|level| (level.id(), level.label()))) {
                 let item = gio::MenuItem::new(Some(name), None);
@@ -786,34 +794,67 @@ impl Panel {
             list.select_row(list.row_at_index(start as i32).as_ref());
             // The height of the rows that are listed at most, measured from a row, so that it follows the text size.
             let row_height = list.row_at_index(0).map_or(0, |row| row.measure(gtk::Orientation::Vertical, -1).1);
+            let rows = (completions.choices.len() as i32).min(MAX_CHOICES_LISTED);
+            // Exactly as tall as the rows listed, so that a short list has no empty room under its rows.
+            self.widgets.choice_scroll.set_min_content_height(-1);
             self.widgets.choice_scroll.set_max_content_height(if row_height > 0 { row_height * MAX_CHOICES_LISTED } else { -1 });
+            self.widgets.choice_scroll.set_min_content_height(if row_height > 0 { row_height * rows } else { -1 });
+            // A scroll bar wants room for its own least length, which would leave a short list taller than its rows.
+            let scrolls = completions.choices.len() > MAX_CHOICES_LISTED as usize;
+            self.widgets.choice_scroll.set_vscrollbar_policy(if scrolls { gtk::PolicyType::Automatic } else { gtk::PolicyType::Never });
+            self.centre_choice(start as i32, row_height);
             *self.completion.borrow_mut() = Some(completions);
         }
         self.place_choices();
     }
 
-    /// Places the list over the composer, as wide as the composer and lined up with its left edge. It sits above the
-    /// line the cursor is on, its bottom edge at the top of that line; where there is no room above, it goes below the
-    /// line instead, so that the line being typed is never covered.
+    /// Scrolls the list so that the choice at `index` is in the middle of what shows, or as near the middle as the ends
+    /// of the list allow. It is done once the list has its size, which it does not have yet while it is being filled.
+    fn centre_choice(&self, index: i32, row_height: i32) {
+        let scroll = &self.widgets.choice_scroll;
+        let adjustment = scroll.vadjustment();
+        adjustment.set_value(0.0);
+        if index == 0 || row_height <= 0 {
+            return;
+        }
+        let middle = f64::from(index * row_height) + f64::from(row_height) / 2.0;
+        scroll.add_tick_callback(move |_, _| {
+            let page = adjustment.page_size();
+            // Not laid out yet: try again at the next frame.
+            if page <= 0.0 {
+                return glib::ControlFlow::Continue;
+            }
+            adjustment.set_value((middle - page / 2.0).clamp(adjustment.lower(), adjustment.upper() - page));
+            glib::ControlFlow::Break
+        });
+    }
+
+    /// Places the list as wide as the composer and lined up with its left edge. It sits above the composer, held by its
+    /// bottom edge just above the composer's top, so that it grows upward whatever height it takes and never covers the
+    /// box being typed in; where there is no room above, it goes below the composer instead.
     fn place_choices(&self) {
-        let input = &self.widgets.input;
-        let buffer = input.buffer();
-        let cursor = buffer.iter_at_offset(buffer.cursor_position());
-        let location = input.iter_location(&cursor);
-        let (x, y) = input.buffer_to_window_coords(gtk::TextWindowType::Widget, location.x(), location.y());
         let layer = &self.widgets.choice_layer;
         let composer = &self.widgets.composer;
-        let (Some((left, _)), Some((_, top))) = (composer.translate_coordinates(layer, 0.0, 0.0), input.translate_coordinates(layer, f64::from(x), f64::from(y))) else {
+        let Some((left, top)) = composer.translate_coordinates(layer, 0.0, 0.0) else {
             return;
         };
         let width = composer.width().min((f64::from(layer.width()) - left).max(0.0) as i32).max(0);
         self.widgets.choice_box.set_size_request(width, -1);
         self.widgets.choice_box.set_margin_start(left.round().max(0.0) as i32);
         self.widgets.choice_box.set_visible(true);
-        let (top, line_height) = (top.round() as i32, location.height());
+        self.claim_escape();
+        let top = top.round() as i32;
+        let choices = &self.widgets.choice_box;
         // A small gap keeps the list off the line's glyphs.
-        let above = top - self.choices_height() - CHOICE_GAP;
-        self.widgets.choice_box.set_margin_top(if above >= 0 { above } else { top + line_height });
+        if top - self.choices_height() - CHOICE_GAP >= 0 {
+            choices.set_valign(gtk::Align::End);
+            choices.set_margin_top(0);
+            choices.set_margin_bottom((layer.height() - top + CHOICE_GAP).max(0));
+        } else {
+            choices.set_valign(gtk::Align::Start);
+            choices.set_margin_bottom(0);
+            choices.set_margin_top(top + composer.height() + CHOICE_GAP);
+        }
     }
 
     /// The height the list takes: its rows, up to eight of them, with the frame around them.
@@ -827,6 +868,7 @@ impl Panel {
     fn hide_choices(&self) {
         self.widgets.choice_box.set_visible(false);
         *self.completion.borrow_mut() = None;
+        self.claim_escape();
     }
 
     fn choices_shown(&self) -> bool {
@@ -2176,6 +2218,123 @@ mod tests {
         found
     }
 
+    /// The labels of a menu's items, with the labels of each submenu's items after its own.
+    fn menu_labels(menu: &gio::MenuModel) -> Vec<String> {
+        let mut labels = Vec::new();
+        for index in 0..menu.n_items() {
+            if let Some(label) = menu.item_attribute_value(index, "label", None).and_then(|value| value.get::<String>()) {
+                labels.push(label);
+            }
+            if let Some(submenu) = menu.item_link(index, "submenu") {
+                labels.extend(menu_labels(&submenu).into_iter().map(|label| format!("  {label}")));
+            }
+        }
+        labels
+    }
+
+    /// When the panel is too narrow for the reasoning chooser, the choice moves to the overflow menu, even for a model
+    /// without levels of its own.
+    #[gtk::test]
+    fn a_hidden_reasoning_chooser_moves_to_the_overflow_menu() {
+        use crate::assistant::session::gate_tests::Fixture;
+        adw::init().unwrap();
+        crate::icons::register();
+        let fixture = Fixture::on(glib::MainContext::default(), vec![]);
+        let session = fixture.session.clone();
+        let connection = session.selection().connection.clone().unwrap();
+        session.service().set_models(&connection, &[akhsia_ai::provider::ModelInfo::named("plain")]).unwrap();
+        session.adjust(|selection| selection.model = Some("plain".into()));
+        let panel = build(session.clone(), Rc::new(|| {}), Rc::new(|| {}), crate::ui::assistant::dock::AttachFolder::none(), &super::Chrome::new());
+        let window = gtk::Window::new();
+        window.set_child(Some(&panel));
+        window.set_default_size(super::super::dock::OPEN_WIDTH, 760);
+        window.present();
+        settle();
+        let overflow = descendants::<gtk::MenuButton>(panel.upcast_ref()).into_iter().find(|button| button.has_css_class("ai-chooser")).expect("the overflow menu");
+        let labels = || overflow.menu_model().map(|menu| menu_labels(&menu)).unwrap_or_default();
+        assert!(!labels().iter().any(|label| label == "Reasoning Level"), "while the chooser shows, the menu leaves it out: {:?}", labels());
+        let chooser = descendants::<gtk::DropDown>(panel.upcast_ref()).into_iter().find(|drop| drop.tooltip_text().is_some_and(|tip| tip.to_lowercase().contains("reasoning"))).expect("the reasoning chooser");
+        chooser.set_visible(false);
+        settle();
+        let labels = labels();
+        let at = labels.iter().position(|label| label == "Reasoning Level").unwrap_or_else(|| panic!("the menu has the reasoning level: {labels:?}"));
+        assert_eq!(labels.get(at + 1).map(String::as_str), Some("  Default"), "{labels:?}");
+        window.close();
+    }
+
+    /// A picker opens with the current choice in the middle of what shows, when the list is long enough to scroll.
+    #[gtk::test]
+    fn a_long_picker_opens_with_the_current_choice_in_the_middle() {
+        use crate::assistant::session::gate_tests::Fixture;
+        adw::init().unwrap();
+        crate::icons::register();
+        let fixture = Fixture::on(glib::MainContext::default(), vec![]);
+        let session = fixture.session.clone();
+        let connection = session.selection().connection.clone().unwrap();
+        let models: Vec<_> = (1..=20).map(|number| akhsia_ai::provider::ModelInfo::named(format!("model-{number:02}"))).collect();
+        session.service().set_models(&connection, &models).unwrap();
+        session.adjust(|selection| selection.model = Some("model-12".into()));
+        let panel = build(session.clone(), Rc::new(|| {}), Rc::new(|| {}), crate::ui::assistant::dock::AttachFolder::none(), &super::Chrome::new());
+        let window = gtk::Window::new();
+        window.set_child(Some(&panel));
+        window.set_default_size(super::super::dock::OPEN_WIDTH, 760);
+        window.present();
+        settle();
+        let input = shown::<gtk::TextView>(&panel).pop().unwrap();
+        input.buffer().set_text("/model");
+        settle();
+        assert!(press(&input, gdk::Key::Return));
+        for _ in 0..5 {
+            settle();
+        }
+        assert_eq!(highlighted(panel.upcast_ref()).as_deref(), Some("model-12"));
+        let scroll = descendants::<gtk::ScrolledWindow>(&choice_box(panel.upcast_ref()).unwrap()).pop().unwrap();
+        let list = descendants::<gtk::ListBox>(scroll.upcast_ref()).pop().unwrap();
+        let row = list.selected_row().unwrap().compute_bounds(&list).unwrap();
+        let adjustment = scroll.vadjustment();
+        let row_middle = f64::from(row.y() + row.height() / 2.0);
+        let view_middle = adjustment.value() + adjustment.page_size() / 2.0;
+        assert!(adjustment.value() > 0.0, "the list is scrolled to the current model");
+        assert!((row_middle - view_middle).abs() <= f64::from(row.height()), "the current model is in the middle: row at {row_middle}, middle at {view_middle}");
+        window.close();
+    }
+
+    /// The list sits above the box being typed in and never over it, however many choices it has; with few of them it is
+    /// only as tall as they are.
+    #[gtk::test]
+    fn the_choices_stay_above_the_line_being_typed() {
+        use crate::assistant::session::gate_tests::Fixture;
+        adw::init().unwrap();
+        crate::icons::register();
+        let fixture = Fixture::on(glib::MainContext::default(), vec![]);
+        let panel = build(fixture.session.clone(), Rc::new(|| {}), Rc::new(|| {}), crate::ui::assistant::dock::AttachFolder::none(), &super::Chrome::new());
+        let window = gtk::Window::new();
+        window.set_child(Some(&panel));
+        window.set_default_size(super::super::dock::OPEN_WIDTH, 760);
+        window.present();
+        settle();
+        let input = shown::<gtk::TextView>(&panel).pop().unwrap();
+        let buffer = input.buffer();
+        let choices = choice_box(panel.upcast_ref()).unwrap();
+        let bounds = |widget: &gtk::Widget| widget.compute_bounds(&panel).expect("shown");
+        let check = |typed: &str, rows: usize| {
+            buffer.set_text(typed);
+            settle();
+            settle();
+            assert_eq!(listed(panel.upcast_ref()).map(|names| names.len()), Some(rows), "{typed}");
+            let composer = input.ancestor(gtk::ScrolledWindow::static_type()).expect("the composer");
+            let (list, boxed) = (bounds(&choices), bounds(&composer));
+            assert!(list.y() + list.height() <= boxed.y(), "after {typed:?} the list ends at {} but the composer starts at {}", list.y() + list.height(), boxed.y());
+            list.height()
+        };
+        let all = check("/", crate::assistant::commands::COMMANDS.len());
+        let one = check("/connect", 1);
+        let row = descendants::<gtk::ListBoxRow>(&choices).first().map(|row| row.height()).expect("a row");
+        assert!(one <= (2 * row) as f32, "one choice is about one row tall, with its frame: {one} for a row of {row}");
+        assert!(one * 3.0 < all, "one choice takes about one row, not the room of eight ({one} against {all})");
+        window.close();
+    }
+
     #[gtk::test]
     fn a_picker_lists_the_choices_with_the_current_one_highlighted_and_applies_the_one_taken() {
         use crate::assistant::session::gate_tests::Fixture;
@@ -2236,9 +2395,11 @@ mod tests {
         run("/thinking");
         assert_eq!(listed(&panel), Some(vec!["On".to_owned(), "Off".to_owned()]));
         assert_eq!(highlighted(&panel).as_deref(), Some(if shown_before { "On" } else { "Off" }));
+        assert!(input.has_css_class(super::super::TAKES_ESCAPE), "while a picker is listed, the window leaves Escape to the composer");
         assert!(press(&input, gdk::Key::Escape));
         settle();
         assert_eq!(listed(&panel), None);
+        assert!(!input.has_css_class(super::super::TAKES_ESCAPE), "once it is gone, the window has Escape again");
         assert_eq!(session.selection().show_thinking, shown_before, "Escape changes nothing");
 
         // Typing closes a picker and completes as usual.
