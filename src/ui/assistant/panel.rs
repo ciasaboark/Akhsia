@@ -871,6 +871,17 @@ impl Panel {
         self.claim_escape();
     }
 
+    /// Closes the list for a click on `picked`, unless it is in the list or in the composer, where a click moves the
+    /// cursor or takes a choice.
+    fn clicked(&self, picked: Option<&gtk::Widget>) {
+        let inside = |widget: &gtk::Widget| {
+            picked.is_some_and(|picked| picked == widget || picked.is_ancestor(widget))
+        };
+        if self.choices_shown() && !inside(self.widgets.choice_box.upcast_ref()) && !inside(self.widgets.composer.upcast_ref()) {
+            self.hide_choices();
+        }
+    }
+
     fn choices_shown(&self) -> bool {
         self.widgets.choice_box.is_visible()
     }
@@ -1597,6 +1608,35 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
         }
     });
     input.add_controller(leaving);
+    // A click outside the list and the composer closes the list too, wherever it lands in the window: on the
+    // conversation, the toolbar or anything else that does not take the keyboard from the composer. The click is
+    // watched before anything under it gets it, and still goes on to whatever it was on.
+    let clicks: Rc<RefCell<Option<(gtk::Widget, gtk::GestureClick)>>> = Rc::default();
+    choice_layer.connect_realize({
+        let panel = Rc::downgrade(&panel);
+        let clicks = clicks.clone();
+        move |layer| {
+            let Some(root) = layer.root().map(|root| root.upcast::<gtk::Widget>()) else { return };
+            let click = gtk::GestureClick::new();
+            click.set_button(0);
+            click.set_propagation_phase(gtk::PropagationPhase::Capture);
+            click.connect_pressed({
+                let panel = panel.clone();
+                move |click, _, x, y| {
+                    let Some(panel) = panel.upgrade() else { return };
+                    let picked = click.widget().and_then(|root| root.pick(x, y, gtk::PickFlags::DEFAULT));
+                    panel.clicked(picked.as_ref());
+                }
+            });
+            root.add_controller(click.clone());
+            *clicks.borrow_mut() = Some((root, click));
+        }
+    });
+    choice_layer.connect_unrealize(move |_| {
+        if let Some((root, click)) = clicks.borrow_mut().take() {
+            root.remove_controller(&click);
+        }
+    });
     // The list follows the size of the panel while it is shown: when the panel or the composer changes size, it is
     // placed again, so that it stays as wide as the composer and above the line.
     let sizes = Cell::new((0, 0, 0.0));
@@ -2216,6 +2256,47 @@ mod tests {
             child = current.next_sibling();
         }
         found
+    }
+
+    /// A click anywhere outside the list and the composer closes the list; one inside either leaves it open.
+    #[gtk::test]
+    fn a_click_outside_the_list_closes_it() {
+        use crate::assistant::session::gate_tests::Fixture;
+        adw::init().unwrap();
+        crate::icons::register();
+        let fixture = Fixture::on(glib::MainContext::default(), vec![]);
+        let panel = build(fixture.session.clone(), Rc::new(|| {}), Rc::new(|| {}), crate::ui::assistant::dock::AttachFolder::none(), &super::Chrome::new());
+        let window = gtk::Window::new();
+        window.set_child(Some(&panel));
+        window.set_default_size(super::super::dock::OPEN_WIDTH, 760);
+        window.present();
+        settle();
+        let input = shown::<gtk::TextView>(&panel).pop().unwrap();
+        let click = |widget: &gtk::Widget| {
+            let (x, y) = widget.translate_coordinates(&window, 2.0, 2.0).unwrap();
+            let controllers = window.observe_controllers();
+            let gesture = (0..controllers.n_items())
+                .filter_map(|index| controllers.item(index).and_downcast::<gtk::GestureClick>())
+                .find(|gesture| gesture.propagation_phase() == gtk::PropagationPhase::Capture)
+                .expect("the window watches clicks");
+            gesture.emit_by_name::<()>("pressed", &[&1i32, &x, &y]);
+            settle();
+        };
+        input.buffer().set_text("/");
+        settle();
+        settle();
+        let shown = || choice_box(panel.upcast_ref()).is_some_and(|choices| choices.is_visible());
+        assert!(shown());
+        click(input.upcast_ref());
+        assert!(shown(), "a click in the composer leaves the list open");
+        let list = descendants::<gtk::ListBox>(&choice_box(panel.upcast_ref()).unwrap()).pop().unwrap();
+        click(list.upcast_ref());
+        assert!(shown(), "a click in the list leaves it open");
+        let elsewhere = descendants::<gtk::ScrolledWindow>(panel.upcast_ref()).into_iter().next().expect("the conversation");
+        click(elsewhere.upcast_ref());
+        assert!(!shown(), "a click on the conversation closes the list");
+        assert!(!input.has_css_class(super::super::TAKES_ESCAPE));
+        window.close();
     }
 
     /// The labels of a menu's items, with the labels of each submenu's items after its own.
