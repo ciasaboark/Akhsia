@@ -15,6 +15,7 @@ use super::approval_card::Extra;
 use super::gate_strip::GateStrip;
 use crate::assistant::chat_images::{self, ChatImage};
 use crate::assistant::commands;
+use crate::assistant::status::grouped;
 use crate::assistant::gates::{NEW_REPORT_GATES, Offer};
 use crate::application_database::assistant::StoredConnection;
 use crate::assistant::session::{ChatSession, Update};
@@ -371,7 +372,13 @@ impl Panel {
         self.widgets.send_shown.set_reveal_child(!running || written);
         self.widgets.hint.set_label(if self.session.can_send_now() { SEND_NOW_HINT } else { CANCEL_HINT });
         self.widgets.hint_shown.set_reveal_child(running && self.widgets.focus.contains_focus());
-        if running {
+        self.claim_escape();
+    }
+
+    /// Tells the window whether the composer has a use for Escape now: to hide the choices listed at the cursor, or to
+    /// send what is waiting or stop the turn that runs. Otherwise the window keeps Escape for its own use.
+    fn claim_escape(&self) {
+        if self.session.is_running() || self.choices_shown() {
             self.widgets.input.add_css_class(super::TAKES_ESCAPE);
         } else {
             self.widgets.input.remove_css_class(super::TAKES_ESCAPE);
@@ -433,7 +440,9 @@ impl Panel {
             }
             menu.append_submenu(Some("Model"), &models);
         }
-        if !self.widgets.reasoning.is_visible() && !choices.levels.is_empty() {
+        // Whenever its chooser is hidden, even for a model without levels, where it holds only the default; otherwise
+        // the choice would vanish from the panel instead of moving here.
+        if !self.widgets.reasoning.is_visible() {
             let levels = gio::Menu::new();
             for (id, name) in std::iter::once(("", DEFAULT_REASONING)).chain(choices.levels.iter().map(|level| (level.id(), level.label()))) {
                 let item = gio::MenuItem::new(Some(name), None);
@@ -638,6 +647,19 @@ impl Panel {
                 session.send("Continue.");
             }
             "/reports" => session.list_reports(),
+            "/model" => self.open_picker(self.model_picker(), "There are no models to choose from. Set up a connection first."),
+            "/connection" => self.open_picker(self.connection_picker(), "There are no connections. Set one up first."),
+            "/reasoning" => self.open_picker(self.reasoning_picker(), "This model has no reasoning levels to choose from."),
+            "/thinking" => self.open_picker(completion::thinking_picker(session.selection().show_thinking), ""),
+            "/usage" => session.information(self.usage_text()),
+            "/revoke" => {
+                if session.open_gates().is_empty() {
+                    session.information("No approvals are remembered.");
+                } else {
+                    session.revoke_all();
+                    session.information("Every remembered approval was forgotten. The assistant asks again next time.");
+                }
+            }
             "/copy" => match session.last_reply() {
                 Some(text) => {
                     if let Some(display) = gdk::Display::default() {
@@ -659,11 +681,89 @@ impl Panel {
         buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).to_string()
     }
 
+    /// Lists a picker at the cursor, or says why there is nothing to choose from.
+    fn open_picker(&self, picker: Option<completion::Completions>, nothing: &str) {
+        let Some(picker) = picker else {
+            self.session.information(nothing);
+            return;
+        };
+        let buffer = self.widgets.input.buffer();
+        let cursor = buffer.iter_at_offset(buffer.cursor_position());
+        self.list_choices(picker, &cursor);
+    }
+
+    /// The connections that can be chosen, with the current one checked.
+    fn connection_picker(&self) -> Option<completion::Completions> {
+        let connections: Vec<(String, String)> = self
+            .session
+            .service()
+            .connections()
+            .iter()
+            .map(|stored| (stored.connection.id.clone(), stored.connection.title()))
+            .collect();
+        completion::connection_picker(&connections, self.session.selection().connection.as_deref())
+    }
+
+    /// The models of the current connection, as the model chooser lists them, with the current one checked.
+    fn model_picker(&self) -> Option<completion::Completions> {
+        let selection = self.session.selection();
+        let current = self
+            .session
+            .service()
+            .connections()
+            .into_iter()
+            .find(|stored| Some(&stored.connection.id) == selection.connection.as_ref())
+            .and_then(|stored| selection.model_id(&stored));
+        completion::model_picker(&self.choices.borrow().models, current.as_deref())
+    }
+
+    /// The reasoning levels of the current model, with the current one checked.
+    fn reasoning_picker(&self) -> Option<completion::Completions> {
+        completion::reasoning_picker(DEFAULT_REASONING, &self.choices.borrow().levels, self.session.selection().reasoning)
+    }
+
+    /// The tokens the current connection has used today and this month, and its limits.
+    fn usage_text(&self) -> String {
+        let selection = self.session.selection();
+        let service = self.session.service();
+        let Some(stored) = selection.connection.as_deref().and_then(|id| service.connection(id)) else {
+            return "There is no connection, so no tokens have been used.".to_owned();
+        };
+        let used = service.usage(&stored.connection.id);
+        let limits = stored.connection.limits;
+        let line = |period: &str, used: u64, limit: Option<u64>| match limit {
+            Some(limit) => format!("{period}: {} of {} tokens", grouped(used), grouped(limit)),
+            None => format!("{period}: {} tokens", grouped(used)),
+        };
+        format!(
+            "Tokens used by {}\n{}\n{}",
+            stored.connection.title(),
+            line("Today", used.today, limits.daily),
+            line("This month", used.this_month, limits.monthly)
+        )
+    }
+
+    /// Takes a choice of a picker: it changes the chat's selection the same way the choosers do.
+    fn apply_pick(&self, pick: completion::Pick) {
+        use completion::Pick;
+        let session = &self.session;
+        match pick {
+            Pick::Connection(id) => session.choose_connection(&id),
+            Pick::Model(model) => session.adjust(|selection| selection.model = Some(model)),
+            Pick::Reasoning(level) => session.adjust(|selection| selection.reasoning = level),
+            Pick::Thinking(shown) => session.adjust(|selection| selection.show_thinking = shown),
+        }
+    }
+
     /// Works out what is listed for what is typed at the cursor. The choices are offered only where the text before
     /// the cursor completes a command or a report, and the text after the cursor is empty or starts with a space: a
     /// choice is not offered over a word. Escape hides them until the text changes.
     fn refresh_completion(&self) {
         let buffer = self.widgets.input.buffer();
+        // A picker stays listed until something is typed.
+        if self.completion.borrow().as_ref().is_some_and(|completions| completions.picker) && buffer.char_count() == 0 {
+            return;
+        }
         let cursor = buffer.iter_at_offset(buffer.cursor_position());
         let after = buffer.text(&cursor, &buffer.end_iter(), false);
         let completions = if self.completion_dismissed.get() || !(after.is_empty() || after.starts_with(char::is_whitespace)) {
@@ -690,37 +790,71 @@ impl Panel {
             for choice in &completions.choices {
                 list.append(&choice_row(choice));
             }
-            list.select_row(list.row_at_index(0).as_ref());
+            let start = completions.choices.iter().position(|choice| choice.checked == Some(true)).unwrap_or(0);
+            list.select_row(list.row_at_index(start as i32).as_ref());
             // The height of the rows that are listed at most, measured from a row, so that it follows the text size.
             let row_height = list.row_at_index(0).map_or(0, |row| row.measure(gtk::Orientation::Vertical, -1).1);
+            let rows = (completions.choices.len() as i32).min(MAX_CHOICES_LISTED);
+            // Exactly as tall as the rows listed, so that a short list has no empty room under its rows.
+            self.widgets.choice_scroll.set_min_content_height(-1);
             self.widgets.choice_scroll.set_max_content_height(if row_height > 0 { row_height * MAX_CHOICES_LISTED } else { -1 });
+            self.widgets.choice_scroll.set_min_content_height(if row_height > 0 { row_height * rows } else { -1 });
+            // A scroll bar wants room for its own least length, which would leave a short list taller than its rows.
+            let scrolls = completions.choices.len() > MAX_CHOICES_LISTED as usize;
+            self.widgets.choice_scroll.set_vscrollbar_policy(if scrolls { gtk::PolicyType::Automatic } else { gtk::PolicyType::Never });
+            self.centre_choice(start as i32, row_height);
             *self.completion.borrow_mut() = Some(completions);
         }
         self.place_choices();
     }
 
-    /// Places the list over the composer, as wide as the composer and lined up with its left edge. It sits above the
-    /// line the cursor is on, its bottom edge at the top of that line; where there is no room above, it goes below the
-    /// line instead, so that the line being typed is never covered.
+    /// Scrolls the list so that the choice at `index` is in the middle of what shows, or as near the middle as the ends
+    /// of the list allow. It is done once the list has its size, which it does not have yet while it is being filled.
+    fn centre_choice(&self, index: i32, row_height: i32) {
+        let scroll = &self.widgets.choice_scroll;
+        let adjustment = scroll.vadjustment();
+        adjustment.set_value(0.0);
+        if index == 0 || row_height <= 0 {
+            return;
+        }
+        let middle = f64::from(index * row_height) + f64::from(row_height) / 2.0;
+        scroll.add_tick_callback(move |_, _| {
+            let page = adjustment.page_size();
+            // Not laid out yet: try again at the next frame.
+            if page <= 0.0 {
+                return glib::ControlFlow::Continue;
+            }
+            adjustment.set_value((middle - page / 2.0).clamp(adjustment.lower(), adjustment.upper() - page));
+            glib::ControlFlow::Break
+        });
+    }
+
+    /// Places the list as wide as the composer and lined up with its left edge. It sits above the composer, held by its
+    /// bottom edge just above the composer's top, so that it grows upward whatever height it takes and never covers the
+    /// box being typed in; where there is no room above, it goes below the composer instead.
     fn place_choices(&self) {
-        let input = &self.widgets.input;
-        let buffer = input.buffer();
-        let cursor = buffer.iter_at_offset(buffer.cursor_position());
-        let location = input.iter_location(&cursor);
-        let (x, y) = input.buffer_to_window_coords(gtk::TextWindowType::Widget, location.x(), location.y());
         let layer = &self.widgets.choice_layer;
         let composer = &self.widgets.composer;
-        let (Some((left, _)), Some((_, top))) = (composer.translate_coordinates(layer, 0.0, 0.0), input.translate_coordinates(layer, f64::from(x), f64::from(y))) else {
+        let Some((left, top)) = composer.translate_coordinates(layer, 0.0, 0.0) else {
             return;
         };
         let width = composer.width().min((f64::from(layer.width()) - left).max(0.0) as i32).max(0);
         self.widgets.choice_box.set_size_request(width, -1);
         self.widgets.choice_box.set_margin_start(left.round().max(0.0) as i32);
         self.widgets.choice_box.set_visible(true);
-        let (top, line_height) = (top.round() as i32, location.height());
+        self.claim_escape();
+        let top = top.round() as i32;
+        let choices = &self.widgets.choice_box;
         // A small gap keeps the list off the line's glyphs.
-        let above = top - self.choices_height() - CHOICE_GAP;
-        self.widgets.choice_box.set_margin_top(if above >= 0 { above } else { top + line_height });
+        if top - self.choices_height() - CHOICE_GAP >= 0 {
+            choices.set_valign(gtk::Align::End);
+            choices.set_margin_top(0);
+            choices.set_margin_bottom((layer.height() - top + CHOICE_GAP).max(0));
+        } else {
+            choices.set_valign(gtk::Align::Start);
+            choices.set_margin_bottom(0);
+            choices.set_margin_top(top + composer.height() + CHOICE_GAP);
+        }
     }
 
     /// The height the list takes: its rows, up to eight of them, with the frame around them.
@@ -734,6 +868,18 @@ impl Panel {
     fn hide_choices(&self) {
         self.widgets.choice_box.set_visible(false);
         *self.completion.borrow_mut() = None;
+        self.claim_escape();
+    }
+
+    /// Closes the list for a click on `picked`, unless it is in the list or in the composer, where a click moves the
+    /// cursor or takes a choice.
+    fn clicked(&self, picked: Option<&gtk::Widget>) {
+        let inside = |widget: &gtk::Widget| {
+            picked.is_some_and(|picked| picked == widget || picked.is_ancestor(widget))
+        };
+        if self.choices_shown() && !inside(self.widgets.choice_box.upcast_ref()) && !inside(self.widgets.composer.upcast_ref()) {
+            self.hide_choices();
+        }
     }
 
     fn choices_shown(&self) -> bool {
@@ -771,6 +917,12 @@ impl Panel {
     fn accept_index(&self, index: usize) -> bool {
         let Some(completions) = self.completion.borrow().clone() else { return false };
         let Some(choice) = completions.choices.get(index) else { return false };
+        if let Some(pick) = choice.pick.clone() {
+            self.hide_choices();
+            self.apply_pick(pick);
+            self.update_send();
+            return true;
+        }
         let buffer = self.widgets.input.buffer();
         let cursor = buffer.cursor_position();
         let mut from = buffer.iter_at_offset((cursor - completions.replaces as i32).max(0));
@@ -791,6 +943,13 @@ fn choice_row(choice: &completion::Choice) -> gtk::ListBoxRow {
     line.set_margin_end(8);
     line.set_margin_top(3);
     line.set_margin_bottom(3);
+    // A picker checks its current choice; the others keep the mark's room, so that the names line up.
+    if let Some(checked) = choice.checked {
+        let mark = gtk::Image::from_icon_name("object-select-symbolic");
+        mark.set_opacity(if checked { 1.0 } else { 0.0 });
+        mark.set_accessible_role(gtk::AccessibleRole::Presentation);
+        line.append(&mark);
+    }
     if choice.summary.is_empty() {
         // A report is listed by its title alone, which takes the whole row.
         line.append(&gtk::Label::builder().label(&choice.label).xalign(0.0).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::End).css_classes(["ai-choice-name"]).build());
@@ -801,7 +960,11 @@ fn choice_row(choice: &completion::Choice) -> gtk::ListBoxRow {
         line.append(&gtk::Label::builder().label(&choice.summary).xalign(0.0).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::End).tooltip_text(&choice.summary).css_classes(["dim-label"]).build());
     }
     // The rows do not take the keyboard, so that clicking one leaves the composer focused and the list open until it is taken.
-    gtk::ListBoxRow::builder().child(&line).hexpand(true).can_focus(false).css_classes(["ai-choice"]).build()
+    let row = gtk::ListBoxRow::builder().child(&line).hexpand(true).can_focus(false).css_classes(["ai-choice"]).build();
+    if choice.checked == Some(true) {
+        row.update_property(&[gtk::accessible::Property::Description("Current choice")]);
+    }
+    row
 }
 
 fn typing_dots() -> gtk::Box {
@@ -1445,6 +1608,35 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
         }
     });
     input.add_controller(leaving);
+    // A click outside the list and the composer closes the list too, wherever it lands in the window: on the
+    // conversation, the toolbar or anything else that does not take the keyboard from the composer. The click is
+    // watched before anything under it gets it, and still goes on to whatever it was on.
+    let clicks: Rc<RefCell<Option<(gtk::Widget, gtk::GestureClick)>>> = Rc::default();
+    choice_layer.connect_realize({
+        let panel = Rc::downgrade(&panel);
+        let clicks = clicks.clone();
+        move |layer| {
+            let Some(root) = layer.root().map(|root| root.upcast::<gtk::Widget>()) else { return };
+            let click = gtk::GestureClick::new();
+            click.set_button(0);
+            click.set_propagation_phase(gtk::PropagationPhase::Capture);
+            click.connect_pressed({
+                let panel = panel.clone();
+                move |click, _, x, y| {
+                    let Some(panel) = panel.upgrade() else { return };
+                    let picked = click.widget().and_then(|root| root.pick(x, y, gtk::PickFlags::DEFAULT));
+                    panel.clicked(picked.as_ref());
+                }
+            });
+            root.add_controller(click.clone());
+            *clicks.borrow_mut() = Some((root, click));
+        }
+    });
+    choice_layer.connect_unrealize(move |_| {
+        if let Some((root, click)) = clicks.borrow_mut().take() {
+            root.remove_controller(&click);
+        }
+    });
     // The list follows the size of the panel while it is shown: when the panel or the composer changes size, it is
     // placed again, so that it stays as wide as the composer and above the line.
     let sizes = Cell::new((0, 0, 0.0));
@@ -2044,6 +2236,282 @@ mod tests {
         }
     }
 
+    /// The name of the highlighted choice, when choices are listed.
+    fn highlighted(panel: &gtk::Widget) -> Option<String> {
+        let choices = choice_box(panel).filter(gtk::Widget::is_visible)?;
+        let list = descendants::<gtk::ListBox>(&choices).pop()?;
+        let mut names = Vec::new();
+        choice_names(list.selected_row()?.upcast_ref(), &mut names);
+        names.into_iter().next()
+    }
+
+    fn descendants<T: IsA<gtk::Widget>>(widget: &gtk::Widget) -> Vec<T> {
+        let mut found = Vec::new();
+        let mut child = widget.first_child();
+        while let Some(current) = child {
+            if let Some(widget) = current.downcast_ref::<T>() {
+                found.push(widget.clone());
+            }
+            found.extend(descendants::<T>(&current));
+            child = current.next_sibling();
+        }
+        found
+    }
+
+    /// A click anywhere outside the list and the composer closes the list; one inside either leaves it open.
+    #[gtk::test]
+    fn a_click_outside_the_list_closes_it() {
+        use crate::assistant::session::gate_tests::Fixture;
+        adw::init().unwrap();
+        crate::icons::register();
+        let fixture = Fixture::on(glib::MainContext::default(), vec![]);
+        let panel = build(fixture.session.clone(), Rc::new(|| {}), Rc::new(|| {}), crate::ui::assistant::dock::AttachFolder::none(), &super::Chrome::new());
+        let window = gtk::Window::new();
+        window.set_child(Some(&panel));
+        window.set_default_size(super::super::dock::OPEN_WIDTH, 760);
+        window.present();
+        settle();
+        let input = shown::<gtk::TextView>(&panel).pop().unwrap();
+        let click = |widget: &gtk::Widget| {
+            let (x, y) = widget.translate_coordinates(&window, 2.0, 2.0).unwrap();
+            let controllers = window.observe_controllers();
+            let gesture = (0..controllers.n_items())
+                .filter_map(|index| controllers.item(index).and_downcast::<gtk::GestureClick>())
+                .find(|gesture| gesture.propagation_phase() == gtk::PropagationPhase::Capture)
+                .expect("the window watches clicks");
+            gesture.emit_by_name::<()>("pressed", &[&1i32, &x, &y]);
+            settle();
+        };
+        input.buffer().set_text("/");
+        settle();
+        settle();
+        let shown = || choice_box(panel.upcast_ref()).is_some_and(|choices| choices.is_visible());
+        assert!(shown());
+        click(input.upcast_ref());
+        assert!(shown(), "a click in the composer leaves the list open");
+        let list = descendants::<gtk::ListBox>(&choice_box(panel.upcast_ref()).unwrap()).pop().unwrap();
+        click(list.upcast_ref());
+        assert!(shown(), "a click in the list leaves it open");
+        let elsewhere = descendants::<gtk::ScrolledWindow>(panel.upcast_ref()).into_iter().next().expect("the conversation");
+        click(elsewhere.upcast_ref());
+        assert!(!shown(), "a click on the conversation closes the list");
+        assert!(!input.has_css_class(super::super::TAKES_ESCAPE));
+        window.close();
+    }
+
+    /// The labels of a menu's items, with the labels of each submenu's items after its own.
+    fn menu_labels(menu: &gio::MenuModel) -> Vec<String> {
+        let mut labels = Vec::new();
+        for index in 0..menu.n_items() {
+            if let Some(label) = menu.item_attribute_value(index, "label", None).and_then(|value| value.get::<String>()) {
+                labels.push(label);
+            }
+            if let Some(submenu) = menu.item_link(index, "submenu") {
+                labels.extend(menu_labels(&submenu).into_iter().map(|label| format!("  {label}")));
+            }
+        }
+        labels
+    }
+
+    /// When the panel is too narrow for the reasoning chooser, the choice moves to the overflow menu, even for a model
+    /// without levels of its own.
+    #[gtk::test]
+    fn a_hidden_reasoning_chooser_moves_to_the_overflow_menu() {
+        use crate::assistant::session::gate_tests::Fixture;
+        adw::init().unwrap();
+        crate::icons::register();
+        let fixture = Fixture::on(glib::MainContext::default(), vec![]);
+        let session = fixture.session.clone();
+        let connection = session.selection().connection.clone().unwrap();
+        session.service().set_models(&connection, &[akhsia_ai::provider::ModelInfo::named("plain")]).unwrap();
+        session.adjust(|selection| selection.model = Some("plain".into()));
+        let panel = build(session.clone(), Rc::new(|| {}), Rc::new(|| {}), crate::ui::assistant::dock::AttachFolder::none(), &super::Chrome::new());
+        let window = gtk::Window::new();
+        window.set_child(Some(&panel));
+        window.set_default_size(super::super::dock::OPEN_WIDTH, 760);
+        window.present();
+        settle();
+        let overflow = descendants::<gtk::MenuButton>(panel.upcast_ref()).into_iter().find(|button| button.has_css_class("ai-chooser")).expect("the overflow menu");
+        let labels = || overflow.menu_model().map(|menu| menu_labels(&menu)).unwrap_or_default();
+        assert!(!labels().iter().any(|label| label == "Reasoning Level"), "while the chooser shows, the menu leaves it out: {:?}", labels());
+        let chooser = descendants::<gtk::DropDown>(panel.upcast_ref()).into_iter().find(|drop| drop.tooltip_text().is_some_and(|tip| tip.to_lowercase().contains("reasoning"))).expect("the reasoning chooser");
+        chooser.set_visible(false);
+        settle();
+        let labels = labels();
+        let at = labels.iter().position(|label| label == "Reasoning Level").unwrap_or_else(|| panic!("the menu has the reasoning level: {labels:?}"));
+        assert_eq!(labels.get(at + 1).map(String::as_str), Some("  Default"), "{labels:?}");
+        window.close();
+    }
+
+    /// A picker opens with the current choice in the middle of what shows, when the list is long enough to scroll.
+    #[gtk::test]
+    fn a_long_picker_opens_with_the_current_choice_in_the_middle() {
+        use crate::assistant::session::gate_tests::Fixture;
+        adw::init().unwrap();
+        crate::icons::register();
+        let fixture = Fixture::on(glib::MainContext::default(), vec![]);
+        let session = fixture.session.clone();
+        let connection = session.selection().connection.clone().unwrap();
+        let models: Vec<_> = (1..=20).map(|number| akhsia_ai::provider::ModelInfo::named(format!("model-{number:02}"))).collect();
+        session.service().set_models(&connection, &models).unwrap();
+        session.adjust(|selection| selection.model = Some("model-12".into()));
+        let panel = build(session.clone(), Rc::new(|| {}), Rc::new(|| {}), crate::ui::assistant::dock::AttachFolder::none(), &super::Chrome::new());
+        let window = gtk::Window::new();
+        window.set_child(Some(&panel));
+        window.set_default_size(super::super::dock::OPEN_WIDTH, 760);
+        window.present();
+        settle();
+        let input = shown::<gtk::TextView>(&panel).pop().unwrap();
+        input.buffer().set_text("/model");
+        settle();
+        assert!(press(&input, gdk::Key::Return));
+        for _ in 0..5 {
+            settle();
+        }
+        assert_eq!(highlighted(panel.upcast_ref()).as_deref(), Some("model-12"));
+        let scroll = descendants::<gtk::ScrolledWindow>(&choice_box(panel.upcast_ref()).unwrap()).pop().unwrap();
+        let list = descendants::<gtk::ListBox>(scroll.upcast_ref()).pop().unwrap();
+        let row = list.selected_row().unwrap().compute_bounds(&list).unwrap();
+        let adjustment = scroll.vadjustment();
+        let row_middle = f64::from(row.y() + row.height() / 2.0);
+        let view_middle = adjustment.value() + adjustment.page_size() / 2.0;
+        assert!(adjustment.value() > 0.0, "the list is scrolled to the current model");
+        assert!((row_middle - view_middle).abs() <= f64::from(row.height()), "the current model is in the middle: row at {row_middle}, middle at {view_middle}");
+        window.close();
+    }
+
+    /// The list sits above the box being typed in and never over it, however many choices it has; with few of them it is
+    /// only as tall as they are.
+    #[gtk::test]
+    fn the_choices_stay_above_the_line_being_typed() {
+        use crate::assistant::session::gate_tests::Fixture;
+        adw::init().unwrap();
+        crate::icons::register();
+        let fixture = Fixture::on(glib::MainContext::default(), vec![]);
+        let panel = build(fixture.session.clone(), Rc::new(|| {}), Rc::new(|| {}), crate::ui::assistant::dock::AttachFolder::none(), &super::Chrome::new());
+        let window = gtk::Window::new();
+        window.set_child(Some(&panel));
+        window.set_default_size(super::super::dock::OPEN_WIDTH, 760);
+        window.present();
+        settle();
+        let input = shown::<gtk::TextView>(&panel).pop().unwrap();
+        let buffer = input.buffer();
+        let choices = choice_box(panel.upcast_ref()).unwrap();
+        let bounds = |widget: &gtk::Widget| widget.compute_bounds(&panel).expect("shown");
+        let check = |typed: &str, rows: usize| {
+            buffer.set_text(typed);
+            settle();
+            settle();
+            assert_eq!(listed(panel.upcast_ref()).map(|names| names.len()), Some(rows), "{typed}");
+            let composer = input.ancestor(gtk::ScrolledWindow::static_type()).expect("the composer");
+            let (list, boxed) = (bounds(&choices), bounds(&composer));
+            assert!(list.y() + list.height() <= boxed.y(), "after {typed:?} the list ends at {} but the composer starts at {}", list.y() + list.height(), boxed.y());
+            list.height()
+        };
+        let all = check("/", crate::assistant::commands::COMMANDS.len());
+        let one = check("/connect", 1);
+        let row = descendants::<gtk::ListBoxRow>(&choices).first().map(|row| row.height()).expect("a row");
+        assert!(one <= (2 * row) as f32, "one choice is about one row tall, with its frame: {one} for a row of {row}");
+        assert!(one * 3.0 < all, "one choice takes about one row, not the room of eight ({one} against {all})");
+        window.close();
+    }
+
+    #[gtk::test]
+    fn a_picker_lists_the_choices_with_the_current_one_highlighted_and_applies_the_one_taken() {
+        use crate::assistant::session::gate_tests::Fixture;
+        adw::init().unwrap();
+        crate::icons::register();
+        let fixture = Fixture::on(glib::MainContext::default(), vec![]);
+        let session = fixture.session.clone();
+        let connection = session.selection().connection.clone().expect("the fixture has a connection");
+        let levels = vec![ReasoningLevel::Low, ReasoningLevel::High];
+        let models =
+            [akhsia_ai::provider::ModelInfo::named("small"), akhsia_ai::provider::ModelInfo { reasoning_levels: levels, ..akhsia_ai::provider::ModelInfo::named("large") }];
+        session.service().set_models(&connection, &models).unwrap();
+        session.adjust(|selection| selection.model = Some("small".into()));
+        let panel = build(session.clone(), Rc::new(|| {}), Rc::new(|| {}), crate::ui::assistant::dock::AttachFolder::none(), &super::Chrome::new());
+        let window = gtk::Window::new();
+        window.set_child(Some(&panel));
+        window.set_default_size(super::super::dock::OPEN_WIDTH, 760);
+        window.present();
+        settle();
+        let input = shown::<gtk::TextView>(&panel).pop().unwrap();
+        let buffer = input.buffer();
+        // A command typed in full lists nothing, so Enter carries it out.
+        let run = |command: &str| {
+            buffer.set_text(command);
+            settle();
+            assert_eq!(listed(&panel), None, "{command} is already whole");
+            assert!(press(&input, gdk::Key::Return), "Enter carries {command} out");
+            settle();
+        };
+        let last_notice = || match session.item(session.item_count() - 1) {
+            Some(Item::Notice { text, .. }) => text,
+            other => panic!("expected a notice, got {other:?}"),
+        };
+
+        // /model lists the models, starting on the current one.
+        run("/model");
+        assert_eq!(buffer.char_count(), 0, "the command is not left in the composer");
+        assert_eq!(listed(&panel), Some(vec!["small".to_owned(), "large".to_owned()]));
+        assert_eq!(highlighted(&panel).as_deref(), Some("small"));
+        assert!(press(&input, gdk::Key::Down));
+        assert_eq!(highlighted(&panel).as_deref(), Some("large"));
+        assert!(press(&input, gdk::Key::Return), "Enter takes the highlighted model");
+        settle();
+        assert_eq!(listed(&panel), None, "the picker closes");
+        assert_eq!(session.selection().model.as_deref(), Some("large"));
+        assert_eq!(buffer.char_count(), 0, "a pick writes nothing");
+
+        // /reasoning lists the default and the model's levels.
+        run("/reasoning");
+        assert_eq!(listed(&panel), Some(vec![DEFAULT_REASONING.to_owned(), ReasoningLevel::Low.label().to_owned(), ReasoningLevel::High.label().to_owned()]));
+        assert_eq!(highlighted(&panel).as_deref(), Some(DEFAULT_REASONING));
+        assert!(press(&input, gdk::Key::Down) && press(&input, gdk::Key::Down) && press(&input, gdk::Key::Tab), "Tab takes a pick too");
+        settle();
+        assert_eq!(session.selection().reasoning, Some(ReasoningLevel::High));
+
+        // /thinking is On and Off; Escape leaves it as it was.
+        let shown_before = session.selection().show_thinking;
+        run("/thinking");
+        assert_eq!(listed(&panel), Some(vec!["On".to_owned(), "Off".to_owned()]));
+        assert_eq!(highlighted(&panel).as_deref(), Some(if shown_before { "On" } else { "Off" }));
+        assert!(input.has_css_class(super::super::TAKES_ESCAPE), "while a picker is listed, the window leaves Escape to the composer");
+        assert!(press(&input, gdk::Key::Escape));
+        settle();
+        assert_eq!(listed(&panel), None);
+        assert!(!input.has_css_class(super::super::TAKES_ESCAPE), "once it is gone, the window has Escape again");
+        assert_eq!(session.selection().show_thinking, shown_before, "Escape changes nothing");
+
+        // Typing closes a picker and completes as usual.
+        run("/thinking");
+        buffer.insert_at_cursor("/re");
+        settle();
+        assert_eq!(listed(&panel), Some(vec!["/reasoning".to_owned(), "/retry".to_owned(), "/reports".to_owned(), "/revoke".to_owned()]));
+        buffer.set_text("");
+        settle();
+
+        // /connection lists the connections by title.
+        run("/connection");
+        assert_eq!(listed(&panel).map(|names| names.len()), Some(1));
+        assert!(press(&input, gdk::Key::Escape));
+
+        // A model without levels has nothing to pick, which the chat says.
+        session.adjust(|selection| selection.model = Some("small".into()));
+        settle();
+        run("/reasoning");
+        assert_eq!(listed(&panel), None);
+        assert!(last_notice().contains("no reasoning levels"));
+
+        // /usage and /revoke answer in the chat.
+        run("/usage");
+        let usage = last_notice();
+        assert!(usage.contains("Today: 0 tokens") && usage.contains("This month: 0 tokens"), "{usage}");
+        run("/revoke");
+        assert_eq!(last_notice(), "No approvals are remembered.");
+        window.close();
+    }
+
     /// The names of the choices listed under the composer, when they are listed.
     fn listed(panel: &gtk::Widget) -> Option<Vec<String>> {
         let choices = choice_box(panel)?;
@@ -2176,7 +2644,7 @@ mod tests {
         settle();
         assert!(press(&input, gdk::Key::Down), "Down moves through the choices");
         assert!(press(&input, gdk::Key::Tab), "Tab takes the highlighted choice");
-        assert_eq!(text(&buffer), "/compact", "the second command was highlighted");
+        assert_eq!(text(&buffer), "/model", "the second command was highlighted");
 
         buffer.set_text("/");
         settle();
@@ -2207,7 +2675,7 @@ mod tests {
         assert_eq!(listed(&panel).map(|names| names.len()), Some(crate::assistant::commands::COMMANDS.len()), "every command is listed after the slash");
         buffer.insert_at_cursor("c");
         settle();
-        assert_eq!(listed(&panel), Some(vec!["/compact".to_owned(), "/continue".to_owned(), "/copy".to_owned()]), "typing narrows the list and it stays open");
+        assert_eq!(listed(&panel), Some(vec!["/connection".to_owned(), "/compact".to_owned(), "/continue".to_owned(), "/copy".to_owned()]), "typing narrows the list and it stays open");
         window.destroy();
     }
 

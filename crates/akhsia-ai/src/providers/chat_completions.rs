@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use crate::connection::Secret;
 use crate::error::{ErrorKind, ProviderError};
 use crate::http::{self, Lines};
-use crate::model::{Block, Role, StopReason, ToolCall, Usage};
+use crate::model::{Block, ReasoningLevel, Role, StopReason, ToolCall, Usage};
 use crate::provider::{EventSink, ModelInfo, Provider, Request, Response, StreamEvent};
 
 pub struct ChatCompletions {
@@ -48,6 +48,19 @@ fn entry_for<'a>(list: &'a Value, model: &str) -> Option<&'a Value> {
     entries
         .and_then(|entries| entries.iter().find(|entry| entry["id"].as_str() == Some(model) || entry["name"].as_str() == Some(model)))
         .or_else(|| list.get(model))
+}
+
+/// The levels offered for a model the server says can think, as `reasoning_effort` takes them. A model it does not say
+/// that of gets none, so that `reasoning_effort` is never sent to it: some servers fail a request that has it for a
+/// model that cannot think.
+const REASONING_LEVELS: [ReasoningLevel; 3] = [ReasoningLevel::Low, ReasoningLevel::Medium, ReasoningLevel::High];
+
+/// Whether an entry of a server's own model details says that the model can think. LocalAI lists `thinking` among the
+/// capabilities of each model.
+fn thinks(entry: &Value) -> bool {
+    entry["capabilities"]
+        .as_array()
+        .is_some_and(|capabilities| capabilities.iter().any(|capability| matches!(capability.as_str(), Some("thinking" | "reasoning"))))
 }
 
 /// The keys servers use for the size of the context a model reads, in the order they are preferred. The training
@@ -114,6 +127,12 @@ fn body(request: &Request) -> Value {
             .map(|tool| json!({"type": "function", "function": {"name": tool.name, "description": tool.description, "parameters": tool.input_schema}}))
             .collect();
     }
+    // Only a level the model was found to take is sent; the model's default sends nothing.
+    if let Some(level) = request.reasoning
+        && request.model_info.as_ref().is_some_and(|info| info.reasoning_levels.contains(&level))
+    {
+        body["reasoning_effort"] = Value::String(level.id().to_owned());
+    }
     body
 }
 
@@ -145,7 +164,20 @@ impl Provider for ChatCompletions {
         let secrets = self.secrets();
         let list = http::json(self.request(reqwest::Method::GET, "/models")?, &secrets).await?;
         let models = list["data"].as_array().ok_or_else(|| ProviderError::protocol("The model list is missing"))?;
-        Ok(models.iter().filter_map(|model| model["id"].as_str()).map(ModelInfo::named).collect())
+        // The standard list says nothing of thinking. LocalAI says it in its own details of each model; a server
+        // without them leaves every model without levels.
+        let details = self.get_json(&format!("{}/models/capabilities", self.url)).await;
+        Ok(models
+            .iter()
+            .filter_map(|model| model["id"].as_str())
+            .map(|id| {
+                let mut info = ModelInfo::named(id);
+                if details.as_ref().and_then(|details| entry_for(details, id)).is_some_and(thinks) {
+                    info.reasoning_levels = REASONING_LEVELS.to_vec();
+                }
+                info
+            })
+            .collect())
     }
 
     /// Asks the places servers report the size in, in turn, and takes the first answer for the model. Each place is
@@ -185,7 +217,7 @@ impl Provider for ChatCompletions {
         let secrets = self.secrets();
         let call = self.request(reqwest::Method::POST, "/chat/completions")?.body(body(&request).to_string());
         let mut answer = Lines::new(http::send(call, &secrets).await?);
-        let mut text = String::new();
+        let (mut text, mut thinking) = (String::new(), String::new());
         let mut pending: BTreeMap<u64, Pending> = BTreeMap::new();
         let mut finish: Option<String> = None;
         let mut used = Usage::default();
@@ -205,6 +237,12 @@ impl Provider for ChatCompletions {
                     finish = Some(reason.to_owned());
                 }
                 let delta = &choice["delta"];
+                // The model's thinking, which servers name `reasoning` (Ollama, LocalAI, OpenRouter) or
+                // `reasoning_content` (llama.cpp, vLLM, LM Studio, DeepSeek).
+                if let Some(piece) = delta["reasoning"].as_str().or_else(|| delta["reasoning_content"].as_str()).filter(|piece| !piece.is_empty()) {
+                    thinking.push_str(piece);
+                    events(StreamEvent::Thinking(piece.to_owned()));
+                }
                 if let Some(piece) = delta["content"].as_str().filter(|piece| !piece.is_empty()) {
                     text.push_str(piece);
                     events(StreamEvent::Text(piece.to_owned()));
@@ -228,6 +266,9 @@ impl Provider for ChatCompletions {
             }
         }
         let mut blocks = Vec::new();
+        if !thinking.is_empty() {
+            blocks.push(Block::Thinking { text: thinking });
+        }
         if !text.is_empty() {
             blocks.push(Block::Text { text });
         }
@@ -273,10 +314,15 @@ mod tests {
 
     #[tokio::test]
     async fn models_come_from_the_list_at_the_address_with_the_token() {
-        let server = FakeServer::start(vec![Answer::ok(json!({"object": "list", "data": [{"id": "a"}, {"id": "b"}]}).to_string())]).await;
+        let server = FakeServer::start(vec![
+            Answer::ok(json!({"object": "list", "data": [{"id": "a"}, {"id": "b"}]}).to_string()),
+            Answer { status: 404, body: String::new() },
+        ])
+        .await;
         let provider = ChatCompletions::new(&format!("{}/v1/", server.url), Secret::new("lab-token"));
         let models = provider.list_models().await.unwrap();
         assert_eq!(models.iter().map(|model| model.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+        assert!(models.iter().all(|model| model.reasoning_levels.is_empty()), "a server that does not say which models think gives no levels");
         let sent = &server.received()[0];
         assert!(sent.head.starts_with("GET /v1/models "), "{}", sent.head);
         assert!(sent.head.to_lowercase().contains("authorization: bearer lab-token"), "{}", sent.head);
@@ -316,6 +362,50 @@ mod tests {
         assert_eq!(sent["stream_options"]["include_usage"], true);
         assert_eq!(sent["tools"][0]["function"]["name"], "list_queries");
         assert_eq!(sent["messages"][0]["role"], "system");
+    }
+
+    #[tokio::test]
+    async fn models_the_server_says_can_think_get_reasoning_levels() {
+        let server = FakeServer::start(vec![
+            Answer::ok(json!({"object": "list", "data": [{"id": "thinker"}, {"id": "plain"}]}).to_string()),
+            Answer::ok(json!({"data": [{"id": "thinker", "capabilities": ["chat", "thinking"]}, {"id": "plain", "capabilities": ["chat"]}]}).to_string()),
+        ])
+        .await;
+        let models = ChatCompletions::new(&format!("{}/v1", server.url), Secret::default()).list_models().await.unwrap();
+        assert_eq!(models[0].reasoning_levels, REASONING_LEVELS.to_vec());
+        assert!(models[1].reasoning_levels.is_empty());
+        assert!(server.received()[1].head.starts_with("GET /v1/models/capabilities "), "{}", server.received()[1].head);
+    }
+
+    #[tokio::test]
+    async fn thinking_in_the_stream_is_shown_and_kept_before_the_answer() {
+        for key in ["reasoning", "reasoning_content"] {
+            let server = FakeServer::start(vec![Answer::events(&[
+                json!({"choices": [{"index": 0, "delta": {"role": "assistant", key: "Seventeen times "}, "finish_reason": null}]}),
+                json!({"choices": [{"index": 0, "delta": {key: "twenty-three."}, "finish_reason": null}]}),
+                json!({"choices": [{"index": 0, "delta": {"content": "391"}, "finish_reason": "stop"}]}),
+            ])])
+            .await;
+            let mut seen = Vec::new();
+            let done = ChatCompletions::new(&server.url, Secret::default()).stream(request(vec![Message::user("hi")]), &mut |event| seen.push(event)).await.unwrap();
+            assert_eq!(seen[..2], [StreamEvent::Thinking("Seventeen times ".into()), StreamEvent::Thinking("twenty-three.".into())], "{key}");
+            assert_eq!(done.blocks, vec![Block::Thinking { text: "Seventeen times twenty-three.".into() }, Block::Text { text: "391".into() }], "{key}");
+        }
+    }
+
+    #[test]
+    fn the_reasoning_level_is_sent_only_to_a_model_found_to_take_it() {
+        let with = |reasoning: Option<ReasoningLevel>, levels: Vec<ReasoningLevel>| {
+            let mut info = ModelInfo::named("local-model");
+            info.reasoning_levels = levels;
+            body(&Request { reasoning, model_info: Some(info), ..request(Vec::new()) })
+        };
+        assert_eq!(with(Some(ReasoningLevel::High), REASONING_LEVELS.to_vec())["reasoning_effort"], "high");
+        // The model's own default sends nothing.
+        assert!(with(None, REASONING_LEVELS.to_vec()).get("reasoning_effort").is_none());
+        // Nor is anything sent to a model the server did not say can think, whatever level is stored.
+        assert!(with(Some(ReasoningLevel::High), Vec::new()).get("reasoning_effort").is_none());
+        assert!(body(&Request { reasoning: Some(ReasoningLevel::High), ..request(Vec::new()) }).get("reasoning_effort").is_none());
     }
 
     #[tokio::test]

@@ -39,7 +39,7 @@ pub(crate) const AI_SEND_ICON_NAME: &str = "ai-send-symbolic";
 /// The icon of the AI assistant.
 pub(crate) const AI_ICON_NAME: &str = "ai-sparkles-symbolic";
 
-/// A dialog with a question breaking out of it: shows a report's prompt.
+/// A window with a prompt arrow and a speech tail: shows a report's prompt.
 pub(crate) const PROMPT_ICON_NAME: &str = "prompt-symbolic";
 
 /// Name of the application icon bundled at several sizes under `icons/<size>/apps/`.

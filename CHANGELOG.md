@@ -6,6 +6,14 @@ What has changed in each version of Akhsia.
 
 - The Windows portable version can update itself. The update was refused with "the update does not contain
   Akhsia.exe", because the download keeps the program in an Akhsia folder.
+- New AI assistant commands: /model, /connection, /reasoning and /thinking list the choices in the composer, with the
+  current one checked; /usage shows the tokens used today and this month; /revoke forgets every remembered approval.
+- The AI assistant shows the thinking of models on OpenAI-compatible servers, such as Ollama, LocalAI, llama.cpp,
+  vLLM and LM Studio. Where the server says which models can think, as LocalAI does, those models offer reasoning
+  levels; other models are never sent one.
+- A clearer Show Prompt icon in the toolbar, easier to read at small sizes.
+- The toolbar's file buttons are in the usual order, New, Open, Save, Close, and Close, Edit Report and Refresh
+  Data are enabled only while a report is open.
 
 ## 1.0.1
 
