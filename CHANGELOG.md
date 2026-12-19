@@ -11,6 +11,7 @@ What has changed in each version of Akhsia.
 - The AI assistant shows the thinking of models on OpenAI-compatible servers, such as Ollama, LocalAI, llama.cpp,
   vLLM and LM Studio. Where the server says which models can think, as LocalAI does, those models offer reasoning
   levels; other models are never sent one.
+- A clearer Show Prompt icon in the toolbar, easier to read at small sizes.
 
 ## 1.0.1
 
