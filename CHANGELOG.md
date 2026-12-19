@@ -8,6 +8,9 @@ What has changed in each version of Akhsia.
   Akhsia.exe", because the download keeps the program in an Akhsia folder.
 - New AI assistant commands: /model, /connection, /reasoning and /thinking list the choices in the composer, with the
   current one checked; /usage shows the tokens used today and this month; /revoke forgets every remembered approval.
+- The AI assistant shows the thinking of models on OpenAI-compatible servers, such as Ollama, LocalAI, llama.cpp,
+  vLLM and LM Studio. Where the server says which models can think, as LocalAI does, those models offer reasoning
+  levels; other models are never sent one.
 
 ## 1.0.1
 
