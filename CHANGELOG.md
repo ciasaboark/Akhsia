@@ -6,6 +6,8 @@ What has changed in each version of Akhsia.
 
 - The Windows portable version can update itself. The update was refused with "the update does not contain
   Akhsia.exe", because the download keeps the program in an Akhsia folder.
+- New AI assistant commands: /model, /connection, /reasoning and /thinking list the choices in the composer, with the
+  current one checked; /usage shows the tokens used today and this month; /revoke forgets every remembered approval.
 
 ## 1.0.1
 

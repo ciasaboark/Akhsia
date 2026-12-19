@@ -13,13 +13,19 @@ pub(crate) struct Command {
 }
 
 /// Every command, in the order they are offered and listed.
-pub(crate) const COMMANDS: [Command; 8] = [
+pub(crate) const COMMANDS: [Command; 14] = [
     Command { name: "/new", summary: "Start a new chat" },
+    Command { name: "/model", summary: "Choose the model" },
+    Command { name: "/connection", summary: "Choose the connection" },
+    Command { name: "/reasoning", summary: "Choose the reasoning level" },
+    Command { name: "/thinking", summary: "Show or hide the model's thinking" },
     Command { name: "/compact", summary: "Compact the current conversation" },
     Command { name: "/stop", summary: "Stop the current turn immediately" },
     Command { name: "/retry", summary: "Resend the last message" },
     Command { name: "/continue", summary: "Go on past the call limit" },
     Command { name: "/reports", summary: "List the open reports" },
+    Command { name: "/usage", summary: "Show the tokens used today and this month" },
+    Command { name: "/revoke", summary: "Forget every remembered approval" },
     Command { name: "/copy", summary: "Copy the last reply" },
     Command { name: "/help", summary: "List the commands" },
 ];
