@@ -2,6 +2,11 @@
 
 What has changed in each version of Akhsia.
 
+## Unreleased
+
+- The Windows portable version can update itself. The update was refused with "the update does not contain
+  Akhsia.exe", because the download keeps the program in an Akhsia folder.
+
 ## 1.0.1
 
 - Opening the docked AI assistant panel no longer shrinks the main view. The window keeps its size, and the panel's
