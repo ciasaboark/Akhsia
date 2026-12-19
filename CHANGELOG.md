@@ -12,8 +12,8 @@ What has changed in each version of Akhsia.
   vLLM and LM Studio. Where the server says which models can think, as LocalAI does, those models offer reasoning
   levels; other models are never sent one.
 - A clearer Show Prompt icon in the toolbar, easier to read at small sizes.
-- The toolbar's file buttons are in the usual order, New, Open, Save, Close, and Close is enabled only while a
-  report is open.
+- The toolbar's file buttons are in the usual order, New, Open, Save, Close, and Close, Edit Report and Refresh
+  Data are enabled only while a report is open.
 
 ## 1.0.1
 
