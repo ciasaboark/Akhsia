@@ -44,6 +44,7 @@ pub fn start() -> Option<LoggerHandle> {
     let started = log_directory().and_then(|directory| start_writing(level, directory));
     match started {
         Ok(handle) => {
+            log_panics();
             for problem in &problems {
                 log::warn!("{problem}");
             }
@@ -58,6 +59,23 @@ pub fn start() -> Option<LoggerHandle> {
             None
         }
     }
+}
+
+/// Writes a panic to the log, where and why, before the hook that was there runs: the one that prints it, and later
+/// the crash reporter's, which wraps this one.
+fn log_panics() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let message = info
+            .payload()
+            .downcast_ref::<&str>()
+            .map(|text| (*text).to_owned())
+            .or_else(|| info.payload().downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| String::from("no message"));
+        let place = info.location().map_or_else(|| String::from("an unknown place"), |location| format!("{}:{}", location.file(), location.line()));
+        log::error!("Akhsia stopped on an error at {place}: {message}");
+        previous(info);
+    }));
 }
 
 /// The arguments after the program name that name files to open. Options, and the value of `--log-level`, are left out.

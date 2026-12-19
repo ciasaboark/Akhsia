@@ -285,6 +285,7 @@ pub(crate) async fn run(
                                 *control.active.lock().expect("Scheduler control mutex") = None;
                                 continue;
                             }
+                            log::info!("Started the scheduled run of \"{}\"", record.job_name);
                             let (sender, receiver) = mpsc::channel();
                             let worker_control = run_control.clone();
                             std::thread::spawn(move || {
@@ -353,6 +354,14 @@ async fn finish(
     outputs: Vec<PathBuf>,
     at: i64,
 ) {
+    match status {
+        "completed" => {
+            let written: Vec<String> = outputs.iter().map(|output| output.display().to_string()).collect();
+            log::info!("The scheduled run of \"{}\" finished ({status}): {}", record.job_name, written.join(", "));
+        }
+        "cancelled" => log::info!("The scheduled run of \"{}\" was cancelled", record.job_name),
+        _ => log::warn!("The scheduled run of \"{}\" ended {status}: {message}", record.job_name),
+    }
     if let Err(error) = database
         .lock()
         .await

@@ -3799,10 +3799,18 @@ impl AppModel {
         let started = std::time::Instant::now();
         match import_report_with_version(&path) {
             Ok((report_definition, file_version)) => {
+                log::info!(
+                    "Opened report \"{}\" from {} (file version {file_version}, {} queries) in {} ms",
+                    report_definition.title,
+                    path.display(),
+                    report_definition.queries.len(),
+                    started.elapsed().as_millis()
+                );
                 track_report_opened(&report_definition, file_version, started.elapsed());
                 self.check_connections_and_open_report(path, report_definition, sender);
             }
             Err(error) => {
+                log::warn!("The report {} could not be opened: {error}", path.display());
                 show_error_dialog(&self.shell_root_window(), "Open Report", &error);
             }
         }
@@ -4273,6 +4281,9 @@ impl AppModel {
 
     /// Removes one open report from memory and retargets the active window selection.
     fn close_report(&mut self, report_id: u64) {
+        if let Some(report) = self.state.loaded_reports.iter().find(|report| report.id == report_id) {
+            log::info!("Closed report \"{}\"", report.title());
+        }
         revoke_report_query_approvals(&mut self.query_cancellations, report_id);
         self.approved_execution_queries
             .retain(|(id, _, _), _| *id != report_id);
@@ -4349,10 +4360,15 @@ impl AppModel {
             return Ok(());
         };
 
+        let started = std::time::Instant::now();
         let report_definition = report_definition_for_save(&report);
         let preview = report_preview::preview_for_report(&report, report_preview::default_policy());
         let preview_png = preview.as_ref().map(|preview| preview.png.clone());
-        save_report(&path, &report_definition, preview.as_ref().map(PersistedReportPreview::from_saved))?;
+        if let Err(error) = save_report(&path, &report_definition, preview.as_ref().map(PersistedReportPreview::from_saved)) {
+            log::warn!("The report \"{}\" could not be saved to {}: {error}", report_definition.title, path.display());
+            return Err(error);
+        }
+        log::info!("Saved report \"{}\" to {} in {} ms", report_definition.title, path.display(), started.elapsed().as_millis());
         if let Some(png) = preview_png {
             crate::thumbnail_cache::update_from_png(&path, png);
         }
@@ -4944,6 +4960,7 @@ impl AppModel {
         let report = &mut self.state.loaded_reports[report_index];
         let active_connection_name = report.active_connection_name.clone();
         let query_name = report_query_name(report, query_index);
+        let report_title = report.report.title.clone();
         let mut enqueue_next_query = false;
         match event.update {
             ReportExecutionUpdate::Connecting { host } => {
@@ -5006,6 +5023,11 @@ impl AppModel {
                     });
                 // The column types are settled once, here, with the whole result in hand.
                 let result = Arc::new(result.finish());
+                log::info!(
+                    "Query \"{query_name}\" of \"{report_title}\" on \"{}\" returned {row_count} rows and {} columns in {duration_ms} ms",
+                    event.connection_name,
+                    result.columns.len()
+                );
                 crate::analytics::track(
                     "query_finished",
                     serde_json::json!({
@@ -5084,6 +5106,7 @@ impl AppModel {
                 kind,
                 ..
             } => {
+                log::warn!("Query \"{query_name}\" of \"{report_title}\" on \"{}\" failed: {message}", event.connection_name);
                 crate::analytics::track(
                     "query_finished",
                     serde_json::json!({
@@ -5156,6 +5179,7 @@ impl AppModel {
                 }
             }
             ReportExecutionUpdate::QueryCancelled => {
+                log::info!("Query \"{query_name}\" of \"{report_title}\" on \"{}\" was cancelled", event.connection_name);
                 crate::analytics::track(
                     "query_finished",
                     serde_json::json!({ "source": "interactive", "result": "cancelled", "driver": driver }),
@@ -6603,6 +6627,17 @@ fn track_export(
         Err(message) if message == crate::export::progress::CANCELLED_MESSAGE => "cancelled",
         Err(_) => "failed",
     };
+    let format = match request {
+        ExportRequest::Csv { .. } => "CSV",
+        ExportRequest::Xlsx { .. } => "Excel",
+        _ => "PDF",
+    };
+    let title = state.active_report().map_or("", |report| report.title());
+    match result {
+        Ok(()) => log::info!("Exported \"{title}\" as {format} to {} in {} ms", path.display(), duration.as_millis()),
+        Err(_) if result_word == "cancelled" => log::info!("The {format} export of \"{title}\" to {} was cancelled", path.display()),
+        Err(error) => log::warn!("The {format} export of \"{title}\" to {} failed: {error}", path.display()),
+    }
     let mut properties = serde_json::json!({
         "duration_ms": crate::analytics::millis(duration),
         "result": result_word,

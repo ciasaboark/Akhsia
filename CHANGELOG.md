@@ -14,6 +14,10 @@ What has changed in each version of Akhsia.
 - A clearer Show Prompt icon in the toolbar, easier to read at small sizes.
 - The toolbar's file buttons are in the usual order, New, Open, Save, Close, and Close, Edit Report and Refresh
   Data are enabled only while a report is open.
+- Akhsia's log records more of what happens: reports opened, saved and closed, queries, exports, printing,
+  connection tests, scheduled runs and the AI assistant's turns, with the time of each line. Passwords, keys and
+  tokens are kept out of it. Crash reports and usage statistics leave out the names of connections and reports, file
+  paths and secrets.
 
 ## 1.0.1
 

@@ -141,6 +141,17 @@ pub(crate) fn settings_snapshot(settings: &AppSettings) {
 
 /// Says how long the program took to be ready for use.
 pub(crate) fn startup_ready() {
+    // GTK can be asked for its version only once it has started.
+    log::info!(
+        "Ready in {} ms, with GTK {}.{}.{} and libadwaita {}.{}.{}",
+        millis(since_started()),
+        relm4::gtk::major_version(),
+        relm4::gtk::minor_version(),
+        relm4::gtk::micro_version(),
+        relm4::adw::major_version(),
+        relm4::adw::minor_version(),
+        relm4::adw::micro_version(),
+    );
     environment_snapshot();
     track("startup_ready", json!({ "duration_ms": millis(since_started()) }));
 }
