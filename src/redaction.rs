@@ -1,9 +1,10 @@
-//! Keeping user names, passwords and other secrets out of what is sent to the provider. Fields that are known to be
-//! sensitive are replaced as a whole; in any other text, the parts that look like credentials are replaced. This is
-//! an attempt and not a promise: a secret written some other way is not recognized.
+//! Keeping user names, passwords and other secrets out of what is sent to the assistant's provider, and out of the
+//! log. Fields that are known to be sensitive are replaced as a whole; in any other text, the parts that look like
+//! credentials are replaced, and so are the secrets the application has been told of. This is an attempt and not a
+//! promise: a secret written some other way, and not told of, is not recognized.
 
 /// What every stand-in for a hidden value starts with.
-pub(super) const PREFIX: &str = "REDACTED_";
+pub(crate) const PREFIX: &str = "REDACTED_";
 const USERNAME: &str = "REDACTED_USERNAME";
 const PASSWORD: &str = "REDACTED_PASSWORD";
 const TOKEN: &str = "REDACTED_TOKEN";
@@ -33,7 +34,7 @@ fn kind_of(name: &str) -> Option<&'static str> {
 }
 
 /// The stand-in for the whole value of a sensitive field.
-pub(super) fn stand_in(name: &str) -> &'static str {
+pub(crate) fn stand_in(name: &str) -> &'static str {
     kind_of(name).unwrap_or(SECRET)
 }
 
@@ -117,13 +118,124 @@ fn hide_pairs(text: &str) -> String {
 }
 
 /// `text` with the parts that look like credentials replaced.
-pub(super) fn redact(text: &str) -> String {
+pub(crate) fn redact(text: &str) -> String {
     hide_pairs(&hide_user_info(text))
+}
+
+/// The secrets the application holds, longest first, so that one that holds another is replaced whole.
+static KNOWN: std::sync::RwLock<Vec<String>> = std::sync::RwLock::new(Vec::new());
+
+/// The shortest value taken as a secret to look for. A shorter one would replace parts of ordinary words.
+const SHORTEST_KNOWN: usize = 4;
+
+/// Tells the log of a secret the application holds, such as a connection's password or an assistant's key, so that it
+/// is replaced wherever it turns up in a line, whatever surrounds it.
+pub(crate) fn remember(value: &str) {
+    let value = value.trim();
+    if value.chars().count() < SHORTEST_KNOWN {
+        return;
+    }
+    let Ok(mut known) = KNOWN.write() else { return };
+    if !known.iter().any(|held| held == value) {
+        known.push(value.to_owned());
+        known.sort_by_key(|held| std::cmp::Reverse(held.len()));
+    }
+}
+
+/// `text` with every secret the application was told of replaced.
+fn hide_known(text: &str) -> String {
+    let Ok(known) = KNOWN.read() else { return text.to_owned() };
+    let mut hidden = text.to_owned();
+    for value in known.iter() {
+        if hidden.contains(value.as_str()) {
+            hidden = hidden.replace(value.as_str(), SECRET);
+        }
+    }
+    hidden
+}
+
+/// The patterns of credentials in the forms programs and libraries write them: headers, bearer tokens, quoted fields
+/// of JSON and debug output, and keys in the form OpenAI and Anthropic give them.
+fn log_patterns() -> &'static [(regex::Regex, &'static str)] {
+    static PATTERNS: std::sync::OnceLock<Vec<(regex::Regex, &'static str)>> = std::sync::OnceLock::new();
+    PATTERNS.get_or_init(|| {
+        let pattern = |text: &str| regex::Regex::new(text).expect("a valid pattern");
+        vec![
+            // `Authorization: Basic …`, `x-api-key: …` and the like, to the end of the line.
+            (pattern(r#"(?im)\b((?:proxy-)?authorization|x-api-key|api-key|cookie|set-cookie)(\s*:\s*)[^\r\n]+"#), "${1}${2}REDACTED_SECRET"),
+            (pattern(r"(?i)\b(bearer|basic)(\s+)[A-Za-z0-9._~+/=-]{8,}"), "${1}${2}REDACTED_TOKEN"),
+            (pattern(r"\bsk-[A-Za-z0-9_-]{16,}"), KEY),
+            // Three base64 parts: a JSON web token.
+            (pattern(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"), TOKEN),
+        ]
+    })
+}
+
+/// Replaces the values of quoted fields whose name says they are secret: `"password": "…"` in JSON, and
+/// `password: "…"` in debug output.
+fn hide_quoted_fields(text: &str) -> String {
+    static FIELD: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let field = FIELD.get_or_init(|| regex::Regex::new(r#"("?)([A-Za-z0-9_.:-]+)("?\s*:\s*)"((?:[^"\\]|\\.)*)""#).expect("a valid pattern"));
+    field
+        .replace_all(text, |found: &regex::Captures| match kind_of(&found[2]) {
+            Some(kind) if !found[4].is_empty() && !found[4].starts_with(PREFIX) => format!("{}{}{}\"{kind}\"", &found[1], &found[2], &found[3]),
+            _ => found[0].to_owned(),
+        })
+        .into_owned()
+}
+
+/// A line of the log with every secret the application holds, and everything that looks like a credential, replaced.
+pub(crate) fn for_log(text: &str) -> String {
+    let mut hidden = hide_quoted_fields(&redact(&hide_known(text)));
+    for (pattern, replacement) in log_patterns() {
+        if pattern.is_match(&hidden) {
+            hidden = pattern.replace_all(&hidden, *replacement).into_owned();
+        }
+    }
+    hidden
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_secret_the_application_holds_is_replaced_wherever_it_turns_up() {
+        remember("pa55-word-for-the-log-test");
+        remember("pa55-word-for-the-log-test-and-more");
+        remember("abc");
+        let line = for_log("driver said: login with pa55-word-for-the-log-test-and-more failed (pa55-word-for-the-log-test)");
+        assert_eq!(line, "driver said: login with REDACTED_SECRET failed (REDACTED_SECRET)");
+        assert_eq!(for_log("abc stays: too short to be looked for"), "abc stays: too short to be looked for");
+    }
+
+    #[test]
+    fn credentials_in_the_forms_libraries_write_them_are_replaced_in_the_log() {
+        for (given, expected) in [
+            ("authorization: Basic dXNlcjpwYXNzd29yZA==", "authorization: REDACTED_SECRET"),
+            ("headers: {\"x-api-key\": \"k1234567890\"}", "headers: {\"x-api-key\": \"REDACTED_KEY\"}"),
+            ("sending Bearer abcdefghijklmnop to the server", "sending Bearer REDACTED_TOKEN to the server"),
+            ("key sk-ant-api03-abcdefghijklmnopqrstuv was refused", "key REDACTED_KEY was refused"),
+            ("token eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJlLXZhbHVl ends", "token REDACTED_TOKEN ends"),
+            (r#"{"api_key":"abc","password":"x\"y","name":"Sales"}"#, r#"{"api_key":"REDACTED_KEY","password":"REDACTED_PASSWORD","name":"Sales"}"#),
+            (r#"Profile { name: "Sales", password: "hunter2" }"#, r#"Profile { name: "Sales", password: "REDACTED_PASSWORD" }"#),
+            ("Server=db;UID=jsmith;PWD=hunter2;", "Server=db;UID=REDACTED_USERNAME;PWD=REDACTED_PASSWORD;"),
+        ] {
+            assert_eq!(for_log(given), expected, "{given}");
+        }
+    }
+
+    #[test]
+    fn an_ordinary_line_is_left_as_it_is() {
+        for line in [
+            "Akhsia 1.0.2 is available; this copy is 1.0.1. It was not installed.",
+            "The query returned 120 rows in 35 ms",
+            "connecting to 127.0.0.1:9",
+            "Logging at DEBUG level",
+        ] {
+            assert_eq!(for_log(line), line);
+        }
+    }
 
     #[test]
     fn credentials_inside_other_values_are_replaced_and_the_rest_is_kept() {

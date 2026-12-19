@@ -55,6 +55,8 @@ pub(crate) struct OdbcExecutionFailureV1 {
 pub(crate) fn build_connection_string(
     connection_profile: &ConnectionProfile,
 ) -> Result<String, String> {
+    // A connection being tested may not be saved yet, so its secrets are told of here too.
+    crate::connection_storage::remember_secrets(std::slice::from_ref(connection_profile));
     if connection_profile.driver_name.trim().is_empty() {
         return Err(String::from(
             "The selected connection is missing an ODBC driver name.",

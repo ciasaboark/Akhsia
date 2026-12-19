@@ -25,7 +25,7 @@ mod jobs;
 mod links;
 mod page_edits;
 pub(crate) mod permissions;
-mod secrets;
+use crate::redaction as secrets;
 mod widget_reference;
 mod pages;
 mod prompts;

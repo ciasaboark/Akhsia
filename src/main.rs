@@ -38,6 +38,7 @@ mod platform;
 mod render_pool;
 mod prompt_validation;
 mod query_execution;
+mod redaction;
 mod report_storage;
 mod scheduler;
 mod sql_completion;

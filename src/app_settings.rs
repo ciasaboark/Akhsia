@@ -723,6 +723,7 @@ impl PreferenceStore {
     /// Opens the preference store from one explicit path.
     pub(crate) fn open_at(path: PathBuf) -> Result<Self, String> {
         let settings = load_settings_from_path(&path)?;
+        crate::connection_storage::remember_secrets(&settings.connection_profiles);
         let mut store = Self { path, settings };
         store.ensure_analytics_id();
         Ok(store)
@@ -767,6 +768,7 @@ impl PreferenceStore {
         &mut self,
         connection_profiles: Vec<ConnectionProfile>,
     ) -> Result<(), String> {
+        crate::connection_storage::remember_secrets(&connection_profiles);
         self.settings.connection_profiles = connection_profiles;
         self.persist()
     }
