@@ -154,6 +154,82 @@ fn hide_known(text: &str) -> String {
     hidden
 }
 
+/// The names the user gave things, such as connections and reports, longest first. The log keeps them, as it stays on
+/// the user's computer; what is sent away does not.
+static NAMES: std::sync::RwLock<Vec<String>> = std::sync::RwLock::new(Vec::new());
+
+/// What stands in for a name the user gave something.
+const NAME: &str = "REDACTED_NAME";
+
+/// What stands in for the path of a file or folder.
+const PATH: &str = "<path>";
+
+/// Tells what is sent away of a name the user gave something, such as a connection or a report, so that it is left out.
+pub(crate) fn remember_name(name: &str) {
+    let name = name.trim();
+    if name.chars().count() < SHORTEST_KNOWN {
+        return;
+    }
+    let Ok(mut names) = NAMES.write() else { return };
+    if !names.iter().any(|held| held == name) {
+        names.push(name.to_owned());
+        names.sort_by_key(|held| std::cmp::Reverse(held.len()));
+    }
+}
+
+/// Replaces whole paths of files and folders: `C:\…`, `\\server\…`, `~/…` and `/…` of two parts or more. What stands
+/// before a path, such as a space or a quote, is kept, and so is punctuation after it. A path is taken to end at a
+/// space, so the part of one after a space is left; a home folder with a space in it is taken out before this.
+fn hide_paths(text: &str) -> String {
+    static PATHS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let paths = PATHS.get_or_init(|| {
+        regex::Regex::new(r#"(^|[\s"'(=:,\[])((?:[A-Za-z]:[\\/]|\\\\[^\\\s"'<>|]+\\|~[\\/]|/[^/\s"'<>|]+/)[^\s"'<>|]*)"#).expect("a valid pattern")
+    });
+    paths
+        .replace_all(text, |found: &regex::Captures| {
+            let path = &found[2];
+            let kept = path.trim_end_matches(['.', ',', ';', ':', ')', ']', '!', '?']);
+            format!("{}{PATH}{}", &found[1], &path[kept.len()..])
+        })
+        .into_owned()
+}
+
+/// Text to be sent away with what it says kept whole: as for the log, and without the paths of files and folders. For
+/// fields whose values are words the program chose, which a name the user gave something could happen to match.
+pub(crate) fn for_analytics(text: &str) -> String {
+    hide_paths(&for_log(text))
+}
+
+/// Text to be sent away, such as the message of a crash report: as [`for_analytics`], and without the names the user
+/// gave things. A name is replaced only where it stands as whole words, so that one which is also an ordinary word
+/// does not cut into other words.
+pub(crate) fn for_sending(text: &str) -> String {
+    let mut hidden = for_analytics(text);
+    let Ok(names) = NAMES.read() else { return hidden };
+    for name in names.iter() {
+        if !hidden.contains(name.as_str()) {
+            continue;
+        }
+        let whole = |before: Option<char>, after: Option<char>| {
+            !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
+        };
+        let mut replaced = String::with_capacity(hidden.len());
+        let mut rest = hidden.as_str();
+        let mut before = None;
+        while let Some(at) = rest.find(name.as_str()) {
+            let previous = rest[..at].chars().next_back().or(before);
+            let after = rest[at + name.len()..].chars().next();
+            replaced.push_str(&rest[..at]);
+            replaced.push_str(if whole(previous, after) { NAME } else { name });
+            before = name.chars().next_back();
+            rest = &rest[at + name.len()..];
+        }
+        replaced.push_str(rest);
+        hidden = replaced;
+    }
+    hidden
+}
+
 /// The patterns of credentials in the forms programs and libraries write them: headers, bearer tokens, quoted fields
 /// of JSON and debug output, and keys in the form OpenAI and Anthropic give them.
 fn log_patterns() -> &'static [(regex::Regex, &'static str)] {
@@ -223,6 +299,29 @@ mod tests {
         ] {
             assert_eq!(for_log(given), expected, "{given}");
         }
+    }
+
+    #[test]
+    fn what_is_sent_away_has_no_paths_and_no_names_of_the_users() {
+        remember_name("Regional Sales");
+        remember_name("Prod");
+        for (given, expected) in [
+            ("could not open /home/jordan/Reports/pay.akh.", "could not open <path>."),
+            ("in ~/Reports/x.akh and ~\\AppData\\y", "in <path> and <path>"),
+            (r"saved C:\Users\Jordan\pay.akh", "saved <path>"),
+            (r"share \\files\reports\x.akh missing", "share <path> missing"),
+            ("path=\"/srv/data/x.db\"", "path=\"<path>\""),
+            ("see https://apps.phobotic.io/akhsia/docs/", "see https://apps.phobotic.io/akhsia/docs/"),
+            ("panicked at src/app.rs:12:5", "panicked at src/app.rs:12:5"),
+            ("Regional Sales: 3 rows", "REDACTED_NAME: 3 rows"),
+            ("Prod and Production differ", "REDACTED_NAME and Production differ"),
+            ("ProdProd", "ProdProd"),
+            ("(Prod)", "(REDACTED_NAME)"),
+        ] {
+            assert_eq!(for_sending(given), expected, "{given}");
+        }
+        // Analytics keeps the names: its values are the program's own words, which a name could match.
+        assert_eq!(for_analytics("Prod"), "Prod");
     }
 
     #[test]

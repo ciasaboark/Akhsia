@@ -40,9 +40,13 @@ pub(crate) fn is_sensitive_field(field: &ConnectionFieldValue) -> bool {
         || keyword.is_some_and(|keyword| crate::odbc_properties::sensitive_keyword(keyword) || keyword.eq_ignore_ascii_case("uid") || keyword.eq_ignore_ascii_case("user"))
 }
 
-/// Tells the log of the secrets in `profiles`, so that they are replaced wherever they turn up. User names are left to
-/// the patterns that find them by name, as a short one would replace parts of ordinary words.
-pub(crate) fn remember_secrets(profiles: &[ConnectionProfile]) {
+/// Tells the log of the secrets in `profiles`, so that they are replaced wherever they turn up, and what is sent away of
+/// their names. User names are left to the patterns that find them by name, as a short one would replace parts of
+/// ordinary words.
+pub(crate) fn remember_connections(profiles: &[ConnectionProfile]) {
+    for profile in profiles {
+        crate::redaction::remember_name(&profile.name);
+    }
     for field in profiles.iter().flat_map(|profile| &profile.fields) {
         let key = field.key.to_ascii_lowercase();
         let keyword = crate::odbc_properties::property_keyword(field).map(str::to_ascii_lowercase);

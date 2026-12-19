@@ -279,12 +279,23 @@ pub(crate) fn follow_focus(application: &relm4::gtk::Application) {
     );
 }
 
+/// A property's value with its text redacted, in lists and objects too. Numbers and switches are kept as they are.
+/// The properties added for PostHog and for every event, which the program sets itself, are added afterwards.
+fn redacted(value: Value) -> Value {
+    match value {
+        Value::String(text) => Value::String(crate::redaction::for_analytics(&text)),
+        Value::Array(items) => Value::Array(items.into_iter().map(redacted).collect()),
+        Value::Object(map) => Value::Object(map.into_iter().map(|(key, value)| (key, redacted(value))).collect()),
+        other => other,
+    }
+}
+
 /// Makes an event that carries the analytics ID, the version and the operating system, and no address.
 fn event(name: &str, tracking_id: &str, properties: Value) -> Event {
     let mut event = Event::new(name, tracking_id);
     if let Value::Object(properties) = properties {
         for (key, value) in properties {
-            let _ = event.insert_prop(key, value);
+            let _ = event.insert_prop(key, redacted(value));
         }
     }
     // PostHog takes the address of the sender for the event unless the event brings one, so it brings one that
@@ -335,6 +346,36 @@ mod tests {
     fn events_replace_the_address_of_the_sender() {
         let event = event("app_started", "7b0f4a56-1f0a-4a47-9d52-2a3f6f5c8b11", json!({}));
         assert_eq!(event.properties().get("$ip"), Some(&serde_json::json!(NO_ADDRESS)));
+    }
+
+    #[test]
+    fn the_words_the_program_sends_arrive_as_they_are_and_text_is_redacted() {
+        // A connection named like one of the words the program sends does not take it out.
+        crate::redaction::remember_name("odbc");
+        crate::redaction::remember_name("Failed Report");
+        let mut words: Vec<&str> = vec!["odbc", "sqlite", "ok", "failed", "cancelled", "interactive", "scheduled", "network", "database file missing", "other", "4.14", "1.7", "unknown", "under 4", "4 to 8", "32 or more"];
+        words.extend([0, 1, 99, 10_000, 1_000_000].map(row_bucket));
+        words.extend([0, 1_000, 1_000_000, 100_000_000, 10_000_000_000].map(size_bucket));
+        for word in words {
+            let event = event("test_event", "7b0f4a56-1f0a-4a47-9d52-2a3f6f5c8b11", json!({ "value": word, "list": [word], "nested": { "inner": word } }));
+            let properties = event.properties();
+            assert_eq!(properties.get("value"), Some(&json!(word)), "{word}");
+            assert_eq!(properties.get("list"), Some(&json!([word])), "{word}");
+            assert_eq!(properties.get("nested"), Some(&json!({ "inner": word })), "{word}");
+        }
+        let event = event(
+            "test_event",
+            "7b0f4a56-1f0a-4a47-9d52-2a3f6f5c8b11",
+            json!({ "count": 12, "on": true, "note": "saved to /home/jordan/pay.akh with PWD=hunter2", "durations": [1, 2] }),
+        );
+        let properties = event.properties();
+        assert_eq!(properties.get("count"), Some(&json!(12)));
+        assert_eq!(properties.get("on"), Some(&json!(true)));
+        assert_eq!(properties.get("durations"), Some(&json!([1, 2])));
+        assert_eq!(properties.get("note"), Some(&json!("saved to <path> with PWD=REDACTED_PASSWORD")));
+        assert_eq!(properties.get("$ip"), Some(&json!(NO_ADDRESS)));
+        assert_eq!(properties.get("version"), Some(&json!(env!("CARGO_PKG_VERSION"))));
+        assert_eq!(properties.get("os"), Some(&json!(std::env::consts::OS)));
     }
 
     #[test]

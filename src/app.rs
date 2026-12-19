@@ -6568,6 +6568,7 @@ fn connection_type_word(connection_type: crate::state::ConnectionType) -> &'stat
 
 /// Tells analytics that a report was opened: the version of its file, how long it took and how big it is.
 fn track_report_opened(report: &ReportDefinition, file_version: u64, duration: Duration) {
+    crate::redaction::remember_name(&report.title);
     use crate::state::PageObjectKindV1;
     let objects = report.page_layout.as_ref().map_or(&[][..], |layout| layout.objects.as_slice());
     let count = |wanted: fn(&PageObjectKindV1) -> bool| objects.iter().filter(|object| wanted(&object.kind)).count();

@@ -108,6 +108,8 @@ pub(crate) fn save_report(
     report: &ReportDefinition,
     preview: Option<PersistedReportPreview<'_>>,
 ) -> Result<(), String> {
+    // A report may have been given its title since it was opened.
+    crate::redaction::remember_name(&report.title);
     let cleaned_attachments = cleanup_unreferenced_attachments(report);
 
     let validation_errors = validate_report_for_save(&report.page_layout, &cleaned_attachments);
