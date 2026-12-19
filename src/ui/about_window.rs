@@ -2,7 +2,6 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use relm4::gtk;
-use relm4::gtk::gio;
 use relm4::gtk::glib;
 use relm4::gtk::prelude::*;
 use serde::Deserialize;
@@ -344,22 +343,20 @@ fn show_child_page(stack: &gtk::Stack, header: &gtk::Box, page_name: &str, title
 
 /// Opens the documentation URL using the platform default browser.
 fn open_website(parent: &gtk::Window) {
-    if let Err(error) =
-        gio::AppInfo::launch_default_for_uri(AKHSIA_WEBSITE_URL, None::<&gio::AppLaunchContext>)
-    {
+    if let Err(error) = crate::platform::open_uri(AKHSIA_WEBSITE_URL) {
         let template = trc(
             "about.error.open_website",
             "Unable to open website: {error}",
         );
-        show_about_error(parent, &template.replace("{error}", &error.to_string()));
+        show_about_error(parent, &template.replace("{error}", &error));
     }
 }
 
 /// Opens the user manual in the desktop's default web browser. Shows an error over `parent` if it can't.
 pub(crate) fn open_manual(parent: &gtk::Window) {
-    if let Err(error) = gio::AppInfo::launch_default_for_uri(MANUAL_URL, None::<&gio::AppLaunchContext>) {
+    if let Err(error) = crate::platform::open_uri(MANUAL_URL) {
         let template = trc("help.error.open_manual", "Unable to open the manual: {error}");
-        AkhErrorDialog::new(&template.replace("{error}", &error.to_string()))
+        AkhErrorDialog::new(&template.replace("{error}", &error))
             .with_title(trc("help.manual.title", "Manual"))
             .with_subtitle(trc("help.error.subtitle", "The manual could not be opened"))
             .with_button_label(trc("about.error.close", "Close"))

@@ -7,7 +7,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use akhsia_ai::signin::{Session, SignIn, SignInError};
 use relm4::gtk;
-use relm4::gtk::{gio, glib};
+use relm4::gtk::glib;
 use relm4::tokio;
 
 use crate::application_database::assistant::StoredSecrets;
@@ -151,7 +151,7 @@ impl Rows {
         self.attempt.replace(Some(Attempt { url: url.clone(), paste, task: task.abort_handle() }));
         self.show();
         (self.window.say)("Waiting for the browser…", true);
-        if gio::AppInfo::launch_default_for_uri(&url, None::<&gio::AppLaunchContext>).is_err() {
+        if crate::platform::open_uri(&url).is_err() {
             (self.window.say)("The browser could not be opened. Copy the link and open it yourself.", false);
         }
         let rows = self.clone();
