@@ -2,6 +2,11 @@
 
 What has changed in each version of Akhsia.
 
+## Unversioned
+
+- Fixed a bug where the main window sometimes reopened from the system tray when the desktop changed between light
+  and dark themes.
+
 ## 1.0.2
 
 - Fixed a bug where links and folders would not open on Windows, including Help › Manual and the AI assistant's
