@@ -251,9 +251,10 @@ impl Scrubber {
         scrubbed
     }
 
-    /// A message without what identifies the user, and short.
+    /// A message without what identifies the user, the names they gave things, paths or secrets, and short.
     fn message(&self, message: &str) -> String {
-        let scrubbed = self.text(message);
+        // The home folder first, as it may have a space in it, which ends a path for the redaction.
+        let scrubbed = crate::redaction::for_sending(&self.text(message));
         if scrubbed.chars().count() > MAX_MESSAGE_CHARS {
             let mut short: String = scrubbed.chars().take(MAX_MESSAGE_CHARS).collect();
             short.push('…');
@@ -310,7 +311,7 @@ impl Scrubber {
         }
         for thread in &mut event.threads.values {
             if let Some(name) = &mut thread.name {
-                *name = self.text(name);
+                *name = crate::redaction::for_sending(&self.text(name));
             }
             if let Some(stacktrace) = &mut thread.stacktrace {
                 self.stacktrace(stacktrace);
@@ -409,14 +410,28 @@ mod tests {
         assert!(sent.server_name.is_none());
         assert!(sent.tags.is_empty(), "no tags");
         assert_eq!(sent.threads.values[0].name.as_deref(), Some("worker for <user>"));
-        assert_eq!(sent.message.as_deref(), Some("failed in ~/report.akh"));
+        // A path in what a report says is left out whole, not only the home folder in it.
+        assert_eq!(sent.message.as_deref(), Some("failed in <path>"));
         let exception = &sent.exception.values[0];
-        assert_eq!(exception.value.as_deref(), Some("could not open ~/Documents/sales.akh"));
+        assert_eq!(exception.value.as_deref(), Some("could not open <path>"));
         let frame = &exception.stacktrace.as_ref().unwrap().frames[0];
         assert_eq!(frame.filename.as_deref(), Some("~/.cargo/registry/src/x/lib.rs"));
         assert_eq!(frame.abs_path.as_deref(), Some("~/Projects/Akhsia/src/app.rs"));
         assert_eq!(frame.package.as_deref(), Some("~/Projects/Akhsia/target/debug/libx.so"), "the library a frame was in");
         assert!(frame.context_line.is_none(), "no lines of source go with it");
+    }
+
+    #[test]
+    fn a_message_leaves_without_names_paths_or_secrets() {
+        crate::redaction::remember_name("Crash Test Payroll");
+        crate::redaction::remember("crash-test-secret-value");
+        let scrubber = Scrubber::new(Some(r"C:\Users\Jordan Smith"), Some("Jordan Smith"));
+        assert_eq!(scrubber.message(r"could not open C:\Users\Jordan Smith\Documents\pay.akh"), "could not open <path>");
+        assert_eq!(
+            scrubber.message(r"query on Crash Test Payroll failed: D:\Reports\pay.akh, PWD=x1; key crash-test-secret-value"),
+            "query on REDACTED_NAME failed: <path>, PWD=REDACTED_PASSWORD; key REDACTED_SECRET"
+        );
+        assert_eq!(scrubber.message("index out of bounds: the len is 3 but the index is 7"), "index out of bounds: the len is 3 but the index is 7");
     }
 
     #[test]

@@ -1115,6 +1115,12 @@ impl SchedulerView {
             label.set_ellipsize(gtk::pango::EllipsizeMode::End);
             label.set_xalign(0.0);
             label.set_tooltip_text(Some(&path.to_string_lossy()));
+            // GTK would open the link through GIO, which cannot on Windows.
+            label.connect_activate_link(|_, uri| {
+                // A failure is logged by the call.
+                let _ = crate::platform::open_uri(uri);
+                glib::Propagation::Stop
+            });
             fields.append(&label);
         }
         // GTK selects a selectable label's contents when it receives initial
@@ -1213,16 +1219,8 @@ fn output_row(folder: &std::path::Path, filename: &str, outputs: Option<&str>) -
             } else {
                 // Revealing a directory would select it in its parent. The
                 // fallback should open the export directory itself instead.
-                gtk::gio::AppInfo::launch_default_for_uri_async(
-                    &gtk::gio::File::for_path(&target).uri(),
-                    None::<&gtk::gio::AppLaunchContext>,
-                    None::<&gtk::gio::Cancellable>,
-                    |result| {
-                        if let Err(error) = result {
-                            log::warn!("Unable to open scheduled export folder: {error}");
-                        }
-                    },
-                );
+                // A failure is logged by the call.
+                let _ = crate::platform::open_path(&target);
             }
         }
     });

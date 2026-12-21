@@ -2,6 +2,20 @@
 
 What has changed in each version of Akhsia.
 
+## 1.0.2
+
+- Fixed a bug where links and folders would not open on Windows, including Help › Manual and the AI assistant's
+  sign-in page.
+- Fixed a bug where the portable Windows version refused to apply updates.
+- Added AI assistant commands: /model, /connection, /reasoning, /thinking, /usage and /revoke.
+- Fixed the AI assistant's command lists covering the text you were typing, and made them close with Escape or a
+  click elsewhere.
+- Added the model's thinking to AI assistant replies when using your own model server, such as Ollama or LM Studio.
+- Replaced the Show Prompt icon with one that is easier to read.
+- Reordered the toolbar buttons to the usual New, Open, Save, Close.
+- Fixed toolbar buttons that need a report being available when no report was open.
+- Kept passwords and personal details out of logs, crash reports and usage statistics.
+
 ## 1.0.1
 
 - Opening the docked AI assistant panel no longer shrinks the main view. The window keeps its size, and the panel's

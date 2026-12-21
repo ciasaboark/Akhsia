@@ -51,11 +51,8 @@ fn pending() -> std::sync::MutexGuard<'static, Option<String>> {
 
 /// Opens the changelog.
 pub(crate) fn open_changelog() {
-    if let Err(error) =
-        relm4::gtk::gio::AppInfo::launch_default_for_uri(CHANGELOG_URL, None::<&relm4::gtk::gio::AppLaunchContext>)
-    {
-        log::warn!("Unable to open the changelog: {error}");
-    }
+    // A failure is logged by the call.
+    let _ = crate::platform::open_uri(CHANGELOG_URL);
 }
 
 /// Shows that a check is running. It is taken down by [`end_check`], [`announce_found`] or [`announce_failed`].

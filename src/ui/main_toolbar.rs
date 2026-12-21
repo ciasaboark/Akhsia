@@ -44,6 +44,13 @@ impl SimpleComponent for MainToolbarComponent {
                 sender.input_sender().clone(),
                 ShellCommand::New,
             ),
+            // In the usual order: New, Open, Save, Close.
+            append = &create_toolbar_button(
+                "document-open-symbolic",
+                "Open",
+                sender.input_sender().clone(),
+                ShellCommand::Open,
+            ),
             gtk::Button {
                 set_has_frame: true,
                 set_tooltip_text: Some("Save"),
@@ -54,18 +61,17 @@ impl SimpleComponent for MainToolbarComponent {
                     sender.input(MainToolbarInput::Trigger(ShellCommand::Save));
                 },
             },
-            append = &create_toolbar_button(
-                "document-open-symbolic",
-                "Open",
-                sender.input_sender().clone(),
-                ShellCommand::Open,
-            ),
-            append = &create_toolbar_button(
-                "window-close-symbolic",
-                "Close",
-                sender.input_sender().clone(),
-                ShellCommand::Close,
-            ),
+            // Like Save, only while a report is open, as Close is in the File menu.
+            gtk::Button {
+                set_has_frame: true,
+                set_tooltip_text: Some("Close"),
+                set_child: Some(&gtk::Image::from_icon_name("window-close-symbolic")),
+                #[watch]
+                set_sensitive: model.state.has_active_report(),
+                connect_clicked[sender] => move |_| {
+                    sender.input(MainToolbarInput::Trigger(ShellCommand::Close));
+                },
+            },
             append = &create_toolbar_separator(),
             gtk::Button {
                 set_has_frame: true,
@@ -142,12 +148,17 @@ impl SimpleComponent for MainToolbarComponent {
                 },
             },
             append = &create_toolbar_separator(),
-            append = &create_toolbar_button(
-                "accessories-text-editor-symbolic",
-                "Edit Report",
-                sender.input_sender().clone(),
-                ShellCommand::EditQuery,
-            ),
+            // Only while a report is open, as Edit Report is in the Report menu.
+            gtk::Button {
+                set_has_frame: true,
+                set_tooltip_text: Some("Edit Report"),
+                set_child: Some(&gtk::Image::from_icon_name("accessories-text-editor-symbolic")),
+                #[watch]
+                set_sensitive: model.state.has_active_report(),
+                connect_clicked[sender] => move |_| {
+                    sender.input(MainToolbarInput::Trigger(ShellCommand::EditQuery));
+                },
+            },
             #[name(show_prompt_button)]
             gtk::Button {
                 set_has_frame: true,
@@ -159,12 +170,17 @@ impl SimpleComponent for MainToolbarComponent {
                     sender.input(MainToolbarInput::Trigger(ShellCommand::ShowPrompt));
                 },
             },
-            append = &create_toolbar_button(
-                "view-refresh-symbolic",
-                "Refresh Data",
-                sender.input_sender().clone(),
-                ShellCommand::RefreshData,
-            ),
+            // Only while a report is open, as Refresh Data is in the Report menu.
+            gtk::Button {
+                set_has_frame: true,
+                set_tooltip_text: Some("Refresh Data"),
+                set_child: Some(&gtk::Image::from_icon_name("view-refresh-symbolic")),
+                #[watch]
+                set_sensitive: model.state.has_active_report(),
+                connect_clicked[sender] => move |_| {
+                    sender.input(MainToolbarInput::Trigger(ShellCommand::RefreshData));
+                },
+            },
         }
     }
 

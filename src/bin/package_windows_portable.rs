@@ -11,11 +11,14 @@ const RELEASE_BINARY: &str = "target/release/akhsia.exe";
 const THUMBNAIL_HANDLER: &str = "target/release/akhsia_thumbnail.dll";
 const UPDATER_BINARY: &str = "target/release/akhsia-updater.exe";
 const STAGE_DIR: &str = "dist/windows-portable/Akhsia";
+/// The folder the program files sit in, inside the portable zip.
+const ZIP_FOLDER: &str = "Akhsia";
 
 /// Builds and stages a Windows portable release directory, then writes it as a zip.
 ///
-/// The portable release is the zip (`dist/windows-portable/Akhsia-<version>-portable-x64.zip`). Its files sit at the root
-/// of the zip, which is what the updater unpacks into a staging folder. The folder stays in place beside it, because the
+/// The portable release is the zip (`dist/windows-portable/Akhsia-<version>-portable-x64.zip`). Its files sit in one
+/// `Akhsia/` folder, so a person can drag that folder out whole; when Akhsia updates itself, it leaves that folder out
+/// as it unpacks the zip (src/app_update/portable.rs). The folder stays in place beside it, because the
 /// cargo-packager installer (Packager.windows.toml) is built from that folder.
 fn main() -> ExitCode {
     match package_windows_portable() {
@@ -96,7 +99,8 @@ fn package_windows_portable() -> Result<(), String> {
     Ok(())
 }
 
-/// Writes the staged files as a zip, with paths relative to the stage folder and forward slashes. The zip is written to a
+/// Writes the staged files as a zip, in an `Akhsia/` folder, with paths relative to the stage folder and forward
+/// slashes. The zip is written to a
 /// temporary name first, so an interrupted run never leaves a finished-looking but partial release.
 fn write_portable_zip(stage_dir: &Path, zip_path: &Path) -> Result<(), String> {
     let temporary = zip_path.with_extension("zip.partial");
@@ -108,9 +112,8 @@ fn write_portable_zip(stage_dir: &Path, zip_path: &Path) -> Result<(), String> {
     collect_files(stage_dir, Path::new(""), &mut files)?;
     files.sort();
     for relative in &files {
-        let name = relative
-            .components()
-            .map(|part| part.as_os_str().to_string_lossy().into_owned())
+        let name = std::iter::once(ZIP_FOLDER.to_owned())
+            .chain(relative.components().map(|part| part.as_os_str().to_string_lossy().into_owned()))
             .collect::<Vec<_>>()
             .join("/");
         writer
@@ -305,10 +308,10 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
-    /// The updater unpacks the zip into a folder that must look like the install: files at the root, with forward
-    /// slashes between folders, and the same bytes as the staged files.
+    /// The zip holds the staged files in one Akhsia folder, with forward slashes between folders, and the same bytes
+    /// as the staged files.
     #[test]
-    fn the_portable_zip_holds_the_stage_files_at_its_root() {
+    fn the_portable_zip_holds_the_stage_files_in_an_akhsia_folder() {
         let root = env::temp_dir().join(format!("akhsia-portable-zip-{}", uuid::Uuid::new_v4()));
         let stage = root.join("stage");
         fs::create_dir_all(stage.join("locale/en_US/LC_MESSAGES")).unwrap();
@@ -321,9 +324,9 @@ mod tests {
         let mut archive = zip::ZipArchive::new(fs::File::open(&zip_path).unwrap()).unwrap();
         let mut names: Vec<String> = archive.file_names().map(str::to_owned).collect();
         names.sort();
-        assert_eq!(names, vec!["Akhsia.exe", "locale/en_US/LC_MESSAGES/akhsia.mo"]);
+        assert_eq!(names, vec!["Akhsia/Akhsia.exe", "Akhsia/locale/en_US/LC_MESSAGES/akhsia.mo"]);
         let mut contents = String::new();
-        std::io::Read::read_to_string(&mut archive.by_name("Akhsia.exe").unwrap(), &mut contents).unwrap();
+        std::io::Read::read_to_string(&mut archive.by_name("Akhsia/Akhsia.exe").unwrap(), &mut contents).unwrap();
         assert_eq!(contents, "program");
         assert!(!zip_path.with_extension("zip.partial").exists());
         fs::remove_dir_all(root).unwrap();

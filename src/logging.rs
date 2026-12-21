@@ -7,7 +7,7 @@
 //! The log is kept beside the program for a portable build, and in the per-user data folder otherwise. It rotates at
 //! 5 MB and keeps the last three files.
 
-use flexi_logger::{Cleanup, Criterion, Duplicate, FileSpec, LogSpecification, Logger, LoggerHandle, Naming, WriteMode};
+use flexi_logger::{Cleanup, Criterion, DeferredNow, Duplicate, FileSpec, LogSpecification, Logger, LoggerHandle, Naming, WriteMode};
 use log::LevelFilter;
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -44,6 +44,7 @@ pub fn start() -> Option<LoggerHandle> {
     let started = log_directory().and_then(|directory| start_writing(level, directory));
     match started {
         Ok(handle) => {
+            log_panics();
             for problem in &problems {
                 log::warn!("{problem}");
             }
@@ -58,6 +59,23 @@ pub fn start() -> Option<LoggerHandle> {
             None
         }
     }
+}
+
+/// Writes a panic to the log, where and why, before the hook that was there runs: the one that prints it, and later
+/// the crash reporter's, which wraps this one.
+fn log_panics() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let message = info
+            .payload()
+            .downcast_ref::<&str>()
+            .map(|text| (*text).to_owned())
+            .or_else(|| info.payload().downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| String::from("no message"));
+        let place = info.location().map_or_else(|| String::from("an unknown place"), |location| format!("{}:{}", location.file(), location.line()));
+        log::error!("Akhsia stopped on an error at {place}: {message}");
+        previous(info);
+    }));
 }
 
 /// The arguments after the program name that name files to open. Options, and the value of `--log-level`, are left out.
@@ -118,8 +136,30 @@ fn unknown_level(value: &str, source: &str) -> String {
     format!("\"{value}\" from {source} is not a log level. Use error, warn, info, debug or trace.")
 }
 
+/// Libraries whose lines carry what the log must not: relm4 writes every message a component is sent, whole, at `info`,
+/// and those messages hold query results, report contents and connection settings. Only their warnings are kept.
+const QUIETED: [&str; 1] = ["relm4"];
+
+/// What is asked of the log: `level` for everything, except the libraries that are kept to their warnings.
+fn specification(level: LevelFilter) -> LogSpecification {
+    let mut specification = LogSpecification::builder();
+    specification.default(level);
+    for module in QUIETED {
+        specification.module(module, level.min(LevelFilter::Warn));
+    }
+    specification.build()
+}
+
+/// Writes a line: when, how important, where from, and the message with every secret in it replaced.
+fn write_line(out: &mut dyn std::io::Write, now: &mut DeferredNow, record: &log::Record) -> std::io::Result<()> {
+    let message = crate::redaction::for_log(&record.args().to_string());
+    write!(out, "{} {:<5} [{}] {message}", now.format("%Y-%m-%d %H:%M:%S%.3f"), record.level(), record.target())
+}
+
 fn start_writing(level: LevelFilter, directory: PathBuf) -> Result<LoggerHandle, String> {
-    let mut logger = Logger::with(LogSpecification::builder().default(level).build())
+    let mut logger = Logger::with(specification(level))
+        .format_for_files(write_line)
+        .format_for_stderr(write_line)
         .log_to_file(FileSpec::default().directory(directory).basename("akhsia").suffix("log"))
         .rotate(
             Criterion::Size(LOG_FILE_BYTES),
@@ -168,6 +208,33 @@ mod tests {
         assert_eq!(parse_level(" info "), Some(LevelFilter::Info));
         assert_eq!(parse_level("warn"), Some(LevelFilter::Warn));
         assert_eq!(parse_level("ERROR"), Some(LevelFilter::Error));
+    }
+
+    /// A line as it is written to the log file.
+    fn written(target: &str, message: std::fmt::Arguments) -> String {
+        let mut out = Vec::new();
+        let record = log::Record::builder().args(message).level(log::Level::Warn).target(target).build();
+        write_line(&mut out, &mut DeferredNow::new(), &record).unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn a_line_has_its_time_level_and_source_and_no_secrets() {
+        let line = written("akhsia::query", format_args!("Connecting with {}", "Server=db;PWD=hunter2"));
+        let (time, rest) = line.split_at(23);
+        assert!(time.chars().filter(char::is_ascii_digit).count() == 17, "the time is first: {line}");
+        assert_eq!(rest, " WARN  [akhsia::query] Connecting with Server=db;PWD=REDACTED_PASSWORD");
+    }
+
+    #[test]
+    fn libraries_that_write_whole_messages_are_kept_to_their_warnings() {
+        for level in [LevelFilter::Trace, LevelFilter::Info, LevelFilter::Warn, LevelFilter::Error] {
+            let specification = specification(level);
+            let relm4 = specification.module_filters().iter().find(|filter| filter.module_name.as_deref() == Some("relm4")).expect("relm4 has its own level");
+            assert_eq!(relm4.level_filter, level.min(LevelFilter::Warn));
+            let default = specification.module_filters().iter().find(|filter| filter.module_name.is_none()).expect("a default level");
+            assert_eq!(default.level_filter, level);
+        }
     }
 
     #[test]
