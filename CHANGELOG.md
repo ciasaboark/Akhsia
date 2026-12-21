@@ -2,25 +2,19 @@
 
 What has changed in each version of Akhsia.
 
-## Unreleased
+## 1.0.2
 
-- On Windows, Help › Manual, the About window's website link, the update notice's changelog link, the AI assistant's
-  sign-in page, the templates folder and export folders open again. They failed with "Failed to execute helper
-  program". The templates folder now says so when it cannot be opened.
-- The Windows portable version can update itself. The update was refused with "the update does not contain
-  Akhsia.exe", because the download keeps the program in an Akhsia folder.
-- New AI assistant commands: /model, /connection, /reasoning and /thinking list the choices in the composer, with the
-  current one checked; /usage shows the tokens used today and this month; /revoke forgets every remembered approval.
-- The AI assistant shows the thinking of models on OpenAI-compatible servers, such as Ollama, LocalAI, llama.cpp,
-  vLLM and LM Studio. Where the server says which models can think, as LocalAI does, those models offer reasoning
-  levels; other models are never sent one.
-- A clearer Show Prompt icon in the toolbar, easier to read at small sizes.
-- The toolbar's file buttons are in the usual order, New, Open, Save, Close, and Close, Edit Report and Refresh
-  Data are enabled only while a report is open.
-- Akhsia's log records more of what happens: reports opened, saved and closed, queries, exports, printing,
-  connection tests, scheduled runs and the AI assistant's turns, with the time of each line. Passwords, keys and
-  tokens are kept out of it. Crash reports and usage statistics leave out the names of connections and reports, file
-  paths and secrets.
+- Fixed a bug where links and folders would not open on Windows, including Help › Manual and the AI assistant's
+  sign-in page.
+- Fixed a bug where the portable Windows version refused to apply updates.
+- Added AI assistant commands: /model, /connection, /reasoning, /thinking, /usage and /revoke.
+- Fixed the AI assistant's command lists covering the text you were typing, and made them close with Escape or a
+  click elsewhere.
+- Added the model's thinking to AI assistant replies when using your own model server, such as Ollama or LM Studio.
+- Replaced the Show Prompt icon with one that is easier to read.
+- Reordered the toolbar buttons to the usual New, Open, Save, Close.
+- Fixed toolbar buttons that need a report being available when no report was open.
+- Kept passwords and personal details out of logs, crash reports and usage statistics.
 
 ## 1.0.1
 
