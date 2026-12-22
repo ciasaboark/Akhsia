@@ -58,11 +58,14 @@
   /* Header */
   .top { border-bottom: 3px solid var(--gold-bright); background: var(--cream); position: sticky; top: 0; z-index: 2; }
   .top .wrap { display: flex; align-items: center; justify-content: space-between; min-height: 4.2rem; gap: 1rem; }
-  .brand { display: flex; align-items: center; gap: .6rem; text-decoration: none; color: var(--heading); font-weight: 700; font-size: 1.15rem; }
-  .brand img { width: 2rem; height: 2rem; }
+  .brand { flex: none; display: flex; align-items: center; gap: .6rem; text-decoration: none; color: var(--heading); font-weight: 700; font-size: 1.15rem; }
+  .brand img { width: 2rem; height: 2rem; flex: none; }
   .top nav { display: flex; gap: 1.4rem; font-size: .95rem; }
   .top nav a { color: var(--ink); text-decoration: none; }
   .top nav a:hover { color: var(--teal-link); text-decoration: underline; }
+  .top nav { align-items: center; }
+  .top nav a.source { display: inline-flex; padding: .2rem; margin: -.2rem; border-radius: 50%; }
+  .top nav a.source:hover { color: var(--teal-link); }
 
   /* Hero */
   .hero { padding: 4.5rem 0 3.5rem; text-align: center; }
@@ -85,6 +88,22 @@
   .card .mark { width: 2.2rem; height: 3px; background: var(--gold); border-radius: 2px; margin-bottom: 1rem; }
   .card h3 { margin: 0 0 .4rem; font-size: 1.15rem; color: var(--heading); }
   .card p { margin: 0; color: var(--muted); font-size: .98rem; }
+
+  /* A look at the application, leading to the features page. */
+  .tour .wrap { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 3rem; align-items: center; }
+  .tour p.intro { color: var(--muted); margin: 0 0 1.6rem; max-width: 30rem; }
+  .tour-art { position: relative; aspect-ratio: 1480 / 1080; }
+  .tour-art img { display: block; height: auto; max-width: none; }
+  .tour-art .paper {
+    position: absolute; width: 50%; right: -1%; top: 0; border-radius: 4px; background: #fff;
+    box-shadow: 0 1rem 2rem -1rem rgba(7, 52, 58, .35); transform: rotate(4deg); transform-origin: 80% 20%;
+  }
+  .tour-art .window { position: absolute; width: 100%; left: -3%; bottom: 0; filter: drop-shadow(0 1rem 1.6rem rgba(7, 52, 58, .18)); }
+
+  /* Each part of the page fades up once, as it comes into view, after the delay its --delay gives. Without script, or
+     with reduced motion, everything is simply shown. */
+  .js .reveal { opacity: 0; transform: translateY(24px); transition: opacity .8s ease, transform .8s cubic-bezier(.2, .7, .2, 1); transition-delay: var(--delay, 0s); }
+  .js .reveal.in { opacity: 1; transform: none; }
 
   /* Downloads */
   .download-head { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 1rem 2rem; margin-bottom: 1.6rem; }
@@ -134,21 +153,33 @@
   footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .8rem 2rem; }
   footer a { color: var(--muted); }
 
+  /* On a phone, the icon stands for the name, so the links fit on one line. */
+  @media (max-width: 440px) {
+    .brand .name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+    .top nav { gap: .85rem; }
+  }
   @media (max-width: 800px) {
     .cards, .docs-links { grid-template-columns: 1fr; }
+    .tour .wrap { grid-template-columns: 1fr; gap: 2rem; }
     .top nav a.hide-small { display: none; }
     .hero { padding-top: 3rem; }
   }
-  @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    .js .reveal { opacity: 1; transform: none; transition: none; }
+  }
 </style>
+<script>document.documentElement.classList.add("js");</script>
 </head>
 <body>
 
 <header class="top">
   <div class="wrap">
-    <a class="brand" href="./"><img src="docs/assets/akhsia-icon.png" alt="">Akhsia</a>
+    <a class="brand" href="./"><img src="docs/assets/akhsia-icon.png" alt=""><span class="name">Akhsia</span></a>
     <nav aria-label="Main">
+      <a class="source" href="https://github.com/ciasaboark/Akhsia" title="Source code on GitHub" aria-label="Source code on GitHub"><svg viewBox="0 0 16 16" width="20" height="20" aria-hidden="true" focusable="false"><path fill="currentColor" d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"/></svg></a>
       <a href="#download">Download</a>
+      <a href="features/">Features</a>
       <a href="docs/">Documentation</a>
       <a class="hide-small" href="docs/install/">Install</a>
     </nav>
@@ -157,10 +188,10 @@
 
 <main>
   <div class="hero wrap">
-    <img src="docs/assets/akhsia-icon.png" alt="Akhsia application icon">
-    <h1>Reports from your database,<br>ready to print.</h1>
-    <p class="lead">Akhsia is a desktop reporting tool for SQL-backed reports. Connect a database, write the queries, and lay the results out as pages you can export, print or run on a schedule.</p>
-    <div class="actions">
+    <img class="reveal" src="docs/assets/akhsia-icon.png" alt="Akhsia application icon">
+    <h1 class="reveal" style="--delay: .1s">Reports from your database,<br>ready to print.</h1>
+    <p class="lead reveal" style="--delay: .2s">Akhsia is a desktop reporting tool for SQL-backed reports. Connect a database, write the queries, and lay the results out as pages you can export, print or run on a schedule.</p>
+    <div class="actions reveal" style="--delay: .3s">
       <a class="button primary" href="#download">Download Akhsia</a>
       <a class="button secondary" href="docs/">Read the documentation</a>
     </div>
@@ -168,20 +199,20 @@
 
   <section>
     <div class="wrap">
-      <h2>What it does</h2>
-      <p class="intro">Akhsia keeps the query, the layout and the schedule together, so a report can be run again later without rebuilding it.</p>
+      <h2 class="reveal">What it does</h2>
+      <p class="intro reveal">Akhsia keeps the query, the layout and the schedule together, so a report can be run again later without rebuilding it.</p>
       <div class="cards">
-        <article class="card">
+        <article class="card reveal" style="--delay: 0.1s">
           <div class="mark"></div>
           <h3>Connect</h3>
           <p>Query SQLite and ODBC databases. Ask for values with prompts, and check each query before you run the report.</p>
         </article>
-        <article class="card">
+        <article class="card reveal" style="--delay: 0.2s">
           <div class="mark"></div>
           <h3>Design</h3>
           <p>Arrange tables, charts, titles and page numbers on pages sized for print. Save a page design as a template and reuse it.</p>
         </article>
-        <article class="card">
+        <article class="card reveal" style="--delay: 0.3s">
           <div class="mark"></div>
           <h3>Share</h3>
           <p>Export to PDF, CSV or Excel, or print. Schedule a report to run and write its output on its own.</p>
@@ -190,8 +221,23 @@
     </div>
   </section>
 
-  <section id="download">
+  <section class="tour">
     <div class="wrap">
+      <div class="reveal">
+        <h2>See it at work</h2>
+        <p class="intro">From the first query to a printed page, every part of a report lives in one window. Take a tour of the
+          editor, the page designer, charts, export, scheduling and the AI assistant.</p>
+        <a class="button primary" href="features/">Explore the features</a>
+      </div>
+      <a class="tour-art reveal" style="--delay: .15s" href="features/" aria-label="Explore the features">
+        <img class="paper" src="features/images/export-page.webp" width="1760" height="1360" loading="lazy" alt="">
+        <img class="window" src="features/images/report-window.webp" width="1480" height="980" loading="lazy" alt="Akhsia's main window showing a sales report with a trend chart, a gauge, bar and donut charts and a table">
+      </a>
+    </div>
+  </section>
+
+  <section id="download">
+    <div class="wrap reveal">
       <div class="download-head">
         <div>
           <h2>Download</h2>
@@ -233,9 +279,9 @@
 
   <section>
     <div class="wrap">
-      <h2>Documentation</h2>
-      <p class="intro">Start with the tutorial, or look up a feature in the user manual.</p>
-      <div class="docs-links">
+      <h2 class="reveal">Documentation</h2>
+      <p class="intro reveal">Start with the tutorial, or look up a feature in the user manual.</p>
+      <div class="docs-links reveal" style="--delay: .1s">
         <a href="docs/tutorial/"><strong>Tutorial</strong><span>Build a first report, from a connection to a printed page.</span></a>
         <a href="docs/manual/"><strong>User manual</strong><span>Every connection, query, page set, chart and setting.</span></a>
       </div>
@@ -246,7 +292,7 @@
 <footer>
   <div class="wrap">
     <span>Copyright 2026 Jonathan Nelson. Released under the BSD 3-Clause licence.</span>
-    <span><a href="docs/">Documentation</a> &middot; <a href="#download">Download</a></span>
+    <span><a href="https://apps.phobotic.io/">Phobotic Software</a></span>
   </div>
 </footer>
 
@@ -575,6 +621,23 @@
     }
     updatePickers();
   }).catch(failed);
+})();
+</script>
+<script>
+// Each part of the page fades in once, as it comes into view.
+(function () {
+  var items = document.querySelectorAll(".reveal");
+  var still = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if (!("IntersectionObserver" in window) || still) {
+    items.forEach(function (el) { el.classList.add("in"); });
+    return;
+  }
+  var seen = new IntersectionObserver(function (entries) {
+    entries.forEach(function (entry) {
+      if (entry.isIntersecting) { entry.target.classList.add("in"); seen.unobserve(entry.target); }
+    });
+  }, { rootMargin: "0px 0px -10% 0px", threshold: 0.1 });
+  items.forEach(function (el) { seen.observe(el); });
 })();
 </script>
 </body>
