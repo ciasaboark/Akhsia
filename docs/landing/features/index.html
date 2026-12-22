@@ -1,0 +1,611 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Features: Akhsia</title>
+<meta name="description" content="What Akhsia does: database connections, a SQL editor, prompts, page design, charts, templates, export to PDF, Excel and CSV, scheduled reports and an AI assistant that can use local models.">
+<link rel="icon" href="../docs/assets/akhsia-favicon.png">
+<meta property="og:title" content="Akhsia features">
+<meta property="og:description" content="From a SQL query to a finished page: what Akhsia does.">
+<meta property="og:image" content="../docs/assets/akhsia-icon.png">
+<style>
+  /* The palette, type and header are the home page's, so the two read as one site. */
+  :root {
+    --teal-deep: #07343a;
+    --teal: #0b4a52;
+    --teal-link: #0e6f7a;
+    --teal-soft: #d7e6e4;
+    --gold: #b8860b;
+    --gold-bright: #e5b93a;
+    --cream: #fbf3df;
+    --ink: #1f2a2c;
+    --muted: #5b6b6e;
+    --card: #fffdf6;
+    --line: #e6dcc2;
+    --radius: 10px;
+    --heading: #0b4a52;
+    --on-teal: #fbf3df;
+    --on-teal-soft: #e8d9b0;
+    /* The panel the screenshots sit on. */
+    --stage: linear-gradient(160deg, #eef4f2 0%, #e3ece9 55%, #f4ecd6 100%);
+    --stage-line: #d9e3df;
+    --shadow: 0 1.2rem 2.4rem -1.2rem rgba(7, 52, 58, .35);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --ink: #f3ecd6;
+      --muted: #b9c4bf;
+      --card: #0d3d44;
+      --line: #1d5a62;
+      --cream: #062a2f;
+      --teal-link: #7fd9e0;
+      --teal-soft: #0d3d44;
+      --heading: #9fe0e4;
+      --stage: linear-gradient(160deg, #0f4a52 0%, #0b3c43 60%, #123f3a 100%);
+      --stage-line: #1d5a62;
+      --shadow: 0 1.2rem 2.4rem -1.2rem rgba(0, 0, 0, .6);
+    }
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; scroll-padding-top: 5rem; }
+  body {
+    margin: 0;
+    font-family: "Source Sans 3", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-size: 17px;
+    line-height: 1.6;
+    color: var(--ink);
+    background: var(--cream);
+  }
+  a { color: var(--teal-link); }
+  img { display: block; max-width: 100%; height: auto; }
+  .wrap { width: min(1200px, calc(100% - 3rem)); margin: 0 auto; }
+
+  /* Header, as on the home page. */
+  .top { border-bottom: 3px solid var(--gold-bright); background: var(--cream); position: sticky; top: 0; z-index: 5; }
+  .top .wrap { display: flex; align-items: center; justify-content: space-between; min-height: 4.2rem; gap: 1rem; width: min(1040px, calc(100% - 3rem)); }
+  .brand { display: flex; align-items: center; gap: .6rem; text-decoration: none; color: var(--heading); font-weight: 700; font-size: 1.15rem; }
+  .brand img { width: 2rem; height: 2rem; }
+  .top nav { display: flex; gap: 1.4rem; font-size: .95rem; }
+  .top nav a { color: var(--ink); text-decoration: none; }
+  .top nav a:hover { color: var(--teal-link); text-decoration: underline; }
+  .top nav a[aria-current="page"] { color: var(--heading); font-weight: 600; box-shadow: inset 0 -2px 0 var(--gold-bright); }
+
+  .button { display: inline-block; padding: .75rem 1.45rem; border-radius: 999px; font-weight: 600; text-decoration: none; border: 2px solid var(--teal); }
+  .button.primary { background: var(--teal); color: var(--on-teal); }
+  .button.primary:hover { background: var(--teal-deep); }
+  .button.secondary { color: var(--heading); background: transparent; }
+  .button.secondary:hover { background: var(--teal-soft); }
+  .actions { display: flex; flex-wrap: wrap; gap: .8rem; }
+
+  /* Hero: the title beside the report window, with its exported page behind it. */
+  .hero { padding: 4rem 0 3rem; }
+  .hero .wrap { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 2.5rem; align-items: center; }
+  .eyebrow { margin: 0 0 .6rem; color: var(--gold); font-weight: 700; font-size: .85rem; letter-spacing: .12em; text-transform: uppercase; }
+  .hero h1 { font-size: clamp(2.1rem, 4.4vw, 3.1rem); line-height: 1.1; color: var(--heading); margin: 0 0 1rem; letter-spacing: -.01em; }
+  .hero p.lead { font-size: 1.18rem; color: var(--muted); margin: 0 0 1.8rem; }
+  .hero-art { position: relative; aspect-ratio: 1480 / 1100; }
+  .hero-art .paper {
+    position: absolute; width: 52%; right: -2%; top: 0; border-radius: 4px; background: #fff;
+    box-shadow: var(--shadow); transform: rotate(4deg); transform-origin: 80% 20%;
+  }
+  .hero-art .window { position: absolute; width: 100%; left: -3%; bottom: 0; filter: drop-shadow(0 1rem 1.6rem rgba(7, 52, 58, .18)); }
+
+  /* The list of features under the hero. */
+  .index { padding: 0 0 3rem; }
+  .index ol { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: .55rem; }
+  .index a {
+    display: inline-block; padding: .4rem .95rem; border-radius: 999px; border: 1px solid var(--line); background: var(--card);
+    color: var(--ink); text-decoration: none; font-size: .95rem; transition: border-color .15s, color .15s;
+  }
+  .index a:hover { border-color: var(--gold); color: var(--heading); }
+
+  /* A feature: its text on one side and its screenshots on the other, swapping sides down the page. */
+  .feature { padding: 4.5rem 0; border-top: 1px solid var(--line); }
+  .feature .wrap { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 7fr); gap: 3.5rem; align-items: center; }
+  .feature.flip .wrap { grid-template-columns: minmax(0, 7fr) minmax(0, 4fr); }
+  .feature.flip .copy { order: 2; }
+  .feature h2 { color: var(--heading); font-size: clamp(1.6rem, 2.8vw, 2.05rem); line-height: 1.2; margin: 0 0 .8rem; }
+  .feature .copy > p { margin: 0 0 1rem; }
+  .points { list-style: none; margin: 1.2rem 0 1.4rem; padding: 0; display: grid; gap: .55rem; }
+  .points li { position: relative; padding-left: 1.5rem; color: var(--ink); }
+  .points li::before { content: ""; position: absolute; left: 0; top: .62em; width: .7rem; height: 3px; border-radius: 2px; background: var(--gold); }
+  .callout { background: var(--card); border: 1px solid var(--line); border-left: 4px solid var(--gold); border-radius: var(--radius); padding: .85rem 1.1rem; margin: 0 0 1.3rem; font-size: .98rem; }
+  .callout strong { color: var(--heading); }
+  .more { font-weight: 600; text-decoration: none; }
+  .more:hover { text-decoration: underline; }
+  .more::after { content: " \2192"; }
+
+  /* The screenshots of a feature, on a soft panel. With more than one, they sit in a fanned stack that turns over on
+     its own while it is in view, and with the arrows or the dots. */
+  .gallery { margin: 0; }
+  .stage {
+    position: relative; aspect-ratio: 16 / 11; border-radius: 16px; background: var(--stage); border: 1px solid var(--stage-line);
+    overflow: hidden; isolation: isolate;
+  }
+  .slide {
+    position: absolute; inset: 3% 3.5%; display: flex; align-items: center; justify-content: center; margin: 0;
+    transition: transform .7s cubic-bezier(.2, .7, .2, 1), opacity .7s ease, filter .7s ease;
+    opacity: 0; transform: translateX(10%) rotate(5deg) scale(.86); pointer-events: none;
+  }
+  .slide img { max-width: 100%; max-height: 100%; width: auto; height: auto; object-fit: contain; }
+  /* A screenshot without a window frame of its own gets a card's edge and shadow. */
+  .slide img.flat { border-radius: 8px; box-shadow: var(--shadow); background: #fff; }
+  .slide.is-front { opacity: 1; transform: none; z-index: 3; pointer-events: auto; }
+  .slide.is-next { opacity: .38; transform: translateX(6%) rotate(2.5deg) scale(.92); z-index: 2; filter: saturate(.6); }
+  .slide.is-after { opacity: .16; transform: translateX(11%) rotate(5deg) scale(.85); z-index: 1; filter: saturate(.4); }
+  .slide.is-gone { opacity: 0; transform: translateX(-8%) rotate(-4deg) scale(.9); z-index: 4; }
+  .single .slide { opacity: 1; transform: none; }
+  .under { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; margin-top: .8rem; min-height: 2.4rem; }
+  .caption { margin: 0; color: var(--muted); font-size: .93rem; padding-top: .35rem; }
+  .controls { display: flex; align-items: center; gap: .35rem; flex: none; }
+  .controls button {
+    font: inherit; width: 2.3rem; height: 2.3rem; border-radius: 50%; border: 1px solid var(--line); background: var(--card); color: var(--heading);
+    cursor: pointer; display: grid; place-items: center; transition: border-color .15s, background-color .15s;
+  }
+  .controls button:hover { border-color: var(--teal-link); }
+  .controls button:focus-visible, .dots button:focus-visible { outline: 2px solid var(--gold-bright); outline-offset: 2px; }
+  .controls svg { width: 1rem; height: 1rem; }
+  .dots { display: flex; gap: .3rem; padding: 0 .3rem; }
+  .dots button { width: .55rem; height: .55rem; padding: 0; border-radius: 999px; border: 0; background: var(--line); cursor: pointer; transition: width .3s, background-color .3s; }
+  .dots button[aria-current="true"] { width: 1.4rem; background: var(--gold); }
+
+  /* Sections slide up a little and fade in as they come into view. Without script, everything is simply shown. */
+  .js .reveal { opacity: 0; transform: translateY(28px); transition: opacity .8s ease, transform .8s cubic-bezier(.2, .7, .2, 1); }
+  .js .reveal.in { opacity: 1; transform: none; }
+  .js .reveal .gallery { transition-delay: .12s; }
+  .js .hero .reveal:nth-child(2) { transition-delay: .15s; }
+
+  /* Closing call to action. */
+  .closing { padding: 4.5rem 0 5rem; border-top: 1px solid var(--line); }
+  .closing .panel { background: var(--teal); color: var(--on-teal); border-radius: 16px; padding: 2.6rem 2.4rem; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1.5rem 2rem; border: 1px solid var(--line); }
+  .closing h2 { margin: 0 0 .4rem; font-size: 1.8rem; color: var(--on-teal); }
+  .closing p { margin: 0; color: var(--on-teal-soft); max-width: 36rem; }
+  .closing .button.primary { background: var(--gold-bright); border-color: var(--gold-bright); color: var(--teal-deep); }
+  .closing .button.primary:hover { background: #f0c95a; }
+  .closing .button.secondary { border-color: var(--on-teal-soft); color: var(--on-teal); }
+  .closing .button.secondary:hover { background: rgba(255, 255, 255, .08); }
+
+  footer { border-top: 3px solid var(--gold-bright); padding: 2rem 0 2.5rem; color: var(--muted); font-size: .92rem; }
+  footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .8rem 2rem; width: min(1040px, calc(100% - 3rem)); }
+  footer a { color: var(--muted); }
+
+  @media (max-width: 900px) {
+    .hero .wrap, .feature .wrap, .feature.flip .wrap { grid-template-columns: 1fr; gap: 2rem; }
+    .feature.flip .copy { order: 0; }
+    .hero { padding-top: 2.6rem; }
+    .feature { padding: 3.2rem 0; }
+  }
+  @media (max-width: 800px) {
+    .top nav a.hide-small { display: none; }
+  }
+  /* On a phone, the icon stands for the name, so the links fit on one line. */
+  @media (max-width: 440px) {
+    .brand .name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+    .top nav { gap: 1rem; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    .js .reveal, .slide, .dots button { transition: none; }
+    .js .reveal { opacity: 1; transform: none; }
+  }
+</style>
+<script>document.documentElement.className = "js";</script>
+</head>
+<body>
+
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="../"><img src="../docs/assets/akhsia-icon.png" alt=""><span class="name">Akhsia</span></a>
+    <nav aria-label="Main">
+      <a href="./" aria-current="page">Features</a>
+      <a href="../#download">Download</a>
+      <a href="../docs/">Documentation</a>
+      <a class="hide-small" href="../docs/install/">Install</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <div class="hero">
+    <div class="wrap">
+      <div class="reveal">
+        <p class="eyebrow">Features</p>
+        <h1>From a SQL query to a finished page.</h1>
+        <p class="lead">Akhsia keeps every part of a report in one desktop app: the connection, the queries, the questions it asks, the
+          page design and the schedule that runs it. Here is what each part does.</p>
+        <div class="actions">
+          <a class="button primary" href="../#download">Download Akhsia</a>
+          <a class="button secondary" href="../docs/tutorial/">Take the tutorial</a>
+        </div>
+      </div>
+      <div class="hero-art reveal">
+        <img class="paper" src="images/export-page.webp" width="1760" height="1360" alt="The Regional Sales Review report exported as a PDF page">
+        <img class="window" src="images/report-window.webp" width="1480" height="980" alt="Akhsia's main window showing the Regional Sales Review report, with a trend chart, a gauge, bar and donut charts and a table">
+      </div>
+    </div>
+  </div>
+
+  <nav class="index" aria-label="Features on this page">
+    <div class="wrap">
+      <ol>
+        <li><a href="#connections">Connections</a></li>
+        <li><a href="#queries">SQL editor</a></li>
+        <li><a href="#prompts">Prompts</a></li>
+        <li><a href="#pages">Page design</a></li>
+        <li><a href="#charts">Charts</a></li>
+        <li><a href="#templates">Templates</a></li>
+        <li><a href="#export">Export</a></li>
+        <li><a href="#scheduling">Scheduling</a></li>
+        <li><a href="#assistant">AI assistant</a></li>
+      </ol>
+    </div>
+  </nav>
+
+  <section class="feature" id="connections">
+    <div class="wrap reveal">
+      <div class="copy">
+        <p class="eyebrow">Connections</p>
+        <h2>Works with the database you already have</h2>
+        <p>Open a SQLite file directly, or connect to any database that has an ODBC driver, such as SQL Server, PostgreSQL, MySQL or
+          Oracle. A connection is set up once, and every report that needs it uses it by name.</p>
+        <ul class="points">
+          <li>Connections are read-only unless you allow writes.</li>
+          <li>Choose the schemas a connection works with in large databases.</li>
+          <li>Export a connection to a file and import it on another computer. Passwords and user names stay out of the file.</li>
+          <li>Test a connection with one click before you build on it.</li>
+        </ul>
+        <a class="more" href="../docs/manual/connections/">Read about connections</a>
+      </div>
+      <figure class="gallery">
+        <div class="stage">
+          <div class="slide"><img src="images/connections.webp" width="1080" height="590" loading="lazy" alt="The Manage Connections window listing four connections: a SQLite database and three ODBC databases" data-caption="Manage Connections: SQLite and ODBC connections side by side."></div>
+        </div>
+        <div class="under"><figcaption class="caption"></figcaption></div>
+      </figure>
+    </div>
+  </section>
+
+  <section class="feature flip" id="queries">
+    <div class="wrap reveal">
+      <div class="copy">
+        <p class="eyebrow">SQL editor</p>
+        <h2>A query editor that knows your tables</h2>
+        <p>Write SQL in an editor that highlights it, suggests table and column names from your connection as you type, and checks the
+          syntax while you work, so a mistake shows up before the report runs.</p>
+        <ul class="points">
+          <li>Completion for tables, columns and the aliases you give them.</li>
+          <li>Syntax checked as you type, with the line and column of any problem.</li>
+          <li>As many queries in a report as it needs, each with its own connection.</li>
+        </ul>
+        <p class="callout"><strong>Safe Mode</strong> is on for every new report. It keeps reports to reading data by holding back SQL that
+          could change it, such as an <code>UPDATE</code> or a <code>DELETE</code>.</p>
+        <a class="more" href="../docs/manual/reports/queries/">Read about queries</a>
+      </div>
+      <figure class="gallery">
+        <div class="stage">
+          <div class="slide"><img src="images/sql-editor.webp" width="1270" height="790" loading="lazy" alt="The Edit Report window: a SQL query with syntax highlighting and a list of suggested column names" data-caption="Column names suggested from the database as you type."></div>
+        </div>
+        <div class="under"><figcaption class="caption"></figcaption></div>
+      </figure>
+    </div>
+  </section>
+
+  <section class="feature" id="prompts">
+    <div class="wrap reveal">
+      <div class="copy">
+        <p class="eyebrow">Prompts</p>
+        <h2>Ask for the values that change from run to run</h2>
+        <p>A prompt asks a question when the report runs, such as which region or which month, and puts the answer into the queries.
+          One report can then serve different people and periods, with no copies to keep in step.</p>
+        <ul class="points">
+          <li>Text, numbers, dates, times, or a list of choices.</li>
+          <li>Help text and a default answer for each prompt.</li>
+          <li>Scheduled runs answer prompts on their own, with a fixed value or one filled in when the run starts.</li>
+        </ul>
+        <a class="more" href="../docs/manual/reports/prompts/">Read about prompts</a>
+      </div>
+      <figure class="gallery">
+        <div class="stage">
+          <div class="slide"><img class="flat" src="images/prompt-run.webp" width="750" height="588" loading="lazy" alt="The Report Prompts dialog asking which region the review should cover, over the report's page" data-caption="The question the report asks before it runs."></div>
+          <div class="slide"><img src="images/prompt-editor.webp" width="700" height="667" loading="lazy" alt="The Edit Prompt window with the list of prompt types: string, number, date, time, date-time and predefined values" data-caption="Setting up a prompt and the answers it offers."></div>
+        </div>
+        <div class="under"><figcaption class="caption"></figcaption></div>
+      </figure>
+    </div>
+  </section>
+
+  <section class="feature flip" id="pages">
+    <div class="wrap reveal">
+      <div class="copy">
+        <p class="eyebrow">Page design</p>
+        <h2>Lay out pages the way they will print</h2>
+        <p>Design each page on a canvas the size of the paper. Place tables, charts, text, lines, pictures, watermarks, dates and page
+          numbers where you want them, and see your data in them as you go.</p>
+        <ul class="points">
+          <li>Letter, Legal, Tabloid, A4 or a custom size, in portrait or landscape.</li>
+          <li>Tables with number, currency and date formats that run over as many pages as the data needs.</li>
+          <li>Several page sets in one report, each with its own design.</li>
+        </ul>
+        <a class="more" href="../docs/manual/page-set-editor/">Read about the page set editor</a>
+      </div>
+      <figure class="gallery">
+        <div class="stage">
+          <div class="slide"><img src="images/page-editor.webp" width="1480" height="980" loading="lazy" alt="The page set editor with the page's components listed on the left, the page in the middle and the selected chart's settings on the right" data-caption="The page set editor: components, the page, and the selected widget's settings."></div>
+          <div class="slide"><img src="images/report-window.webp" width="1480" height="980" loading="lazy" alt="The finished page in Akhsia's main window" data-caption="The finished page, filled with the report's data."></div>
+        </div>
+        <div class="under"><figcaption class="caption"></figcaption></div>
+      </figure>
+    </div>
+  </section>
+
+  <section class="feature" id="charts">
+    <div class="wrap reveal">
+      <div class="copy">
+        <p class="eyebrow">Charts</p>
+        <h2>Charts drawn for the page</h2>
+        <p>Choose from thirteen chart types, point one at a query, and drop its fields into place. Style it to match the rest of the
+          report, and it prints and exports as sharply as the text around it.</p>
+        <ul class="points">
+          <li>Line, area, bar, horizontal bar, histogram, pie and donut, funnel, heatmap, treemap, radar, waterfall, gauge and scatter.</li>
+          <li>Split a query's rows into a line or bar for each region, year or product.</li>
+          <li>Colours, labels, axes, legends and grids, smooth or dashed lines, stacked bars.</li>
+        </ul>
+        <a class="more" href="../docs/manual/page-set-editor/widgets/charts/">Read about charts</a>
+      </div>
+      <figure class="gallery">
+        <div class="stage">
+          <div class="slide"><img class="flat" src="images/chart-trend.webp" width="1620" height="475" loading="lazy" alt="An area chart comparing monthly revenue for two years, beside a gauge showing 103.4 percent of target" data-caption="A two-year trend and a gauge, from the exported PDF."></div>
+          <div class="slide"><img class="flat" src="images/chart-breakdown.webp" width="1620" height="495" loading="lazy" alt="A stacked bar chart of revenue by region, a donut chart of revenue by category, and a table of top products" data-caption="Stacked bars, a donut chart and a table on the same page."></div>
+          <div class="slide"><img class="flat" src="images/chart-types.webp" width="1019" height="690" loading="lazy" alt="The chart type list open in the page set editor: line, area, bar, horizontal bar, histogram, pie, funnel, heatmap, treemap and radar charts" data-caption="Changing a chart's type in the page set editor."></div>
+          <div class="slide"><img src="images/chart-series.webp" width="760" height="720" loading="lazy" alt="The Edit Line Series window: month on the X axis, revenue on the Y axis, grouped by year" data-caption="Fields dropped onto the axes, with one line for each year."></div>
+        </div>
+        <div class="under"><figcaption class="caption"></figcaption></div>
+      </figure>
+    </div>
+  </section>
+
+  <section class="feature flip" id="templates">
+    <div class="wrap reveal">
+      <div class="copy">
+        <p class="eyebrow">Templates</p>
+        <h2>Start new reports from a design you already have</h2>
+        <p>Save a page design as a template, with its headings, colours and layout, and start the next report from it. Reports made
+          from the same templates look like they belong together.</p>
+        <ul class="points">
+          <li>A preview of each template, with its paper size and a description.</li>
+          <li>Templates keep the design; each new report brings its own queries.</li>
+          <li>Edit a template later, without changing the reports already made from it.</li>
+        </ul>
+        <a class="more" href="../docs/manual/templates/">Read about templates</a>
+      </div>
+      <figure class="gallery">
+        <div class="stage">
+          <div class="slide"><img src="images/templates.webp" width="1080" height="570" loading="lazy" alt="The Manage Templates window showing three templates: Customer Statement, Inventory Snapshot and Sales Review" data-caption="Manage Templates, with a preview of each design."></div>
+        </div>
+        <div class="under"><figcaption class="caption"></figcaption></div>
+      </figure>
+    </div>
+  </section>
+
+  <section class="feature" id="export">
+    <div class="wrap reveal">
+      <div class="copy">
+        <p class="eyebrow">Export and print</p>
+        <h2>Share it as PDF, Excel or CSV</h2>
+        <p>Export a report as a PDF that matches its page design, as an Excel workbook with formatted cells, or as CSV for other tools.
+          Or print it straight from the report window.</p>
+        <ul class="points">
+          <li>PDF: every page set, or chosen pages such as 1, 3, 5-10.</li>
+          <li>Excel: columns sized to fit, with number formats and data types kept.</li>
+          <li>CSV: your choice of delimiter, quoting, encoding and header row.</li>
+        </ul>
+        <a class="more" href="../docs/manual/exporting-and-printing/">Read about exporting and printing</a>
+      </div>
+      <figure class="gallery">
+        <div class="stage">
+          <div class="slide"><img class="flat" src="images/export-page.webp" width="1760" height="1360" loading="lazy" alt="The Regional Sales Review page as an exported PDF" data-caption="The exported PDF, matching the page design."></div>
+          <div class="slide"><img src="images/export-pdf.webp" width="957" height="627" loading="lazy" alt="The Export Options window with PDF chosen and the Sales Review page set selected" data-caption="PDF export: choose the page sets and pages."></div>
+          <div class="slide"><img src="images/export-xlsx.webp" width="954" height="650" loading="lazy" alt="The Export Options window with XLSX chosen, showing options to fit columns, apply formatting and keep data types" data-caption="Excel export options."></div>
+          <div class="slide"><img src="images/export-csv.webp" width="954" height="701" loading="lazy" alt="The Export Options window with CSV chosen, showing delimiter, headers, quote style and encoding options" data-caption="CSV export options."></div>
+        </div>
+        <div class="under"><figcaption class="caption"></figcaption></div>
+      </figure>
+    </div>
+  </section>
+
+  <section class="feature flip" id="scheduling">
+    <div class="wrap reveal">
+      <div class="copy">
+        <p class="eyebrow">Scheduling</p>
+        <h2>Reports that run on their own</h2>
+        <p>Schedule a report to run every day, week or month, and write its PDF, Excel or CSV file to a folder. A schedule keeps a copy
+          of the report as it was when you set it up, so later edits change its output only when you say so.</p>
+        <ul class="points">
+          <li>File names with the date in them, so each run keeps its own file.</li>
+          <li>Runs missed while the computer was off can be caught up or skipped.</li>
+          <li>A history of every run and its result.</li>
+        </ul>
+        <a class="more" href="../docs/manual/scheduling/">Read about scheduling</a>
+      </div>
+      <figure class="gallery">
+        <div class="stage">
+          <div class="slide"><img src="images/schedules.webp" width="1120" height="930" loading="lazy" alt="The Scheduled Jobs window listing four schedules with their next run times and last results" data-caption="Scheduled Jobs: what runs when, and how it went last time."></div>
+          <div class="slide"><img src="images/schedule-editor.webp" width="840" height="760" loading="lazy" alt="The Edit Schedule window set to run every Monday at 7:00, with the next scheduled runs listed" data-caption="Setting when a schedule runs, with its next runs shown."></div>
+        </div>
+        <div class="under"><figcaption class="caption"></figcaption></div>
+      </figure>
+    </div>
+  </section>
+
+  <section class="feature" id="assistant">
+    <div class="wrap reveal">
+      <div class="copy">
+        <p class="eyebrow">AI assistant</p>
+        <h2>An assistant that works inside your reports</h2>
+        <p>Ask about a report's results, or have the assistant draft a query, add a chart or set up a schedule. It uses the same
+          tools you do, and asks before it changes or runs anything.</p>
+        <p class="callout"><strong>Use a local or private model.</strong> Connect Ollama, or any server that speaks the OpenAI API
+          such as LM Studio, and your questions and data stay on your computer or your network. Claude, OpenAI and Azure OpenAI are
+          there too, with your own account.</p>
+        <ul class="points">
+          <li>Off until you turn it on in Preferences.</li>
+          <li>Tools that read your data stay off until you allow them, and each use asks first.</li>
+          <li>Passwords and other secrets in your connections are never sent.</li>
+        </ul>
+      </div>
+      <figure class="gallery">
+        <div class="stage">
+          <div class="slide"><img src="images/assistant.webp" width="1480" height="980" loading="lazy" alt="The assistant panel beside the report, answering which regions carry the year's revenue with a table of revenue by region" data-caption="The assistant beside the report, using a model served by Ollama."></div>
+          <div class="slide"><img class="flat" src="images/assistant-approval.webp" width="478" height="412" loading="lazy" alt="The assistant asking for permission to read rows of the Revenue by region query, with Deny and Share Data buttons" data-caption="The assistant asks before it reads any of your data."></div>
+          <div class="slide"><img src="images/assistant-tools.webp" width="1060" height="970" loading="lazy" alt="The AI Assistant preferences listing the assistant's tools, with the ones that see data switched off" data-caption="Choose which tools the assistant may use."></div>
+        </div>
+        <div class="under"><figcaption class="caption"></figcaption></div>
+      </figure>
+    </div>
+  </section>
+
+  <section class="closing">
+    <div class="wrap reveal">
+      <div class="panel">
+        <div>
+          <h2>Try it with your own data</h2>
+          <p>Akhsia is free software for Windows and Linux. The tutorial builds a first report with it, from the connection to a printed page.</p>
+        </div>
+        <div class="actions">
+          <a class="button primary" href="../#download">Download Akhsia</a>
+          <a class="button secondary" href="../docs/tutorial/">Start the tutorial</a>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>Copyright 2026 Jonathan Nelson. Released under the BSD 3-Clause licence.</span>
+    <span><a href="./">Features</a> &middot; <a href="../docs/">Documentation</a> &middot; <a href="../#download">Download</a></span>
+  </div>
+</footer>
+
+<script>
+(function () {
+  var still = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  var watch = "IntersectionObserver" in window;
+
+  // Sections fade in once, as they first come into view.
+  var reveals = document.querySelectorAll(".reveal");
+  if (watch && !still) {
+    var seen = new IntersectionObserver(function (entries) {
+      entries.forEach(function (entry) {
+        if (entry.isIntersecting) {
+          entry.target.classList.add("in");
+          seen.unobserve(entry.target);
+        }
+      });
+    }, { rootMargin: "0px 0px -12% 0px", threshold: 0.08 });
+    reveals.forEach(function (el) { seen.observe(el); });
+  } else {
+    reveals.forEach(function (el) { el.classList.add("in"); });
+  }
+
+  var ARROW = {
+    prev: "<svg viewBox=\"0 0 16 16\" aria-hidden=\"true\"><path d=\"M10 3 5 8l5 5\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>",
+    next: "<svg viewBox=\"0 0 16 16\" aria-hidden=\"true\"><path d=\"m6 3 5 5-5 5\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>"
+  };
+  var EVERY = 6500;
+
+  // Each gallery shows its first screenshot in front, the next two fanned out behind it, and the caption of the one in
+  // front. A gallery with more than one turns over on its own while it is on screen, and waits while the pointer or the
+  // keyboard is on it.
+  document.querySelectorAll(".gallery").forEach(function (gallery) {
+    var slides = Array.prototype.slice.call(gallery.querySelectorAll(".slide"));
+    var caption = gallery.querySelector(".caption");
+    var stage = gallery.querySelector(".stage");
+    var title = gallery.closest("section").querySelector("h2").textContent;
+    var at = 0, timer = null, visible = false, held = false, dots = [];
+
+    // The panel takes the shape of its first picture, within limits, so that picture fills it.
+    var first = slides[0].querySelector("img");
+    var ratio = Number(first.getAttribute("width")) / Number(first.getAttribute("height"));
+    stage.style.aspectRatio = String(Math.min(1.8, Math.max(1.3, ratio)));
+
+    function show(index) {
+      at = (index + slides.length) % slides.length;
+      slides.forEach(function (slide, i) {
+        var place = (i - at + slides.length) % slides.length;
+        slide.className = "slide" + (place === 0 ? " is-front" : place === 1 ? " is-next" : place === 2 ? " is-after" : place === slides.length - 1 && slides.length > 3 ? " is-gone" : "");
+        slide.setAttribute("aria-hidden", place === 0 ? "false" : "true");
+      });
+      caption.textContent = slides[at].querySelector("img").getAttribute("data-caption") || "";
+      dots.forEach(function (dot, i) { dot.setAttribute("aria-current", i === at ? "true" : "false"); });
+    }
+
+    if (slides.length < 2) {
+      gallery.classList.add("single");
+      show(0);
+      return;
+    }
+
+    var controls = document.createElement("div");
+    controls.className = "controls";
+    var prev = document.createElement("button");
+    prev.type = "button";
+    prev.innerHTML = ARROW.prev;
+    prev.setAttribute("aria-label", "Previous screenshot");
+    var next = document.createElement("button");
+    next.type = "button";
+    next.innerHTML = ARROW.next;
+    next.setAttribute("aria-label", "Next screenshot");
+    var dotRow = document.createElement("div");
+    dotRow.className = "dots";
+    slides.forEach(function (slide, i) {
+      var dot = document.createElement("button");
+      dot.type = "button";
+      dot.setAttribute("aria-label", "Screenshot " + (i + 1) + " of " + slides.length);
+      dot.addEventListener("click", function () { show(i); restart(); });
+      dots.push(dot);
+      dotRow.appendChild(dot);
+    });
+    prev.addEventListener("click", function () { show(at - 1); restart(); });
+    next.addEventListener("click", function () { show(at + 1); restart(); });
+    controls.appendChild(prev);
+    controls.appendChild(dotRow);
+    controls.appendChild(next);
+    gallery.querySelector(".under").appendChild(controls);
+    stage.setAttribute("role", "group");
+    stage.setAttribute("aria-roledescription", "carousel");
+    stage.setAttribute("aria-label", "Screenshots: " + title);
+    caption.setAttribute("aria-live", "polite");
+
+    // A screenshot fanned out behind the front one brings itself forward when clicked.
+    slides.forEach(function (slide, i) {
+      slide.addEventListener("click", function () { if (i !== at) { show(i); restart(); } });
+    });
+
+    function stop() { if (timer) { clearInterval(timer); timer = null; } }
+    function restart() {
+      stop();
+      if (!still && visible && !held) timer = setInterval(function () { show(at + 1); }, EVERY);
+    }
+    gallery.addEventListener("mouseenter", function () { held = true; stop(); });
+    gallery.addEventListener("mouseleave", function () { held = false; restart(); });
+    gallery.addEventListener("focusin", function () { held = true; stop(); });
+    gallery.addEventListener("focusout", function () { held = false; restart(); });
+    gallery.addEventListener("keydown", function (event) {
+      if (event.key === "ArrowLeft") { show(at - 1); event.preventDefault(); }
+      if (event.key === "ArrowRight") { show(at + 1); event.preventDefault(); }
+    });
+
+    if (watch) {
+      new IntersectionObserver(function (entries) {
+        visible = entries[0].isIntersecting;
+        restart();
+      }, { threshold: 0.5 }).observe(gallery);
+    }
+    show(0);
+  });
+})();
+</script>
+</body>
+</html>

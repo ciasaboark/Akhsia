@@ -24,6 +24,7 @@ The build is strict: a broken link, a missing page or an unknown keyboard shortc
 | `data/shortcuts.yml` | Every keyboard shortcut, once, in the application's own notation |
 | `hooks/shortcuts.py` | Turns `{{ key:save }}` into the shortcut for each system |
 | `tools/` | The scripts below, and the tests |
+| `landing/` | The website's home page and `landing/features/`, the features page with its screenshots. These are plain HTML, not MkDocs; `build.sh` builds the documentation and copies them beside it. |
 
 ## Keyboard shortcuts for each system
 
@@ -59,3 +60,16 @@ backdrop.
 
 `record-tutorial.py` clicks at fixed positions, so it has to be updated when the layout of the application's windows
 changes.
+
+## The features page
+
+The screenshots of `landing/features/` show a made-up company, Larkspur Supply Co., so that no real names, data or folders
+appear. They were taken by hand in the private session, from a profile that these tools set up:
+
+| Script | Purpose |
+| --- | --- |
+| `tools/features/make_showcase_database.py` | Writes the company's SQLite database, the same every time |
+| `src/showcase_data.rs` | An ignored test, `write_feature_showcase`, that writes the connections, the Regional Sales Review report, three templates and four schedules into the profile given by `SHOWCASE_WORK` and the XDG folders |
+| `tools/features/prepare_images.py` | Turns the captures into the WebP images in `landing/features/images/`, crops the close-ups and takes the folder field out of the export dialogs |
+
+The page's text describes what the application does; check it against the manual when a feature changes.
