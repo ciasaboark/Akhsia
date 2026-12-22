@@ -89,6 +89,21 @@
   .card h3 { margin: 0 0 .4rem; font-size: 1.15rem; color: var(--heading); }
   .card p { margin: 0; color: var(--muted); font-size: .98rem; }
 
+  /* A look at the application, leading to the features page. It fades in when it comes into view; without script, or
+     with reduced motion, it is simply shown. */
+  .tour .wrap { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 3rem; align-items: center; }
+  .tour p.intro { color: var(--muted); margin: 0 0 1.6rem; max-width: 30rem; }
+  .tour-art { position: relative; aspect-ratio: 1480 / 1080; }
+  .tour-art img { display: block; height: auto; max-width: none; }
+  .tour-art .paper {
+    position: absolute; width: 50%; right: -1%; top: 0; border-radius: 4px; background: #fff;
+    box-shadow: 0 1rem 2rem -1rem rgba(7, 52, 58, .35); transform: rotate(4deg); transform-origin: 80% 20%;
+  }
+  .tour-art .window { position: absolute; width: 100%; left: -3%; bottom: 0; filter: drop-shadow(0 1rem 1.6rem rgba(7, 52, 58, .18)); }
+  .js .tour .reveal { opacity: 0; transform: translateY(24px); transition: opacity .8s ease, transform .8s cubic-bezier(.2, .7, .2, 1); }
+  .js .tour .reveal + .reveal { transition-delay: .15s; }
+  .js .tour .reveal.in { opacity: 1; transform: none; }
+
   /* Downloads */
   .download-head { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 1rem 2rem; margin-bottom: 1.6rem; }
   .download-head h2 { margin-bottom: .2rem; }
@@ -144,11 +159,16 @@
   }
   @media (max-width: 800px) {
     .cards, .docs-links { grid-template-columns: 1fr; }
+    .tour .wrap { grid-template-columns: 1fr; gap: 2rem; }
     .top nav a.hide-small { display: none; }
     .hero { padding-top: 3rem; }
   }
-  @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    .js .tour .reveal { opacity: 1; transform: none; transition: none; }
+  }
 </style>
+<script>document.documentElement.classList.add("js");</script>
 </head>
 <body>
 
@@ -197,6 +217,21 @@
           <p>Export to PDF, CSV or Excel, or print. Schedule a report to run and write its output on its own.</p>
         </article>
       </div>
+    </div>
+  </section>
+
+  <section class="tour">
+    <div class="wrap">
+      <div class="reveal">
+        <h2>See it at work</h2>
+        <p class="intro">From the first query to a printed page, every part of a report lives in one window. Take a tour of the
+          editor, the page designer, charts, export, scheduling and the AI assistant.</p>
+        <a class="button primary" href="features/">Explore the features</a>
+      </div>
+      <a class="tour-art reveal" href="features/" aria-label="Explore the features">
+        <img class="paper" src="features/images/export-page.webp" width="1760" height="1360" loading="lazy" alt="">
+        <img class="window" src="features/images/report-window.webp" width="1480" height="980" loading="lazy" alt="Akhsia's main window showing a sales report with a trend chart, a gauge, bar and donut charts and a table">
+      </a>
     </div>
   </section>
 
@@ -585,6 +620,23 @@
     }
     updatePickers();
   }).catch(failed);
+})();
+</script>
+<script>
+// The look at the application fades in once, as it comes into view.
+(function () {
+  var items = document.querySelectorAll(".tour .reveal");
+  var still = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if (!("IntersectionObserver" in window) || still) {
+    items.forEach(function (el) { el.classList.add("in"); });
+    return;
+  }
+  var seen = new IntersectionObserver(function (entries) {
+    entries.forEach(function (entry) {
+      if (entry.isIntersecting) { entry.target.classList.add("in"); seen.unobserve(entry.target); }
+    });
+  }, { rootMargin: "0px 0px -10% 0px", threshold: 0.1 });
+  items.forEach(function (el) { seen.observe(el); });
 })();
 </script>
 </body>
