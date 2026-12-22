@@ -89,8 +89,7 @@
   .card h3 { margin: 0 0 .4rem; font-size: 1.15rem; color: var(--heading); }
   .card p { margin: 0; color: var(--muted); font-size: .98rem; }
 
-  /* A look at the application, leading to the features page. It fades in when it comes into view; without script, or
-     with reduced motion, it is simply shown. */
+  /* A look at the application, leading to the features page. */
   .tour .wrap { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 3rem; align-items: center; }
   .tour p.intro { color: var(--muted); margin: 0 0 1.6rem; max-width: 30rem; }
   .tour-art { position: relative; aspect-ratio: 1480 / 1080; }
@@ -100,9 +99,11 @@
     box-shadow: 0 1rem 2rem -1rem rgba(7, 52, 58, .35); transform: rotate(4deg); transform-origin: 80% 20%;
   }
   .tour-art .window { position: absolute; width: 100%; left: -3%; bottom: 0; filter: drop-shadow(0 1rem 1.6rem rgba(7, 52, 58, .18)); }
-  .js .tour .reveal { opacity: 0; transform: translateY(24px); transition: opacity .8s ease, transform .8s cubic-bezier(.2, .7, .2, 1); }
-  .js .tour .reveal + .reveal { transition-delay: .15s; }
-  .js .tour .reveal.in { opacity: 1; transform: none; }
+
+  /* Each part of the page fades up once, as it comes into view, after the delay its --delay gives. Without script, or
+     with reduced motion, everything is simply shown. */
+  .js .reveal { opacity: 0; transform: translateY(24px); transition: opacity .8s ease, transform .8s cubic-bezier(.2, .7, .2, 1); transition-delay: var(--delay, 0s); }
+  .js .reveal.in { opacity: 1; transform: none; }
 
   /* Downloads */
   .download-head { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 1rem 2rem; margin-bottom: 1.6rem; }
@@ -165,7 +166,7 @@
   }
   @media (prefers-reduced-motion: reduce) {
     html { scroll-behavior: auto; }
-    .js .tour .reveal { opacity: 1; transform: none; transition: none; }
+    .js .reveal { opacity: 1; transform: none; transition: none; }
   }
 </style>
 <script>document.documentElement.classList.add("js");</script>
@@ -187,10 +188,10 @@
 
 <main>
   <div class="hero wrap">
-    <img src="docs/assets/akhsia-icon.png" alt="Akhsia application icon">
-    <h1>Reports from your database,<br>ready to print.</h1>
-    <p class="lead">Akhsia is a desktop reporting tool for SQL-backed reports. Connect a database, write the queries, and lay the results out as pages you can export, print or run on a schedule.</p>
-    <div class="actions">
+    <img class="reveal" src="docs/assets/akhsia-icon.png" alt="Akhsia application icon">
+    <h1 class="reveal" style="--delay: .1s">Reports from your database,<br>ready to print.</h1>
+    <p class="lead reveal" style="--delay: .2s">Akhsia is a desktop reporting tool for SQL-backed reports. Connect a database, write the queries, and lay the results out as pages you can export, print or run on a schedule.</p>
+    <div class="actions reveal" style="--delay: .3s">
       <a class="button primary" href="#download">Download Akhsia</a>
       <a class="button secondary" href="docs/">Read the documentation</a>
     </div>
@@ -198,20 +199,20 @@
 
   <section>
     <div class="wrap">
-      <h2>What it does</h2>
-      <p class="intro">Akhsia keeps the query, the layout and the schedule together, so a report can be run again later without rebuilding it.</p>
+      <h2 class="reveal">What it does</h2>
+      <p class="intro reveal">Akhsia keeps the query, the layout and the schedule together, so a report can be run again later without rebuilding it.</p>
       <div class="cards">
-        <article class="card">
+        <article class="card reveal" style="--delay: 0.1s">
           <div class="mark"></div>
           <h3>Connect</h3>
           <p>Query SQLite and ODBC databases. Ask for values with prompts, and check each query before you run the report.</p>
         </article>
-        <article class="card">
+        <article class="card reveal" style="--delay: 0.2s">
           <div class="mark"></div>
           <h3>Design</h3>
           <p>Arrange tables, charts, titles and page numbers on pages sized for print. Save a page design as a template and reuse it.</p>
         </article>
-        <article class="card">
+        <article class="card reveal" style="--delay: 0.3s">
           <div class="mark"></div>
           <h3>Share</h3>
           <p>Export to PDF, CSV or Excel, or print. Schedule a report to run and write its output on its own.</p>
@@ -228,7 +229,7 @@
           editor, the page designer, charts, export, scheduling and the AI assistant.</p>
         <a class="button primary" href="features/">Explore the features</a>
       </div>
-      <a class="tour-art reveal" href="features/" aria-label="Explore the features">
+      <a class="tour-art reveal" style="--delay: .15s" href="features/" aria-label="Explore the features">
         <img class="paper" src="features/images/export-page.webp" width="1760" height="1360" loading="lazy" alt="">
         <img class="window" src="features/images/report-window.webp" width="1480" height="980" loading="lazy" alt="Akhsia's main window showing a sales report with a trend chart, a gauge, bar and donut charts and a table">
       </a>
@@ -236,7 +237,7 @@
   </section>
 
   <section id="download">
-    <div class="wrap">
+    <div class="wrap reveal">
       <div class="download-head">
         <div>
           <h2>Download</h2>
@@ -278,9 +279,9 @@
 
   <section>
     <div class="wrap">
-      <h2>Documentation</h2>
-      <p class="intro">Start with the tutorial, or look up a feature in the user manual.</p>
-      <div class="docs-links">
+      <h2 class="reveal">Documentation</h2>
+      <p class="intro reveal">Start with the tutorial, or look up a feature in the user manual.</p>
+      <div class="docs-links reveal" style="--delay: .1s">
         <a href="docs/tutorial/"><strong>Tutorial</strong><span>Build a first report, from a connection to a printed page.</span></a>
         <a href="docs/manual/"><strong>User manual</strong><span>Every connection, query, page set, chart and setting.</span></a>
       </div>
@@ -623,9 +624,9 @@
 })();
 </script>
 <script>
-// The look at the application fades in once, as it comes into view.
+// Each part of the page fades in once, as it comes into view.
 (function () {
-  var items = document.querySelectorAll(".tour .reveal");
+  var items = document.querySelectorAll(".reveal");
   var still = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   if (!("IntersectionObserver" in window) || still) {
     items.forEach(function (el) { el.classList.add("in"); });
