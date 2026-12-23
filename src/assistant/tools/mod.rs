@@ -12,6 +12,7 @@ use akhsia_ai::tools::{Registry, ToolSpec};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+use crate::assistant::gates::AllowedEdit;
 use crate::state::template::AktFileV1;
 use crate::state::{AppState, ConnectionProfile, OpenReportState, ReportDefinition};
 
@@ -268,11 +269,13 @@ impl Context<'_> {
 pub(crate) struct Executed {
     pub(crate) execution: Execution,
     pub(crate) changes: Vec<Change>,
+    /// The query edit it was, when a permission to run the report may stay open after it.
+    pub(crate) edit: Option<AllowedEdit>,
 }
 
 impl From<Execution> for Executed {
     fn from(execution: Execution) -> Self {
-        Self { execution, changes: Vec::new() }
+        Self { execution, changes: Vec::new(), edit: None }
     }
 }
 
@@ -436,7 +439,7 @@ impl Plan {
                 }
             }
         }
-        Executed { execution: Execution::done(self.result.to_string()), changes: made }
+        Executed { execution: Execution::done(self.result.to_string()), changes: made, edit: None }
     }
 }
 
