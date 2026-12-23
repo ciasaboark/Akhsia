@@ -43,4 +43,8 @@ as an error in the SQL, a message beside the editor says what.
 
 Choose **Report** > **Edit Report**, or press {{ key:edit-report }}. The same window opens, with the report's current
 information, queries and prompts, and a button, **Apply Changes**, where **Create Report** was. When you apply the changes,
-Akhsia runs the report again.
+Akhsia runs only the queries that need it: those that you added or changed, and those that have no current result, for example because
+they failed or were cancelled. The other queries keep the data they have. If nothing that affects the data has changed, such as when you only
+edit the title or put the queries in another order, no query runs.
+
+To fetch everything again, choose **Report** > **Refresh**, or press {{ key:refresh }}.

@@ -48,6 +48,8 @@ mod template_catalog;
 mod template_storage;
 #[cfg(test)]
 mod uat_data;
+#[cfg(test)]
+mod showcase_data;
 mod ui;
 mod session_end;
 mod single_instance;

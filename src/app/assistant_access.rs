@@ -9,7 +9,7 @@ use relm4::gtk::prelude::GtkWindowExt;
 use relm4::tokio::sync::oneshot;
 use serde_json::{Value, json};
 
-use super::{AppInput, AppModel, execution_context_review_reason};
+use super::{AppInput, AppModel, RunScope, all_query_indices, execution_context_review_reason};
 use crate::assistant::tools::{AppAccess, JobFacts, Link, Pending, Screen, TemplateFacts, hide_folders, run_outcome};
 use crate::assistant::window_tools::{Errand, WindowTools};
 use crate::prompt_validation::validate_report_prompts;
@@ -157,10 +157,11 @@ impl AppAccess for MainWindow<'_> {
         };
         // The same check the app makes before it would ask the user to review an unsafe run: that is never asked for
         // on the assistant's behalf.
-        if execution_context_review_reason(report, &self.model.state.connection_profiles).is_some() {
+        if execution_context_review_reason(report, &self.model.state.connection_profiles, &all_query_indices(report)).is_some() {
             return refused("This tool call was automatically rejected: the report is not known to only read. No query was run.");
         }
-        self.model.start_report_execution(report_id, self.sender);
+        // The assistant acts for the user, so this is the same as a refresh: every query runs.
+        self.model.start_report_execution(report_id, RunScope::All, self.sender);
         let ours = self.model.state.loaded_reports.iter().any(|report| report.id == report_id && report.active_execution_token.is_some());
         if ours {
             self.model.assistant_runs.insert(report_id);

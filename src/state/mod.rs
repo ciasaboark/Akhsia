@@ -36,7 +36,7 @@ pub(crate) use edit_history::{
     DEFAULT_EDIT_HISTORY_LIMIT, EDIT_MERGE_WINDOW, EditHistory, PageLayoutEdit, ReportEdit,
 };
 pub(crate) use execution_state::{ExecutionErrorAction, ExecutionState, FailureKind};
-pub(crate) use open_report_state::{DataLoadStage, OpenReportState};
+pub(crate) use open_report_state::{DataLoadStage, OpenReportState, QueryRunInputs};
 pub(crate) use query_result::{QueryResult, ResultCell, ResultColumn, ResultRow};
 pub(crate) use query_table_column_matching::{
     ColumnValueTypeV1, CurrentQueryColumnV1, reconcile_query_table_columns,
