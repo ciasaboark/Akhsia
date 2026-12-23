@@ -10,6 +10,8 @@ What has changed in each version of Akhsia.
 - The time in the status bar is now when the query you are looking at last ran.
 - Fixed a bug where results could briefly appear under the wrong query after queries were removed or reordered.
 - Fixed a bug where the main window sometimes reopened from the system tray when the desktop changed between light and dark themes.
+- Fixed a bug where the window could stop responding while a report was open or running.
+- Fixed a bug where the progress indicators stood still while a report's queries were running.
 
 ## 1.0.2
 

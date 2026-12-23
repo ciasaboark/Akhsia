@@ -5,7 +5,7 @@ use std::time::SystemTime;
 
 use super::{
     EditHistory, ExecutionState, QueryPageSetReconciliationResultV1, QueryResult, ReportDefinition,
-    ReportEdit, ReportPreview, ReportSelection,
+    ReportEdit, ReportSelection,
 };
 use crate::prompt_validation::PromptValidationStatus;
 use crate::query_execution::{ExecutableQuery, QueryExecutionBatchViewModelV1};
@@ -138,8 +138,6 @@ pub(crate) struct OpenReportState {
     pub(crate) execution_state: ExecutionState,
     /// Tracks how far the report has got in showing its data.
     pub(crate) data_load_stage: DataLoadStage,
-    /// Stores the latest captured screenshot-like preview for this open report.
-    pub(crate) preview: Option<ReportPreview>,
     /// Stores runtime prompt values entered during this application session.
     pub(crate) prompt_values: HashMap<String, String>,
     /// Stores runtime prompt validation state keyed by variable name.
@@ -186,7 +184,6 @@ impl OpenReportState {
             runtime_zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
             execution_state: ExecutionState::Idle,
             data_load_stage: DataLoadStage::NotStarted,
-            preview: None,
             prompt_values: HashMap::new(),
             prompt_validation,
             edit_history: EditHistory::default(),

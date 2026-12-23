@@ -14,7 +14,6 @@ pub(crate) mod query_table_column_matching;
 mod report_definition;
 mod report_layout;
 pub(crate) mod report_layout_validation;
-mod report_preview;
 mod report_prompt;
 mod report_selection;
 pub(crate) mod template;
@@ -58,7 +57,6 @@ pub(crate) use report_layout::{
     WatermarkObjectV1, WatermarkPresetV1, length_to_points, DEFAULT_WATERMARK_COLOR,
 };
 pub(crate) use widget_config::{UnknownWidgetV1, WidgetLoadInfoV1};
-pub(crate) use report_preview::ReportPreview;
 pub(crate) use report_prompt::{
     PromptDataType, PromptDateConfig, PromptDateDefaultKind, PromptDateTimeConfig,
     PromptNumberConfig, PromptPredefinedValuesConfig, PromptStringConfig, PromptTimeConfig,

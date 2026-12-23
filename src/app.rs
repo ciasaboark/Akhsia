@@ -46,7 +46,7 @@ use crate::sql_completion::SqlMetadataCache;
 use crate::state::{
     AppState, ConnectionProfile, ConnectionRuntimeState, ConnectionType, ExecutionErrorAction,
     ExecutionState, OpenReportState, QueryPart, QueryResult, QueryRunInputs, ReportAssetsV1, ReportAttachmentsV1,
-    ReportDefinition, ReportLayout, ReportPreview, ReportPrompt, ReportQuery, ReportSelection,
+    ReportDefinition, ReportLayout, ReportPrompt, ReportQuery, ReportSelection,
     CopyKind, next_select_all_target, selection_to_clipboard_text,
 };
 use crate::ui::reconcile_query_page_sets;
@@ -67,6 +67,9 @@ use crate::ui::{
 const MAX_EXECUTION_EVENTS_PER_POLL: usize = 8;
 /// Poll interval used to pull background execution updates into GTK.
 const EXECUTION_POLL_INTERVAL_MS: u64 = 16;
+/// How long the progress of running queries is gathered before it is shown. A large result arrives in many pieces, and
+/// showing each of them would keep the window too busy to answer clicks.
+const PROGRESS_SHOWN_EVERY_MS: u64 = 100;
 /// Short delay that lets GTK paint the refresh overlay before query work begins.
 const EXECUTION_START_DELAY_MS: u64 = 250;
 /// Duration that database metadata remains fresh for SQL completion.
@@ -329,6 +332,8 @@ pub(crate) struct AppModel {
     next_report_id: u64,
     next_execution_token: u64,
     inflight_results: HashMap<(u64, u64, usize), QueryResult>,
+    /// Whether progress of running queries is waiting to be shown.
+    run_progress_waiting: bool,
     inflight_query_indices: HashMap<(u64, u64), usize>,
     pending_execution_batches: HashMap<(u64, u64, String), VecDeque<usize>>,
     /// Immutable approved payloads, removed when each query is dispatched or cancelled.
@@ -446,6 +451,8 @@ pub(crate) enum AppInput {
     ConnectionProfilesUpdated(Vec<ConnectionProfile>),
     /// Applies one background query execution update to the active report state.
     ExecutionUpdate(ReportExecutionEvent),
+    /// Shows the progress of running queries that was gathered since it was last shown.
+    ShowRunProgress,
     /// Applies runtime prompt values and continues report execution.
     PromptValuesSubmitted {
         report_id: u64,
@@ -2174,6 +2181,7 @@ impl SimpleComponent for AppModel {
             next_report_id: 1,
             next_execution_token: 1,
             inflight_results: HashMap::new(),
+            run_progress_waiting: false,
             inflight_query_indices: HashMap::new(),
             pending_execution_batches: HashMap::new(),
             approved_execution_queries: HashMap::new(),
@@ -2299,9 +2307,6 @@ impl SimpleComponent for AppModel {
                     self.set_table_minimap_visible(is_visible);
                 }
                 ShellOutput::Command(command) => self.handle_command(command, &sender),
-                ShellOutput::PreviewCaptured { report_id, preview } => {
-                    self.update_report_preview(report_id, preview);
-                }
                 ShellOutput::ReportSelectionChanged(selection) => {
                     self.apply_active_report_selection(selection);
                     self.sync_shell_state();
@@ -2504,6 +2509,10 @@ impl SimpleComponent for AppModel {
                 if let Err(error) = self.replace_connections(connection_profiles, &sender) {
                     eprintln!("{error}");
                 }
+            }
+            AppInput::ShowRunProgress => {
+                self.run_progress_waiting = false;
+                self.sync_shell_state();
             }
             AppInput::ExecutionUpdate(event) => {
                 self.apply_execution_update(event, &sender);
@@ -3860,28 +3869,6 @@ impl AppModel {
         self.sync_shell_state();
     }
 
-    /// Stores one freshly captured runtime preview for an open report.
-    fn update_report_preview(&mut self, report_id: u64, preview: ReportPreview) {
-        let Some(report) = self
-            .state
-            .loaded_reports
-            .iter_mut()
-            .find(|report| report.id == report_id)
-        else {
-            return;
-        };
-
-        /*
-         * Runtime previews are intentionally ephemeral UI state. Updating them
-         * should not mark the report dirty, but the shell still needs the new
-         * texture so future preview-driven navigation can stay current.
-         */
-        // The thumbnail of the file follows the picture that is saved with it, which is drawn when the report is
-        // saved; this one is the window as it looks, which is not what the file is shown as.
-        report.preview = Some(preview);
-        self.sync_shell_state();
-    }
-
     /// Cancels one in-flight execution logically so later worker updates are ignored.
     fn cancel_report_execution(&mut self, report_id: u64) {
         revoke_report_query_approvals(&mut self.query_cancellations, report_id);
@@ -5146,6 +5133,7 @@ impl AppModel {
         let query_name = report_query_name(report, query_index);
         let report_title = report.report.title.clone();
         let mut enqueue_next_query = false;
+        let only_progress = event.update.is_only_progress();
         match event.update {
             ReportExecutionUpdate::Connecting { host } => {
                 update_batch_progress_status(
@@ -5397,8 +5385,23 @@ impl AppModel {
                 sender,
             );
         }
+        if only_progress {
+            self.show_run_progress_soon(sender);
+            return;
+        }
         self.sync_shell_state();
         self.sync_accelerators();
+    }
+
+    /// Shows how far the running queries are, together with whatever else arrives shortly after.
+    fn show_run_progress_soon(&mut self, sender: &ComponentSender<Self>) {
+        if std::mem::replace(&mut self.run_progress_waiting, true) {
+            return;
+        }
+        let input_sender = sender.input_sender().clone();
+        glib::timeout_add_local_once(std::time::Duration::from_millis(PROGRESS_SHOWN_EVERY_MS), move || {
+            input_sender.emit(AppInput::ShowRunProgress);
+        });
     }
 }
 
