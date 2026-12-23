@@ -50,8 +50,8 @@ the available width, or let you enter a zoom level as a percentage. You can also
 
 ### Refreshing
 
-The table shows the data as it was when the query last ran. To run the queries again, choose **Report** > **Refresh**, or
-press {{ key:refresh }}. The time of the last run is in the status bar.
+The table shows the data as it was when the query last ran. To run all of the report's queries again, choose
+**Report** > **Refresh**, or press {{ key:refresh }}. The status bar shows when the query that you are looking at last ran.
 
 While the queries run, **Fetching Data** shows their progress. Select **Cancel** to stop the fetch. If Akhsia has no data to
 show, select **Refresh** to fetch it, answering any prompts that appear.

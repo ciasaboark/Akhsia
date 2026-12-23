@@ -2,6 +2,15 @@
 
 What has changed in each version of Akhsia.
 
+## Unversioned
+
+- Applying changes to a report now runs only the queries that were added or changed. The others keep their data, and
+  Refresh still runs every query.
+- Answering a report's prompts again, or choosing another schema, now runs only the queries that it affects.
+- Your prompt answers are now kept when you edit a report, unless you change the prompt itself.
+- The time in the status bar is now when the query you are looking at last ran.
+- Fixed a bug where results could briefly appear under the wrong query after queries were removed or reordered.
+
 ## 1.0.2
 
 - Fixed a bug where links and folders would not open on Windows, including Help › Manual and the AI assistant's
