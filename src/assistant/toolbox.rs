@@ -36,8 +36,8 @@ pub(crate) trait Toolbox {
     /// started once `cancelled` says the turn was.
     fn execute(&self, call: ToolCall, prepared: Prepared, through: Option<Permission>, cancelled: Cancelled) -> Answer<Executed>;
 
-    /// How each thing is now, as its gate sees it, or nothing when it can have no gate any more.
-    fn states(&self, things: Vec<(Gate, Thing)>) -> Answer<Vec<Option<Subject>>>;
+    /// How each thing is now, as its gate sees it, or why it can have no gate any more.
+    fn states(&self, things: Vec<(Gate, Thing)>) -> Answer<Vec<Result<Subject, String>>>;
 
     /// The gates for a report that was just created.
     fn new_report_permissions(&self, report_id: u64) -> Answer<Vec<Permission>>;

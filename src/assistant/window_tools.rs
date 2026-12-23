@@ -103,7 +103,15 @@ impl Toolbox for WindowTools {
                 return Outcome::Done(Execution::Stale(WITHDRAWN.to_owned()).into());
             }
             match catalog.get(&call.name) {
-                Some(tool) => (tool.run)(&mut Context { app, seen, registry: &catalog.registry }, &call.input, &prepared.ticket),
+                Some(tool) => {
+                    // Looked at in one step with the edit, so that a change by the user is never taken for part of it.
+                    let before = permissions::before_edit(app, &call.name, &call.input);
+                    let mut outcome = (tool.run)(&mut Context { app: &mut *app, seen, registry: &catalog.registry }, &call.input, &prepared.ticket);
+                    if let Outcome::Done(executed) = &mut outcome {
+                        executed.edit = before.and_then(|before| permissions::after_edit(app, before));
+                    }
+                    outcome
+                }
                 None => Outcome::Done(Execution::Failed(format!("There is no tool named {}.", call.name)).into()),
             }
         });
@@ -116,10 +124,10 @@ impl Toolbox for WindowTools {
         })
     }
 
-    fn states(&self, things: Vec<(Gate, Thing)>) -> Answer<Vec<Option<Subject>>> {
+    fn states(&self, things: Vec<(Gate, Thing)>) -> Answer<Vec<Result<Subject, String>>> {
         let count = things.len();
         let answer = self.ask(move |app, _, _| things.iter().map(|(gate, thing)| permissions::subject(app, *gate, thing)).collect());
-        Box::pin(async move { answer.await.unwrap_or_else(|| vec![None; count]) })
+        Box::pin(async move { answer.await.unwrap_or_else(|| vec![Err("the window is closing".to_owned()); count]) })
     }
 
     fn new_report_permissions(&self, report_id: u64) -> Answer<Vec<Permission>> {

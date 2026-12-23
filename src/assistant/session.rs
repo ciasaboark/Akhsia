@@ -27,7 +27,7 @@ use super::chat_images::{ChatImage, model_text, shown_text};
 use super::service::{AssistantService, now_millis, today};
 use super::toolbox::Toolbox;
 use super::tools;
-use super::gates::{Check, Gate, Gates, Grant, Moment, Offer, Permission};
+use super::gates::{AllowedEdit, Check, Closed, Gate, Gates, Grant, Moment, Offer, Permission};
 use super::toolbox::Checked;
 use super::transcript::{ApprovalState, Change, ChangeRow, ChangeState, Item, NoticeKind, Transcript};
 use crate::application_database::assistant::{AuditEntry, RecordedChange, StoredConnection};
@@ -182,6 +182,8 @@ struct State {
     clock: Rc<dyn Fn() -> Moment>,
     /// Whether the gates are being watched.
     watching: bool,
+    /// How many query edits are being carried out, and how many have been started so far.
+    query_edits: (usize, u64),
     /// Whether the request for approval on screen was drawn with an offer to remember it.
     offering: bool,
 }
@@ -256,6 +258,7 @@ impl ChatSession {
                 revoked: 0,
                 clock: Rc::new(Moment::now),
                 watching: false,
+                query_edits: (0, 0),
                 offering: false,
             })),
             listener: Rc::default(),
@@ -322,7 +325,7 @@ impl ChatSession {
             before != chosen(&state.selection)
         };
         if moved {
-            self.close_all_gates("the provider or model changed");
+            self.end_all_gates_early("the provider or model was changed");
         }
         self.sync_gates();
         self.tell(Update::Selection);
@@ -335,7 +338,7 @@ impl ChatSession {
             return;
         }
         self.state.borrow_mut().selection = Selection::of(&stored);
-        self.close_all_gates("the provider was changed");
+        self.end_all_gates_early("the provider or model was changed");
         self.tell(Update::Selection);
     }
 
@@ -350,7 +353,7 @@ impl ChatSession {
             (state.selection != before, chosen(&state.selection) != chosen(&before))
         };
         if moved {
-            self.close_all_gates("the provider or model changed");
+            self.end_all_gates_early("the provider or model was changed");
         }
         if changed {
             self.tell(Update::Selection);
@@ -735,7 +738,7 @@ impl ChatSession {
             (state.selection.clone(), before != chosen(&state.selection))
         };
         if moved {
-            self.close_all_gates("the provider or model changed");
+            self.end_all_gates_early("the provider or model was changed");
         }
         let Some(stored) = connections.iter().find(|stored| Some(&stored.connection.id) == selection.connection.as_ref())
         else {
@@ -944,17 +947,28 @@ impl ChatSession {
                     return true;
                 }
                 self.watch_gates();
+                let edits_queries = tools::permissions::edits_queries(&tool);
                 let Some(cancelled) = self.state.borrow().running.as_ref().map(|running| running.cancelled.clone()) else { return true };
+                if edits_queries {
+                    let mut state = self.state.borrow_mut();
+                    state.query_edits = (state.query_edits.0 + 1, state.query_edits.1 + 1);
+                }
                 let executing = self.toolbox.execute(call, prepared, through, cancelled);
                 let session = self.clone();
                 let generation = self.state.borrow().generation;
                 glib::spawn_future_local(async move {
                     let executed = executing.await;
+                    if edits_queries {
+                        session.state.borrow_mut().query_edits.0 -= 1;
+                    }
                     let done = matches!(executed.execution, Execution::Done { .. });
                     let created = executed.changes.iter().find_map(|change| change.target.report_id());
                     // Recorded before anything else hears of the result, so that it is never lost.
                     session.record(&id, &tool, executed.changes);
                     if session.state.borrow().generation == generation {
+                        if let Some(edit) = &executed.edit {
+                            session.follow(edit, &tool);
+                        }
                         session.settle(&id, done, created).await;
                     }
                     let _ = reply.send(executed.execution);
@@ -1025,6 +1039,38 @@ impl ChatSession {
             self.audit("gate", "", "closed", &format!("{}: {why}", described(&grant.permission)));
         }
         self.tell(Update::Gates);
+    }
+
+    /// Records gates that closed before their time without the user asking for it, and says so in the chat.
+    fn ended_early(&self, grants: Vec<Grant>, why: &str) {
+        for grant in &grants {
+            let permission = &grant.permission;
+            self.notice(NoticeKind::Information, format!("{} permission for {} ended: {why}.", permission.gate.title(), permission.names()));
+        }
+        self.closed(grants, why);
+    }
+
+    /// Records gates that closed because their time was up, or because what they were for changed.
+    fn lapsed_or_changed(&self, closed: Vec<Closed>) {
+        for Closed { grant, change } in closed {
+            match change {
+                Some(change) => self.ended_early(vec![grant], &change),
+                None => self.closed(vec![grant], "its time ran out"),
+            }
+        }
+    }
+
+    /// Keeps a permission to run a report open after a query edit that the user allowed.
+    fn follow(&self, edit: &AllowedEdit, tool: &str) {
+        let kept = self.state.borrow_mut().gates.follow(edit);
+        if kept {
+            self.audit("gate", tool, "kept", &format!("{} for {}: the query edit was allowed", Gate::RunReport.title(), edit.after.name));
+        }
+    }
+
+    fn end_all_gates_early(&self, why: &str) {
+        let grants = self.state.borrow_mut().gates.clear();
+        self.ended_early(grants, why);
     }
 
     fn close_all_gates(&self, why: &str) {
@@ -1165,7 +1211,7 @@ impl ChatSession {
         }
         let check = self.check();
         let (covered, grants) = self.state.borrow_mut().gates.cover(permission, check);
-        self.closed(grants, "its time ran out or what it was for changed");
+        self.lapsed_or_changed(grants);
         covered
     }
 
@@ -1208,7 +1254,7 @@ impl ChatSession {
         };
         if !done {
             let grants = self.state.borrow_mut().gates.close(&opened);
-            self.closed(grants, "the call it was opened for did not work");
+            self.ended_early(grants, "the call it was opened for did not work");
         } else if let (Some((_, since, revocations)), Some(report)) = (new_report, created) {
             let (generation, revoked) = {
                 let state = self.state.borrow();
@@ -1241,19 +1287,30 @@ impl ChatSession {
             running.opened.retain(|(id, _)| id != call_id);
             state.gates.close(&opened)
         };
-        self.closed(grants, "the call it was opened for was cancelled");
+        self.ended_early(grants, "the call it was opened for was cancelled");
     }
 
     /// Closes the gates for things that have changed or are gone.
     async fn revalidate(&self) {
-        let asked = self.state.borrow().gates.subjects();
+        let (asked, edits) = {
+            let state = self.state.borrow();
+            (state.gates.subjects(), state.query_edits)
+        };
         if asked.is_empty() {
             self.tell(Update::Gates);
             return;
         }
         let states = self.toolbox.states(asked.clone()).await;
-        let grants = self.state.borrow_mut().gates.keep_current(&asked, &states);
-        self.closed(grants, "what it was for changed or is gone");
+        {
+            // The answer may be from before or after a query edit that the gates have yet to follow. They are looked at
+            // again once it has ended.
+            let state = self.state.borrow();
+            if edits.0 > 0 || state.query_edits != edits {
+                return;
+            }
+        }
+        let closed = self.state.borrow_mut().gates.keep_current(&asked, &states);
+        self.lapsed_or_changed(closed);
         // What is left may have a new name.
         self.tell(Update::Gates);
     }

@@ -65,8 +65,8 @@ impl Toolbox for Tools {
         Box::pin(async { Ok(Checked { prepared, offer: Offer::Nothing }) })
     }
     fn open_link(&self, _: &str) {}
-    fn states(&self, things: Vec<(Gate, Thing)>) -> Answer<Vec<Option<Subject>>> {
-        Box::pin(async move { vec![None; things.len()] })
+    fn states(&self, things: Vec<(Gate, Thing)>) -> Answer<Vec<Result<Subject, String>>> {
+        Box::pin(async move { vec![Err("it is gone".to_owned()); things.len()] })
     }
     fn new_report_permissions(&self, _: u64) -> Answer<Vec<Permission>> {
         Box::pin(async { Vec::new() })
@@ -79,7 +79,7 @@ impl Toolbox for Tools {
             before: Some(json!(1)),
             after: Some(json!(2)),
         };
-        Box::pin(async { Executed { execution: Execution::done("did it"), changes: vec![change] } })
+        Box::pin(async { Executed { execution: Execution::done("did it"), changes: vec![change], edit: None } })
     }
     fn still_current(&self, _: ToolCall, _: Prepared) -> Answer<bool> {
         let current = !self.outdated.get();

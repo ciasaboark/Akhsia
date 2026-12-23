@@ -12,6 +12,8 @@ What has changed in each version of Akhsia.
 - Fixed a bug where the main window sometimes reopened from the system tray when the desktop changed between light and dark themes.
 - Fixed a bug where the window could stop responding while a report was open or running.
 - Fixed a bug where the progress indicators stood still while a report's queries were running.
+- Allowing the AI assistant to run a report for the next 2 minutes now stays in effect after query edits that you also allow.
+- The AI assistant's chat now says why a permission ended early.
 
 ## 1.0.2
 

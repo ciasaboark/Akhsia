@@ -86,7 +86,7 @@ anything.
 | Read settings | Reading them | the settings you were shown | 5 |
 | Query edits | Adding and changing queries | one report | 3 |
 | Template edits | Changing it | one template | 3 |
-| Run report | Running it | one report | 2 |
+| Run report | Running it as it is, or after query edits you allow the assistant to make | one report | 2 |
 
 Everything else always asks, among it reading a connection or a database's structure, reading rows of data or a
 picture of a page, any change to a connection, job or setting, deleting a template, saving and exporting. So do a query
@@ -97,7 +97,16 @@ Open permissions are listed under **Permissions**, between the sidebar's header 
 one does not extend it, its **×** closes it, and **Revoke All** closes every one. A wider sidebar puts them side by side
 where each can still be read in full. They also close when you stop a response, start a new conversation, choose another provider or model, switch the
 option or the assistant off, or quit; when what they are about is closed or deleted; and, for Run report and Test
-connection, when what would run or connect changes. Calls let through show **Auto-approved** and can be reverted like
+connection, when what would run or connect changes. When one ends early because of such a change, the chat says why.
+
+**Run report** stays open when the assistant adds or changes a query and you allowed that, on its request or through
+**Query edits**. It still ends two minutes after you gave it. Any other change ends it: a change you make yourself, even if
+you undo it; another prompt, schema or connection; a query moved to another connection; and anything that leaves the
+report not known to only read. With both permissions open, the assistant can write and run new queries that only read
+without asking until the time is up. The rows are not sent to the AI provider without **View data**, but row counts and
+database error messages are.
+
+Calls let through show **Auto-approved** and can be reverted like
 any other.
 
 ## Tool calls

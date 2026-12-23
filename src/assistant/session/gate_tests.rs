@@ -45,7 +45,9 @@ fn app() -> FakeApp {
     let mut app = FakeApp { view: ("page set view", None), ..FakeApp::default() };
     app.state.connection_profiles.push(connection(1, "Warehouse"));
     app.state.connection_profiles.push(connection(2, "Other"));
-    app.open(1, report("Sales", vec![query("Orders", "select 1")]), Some("/tmp/sales.akh"));
+    let mut orders = query("Orders", "select 1");
+    orders.query_uuid = uuid::Uuid::from_u128(1);
+    app.open(1, report("Sales", vec![orders]), Some("/tmp/sales.akh"));
     app.open(2, report("Stock", vec![query("Items", "select 2")]), Some("/tmp/stock.akh"));
     app
 }
@@ -57,6 +59,22 @@ pub(crate) fn retitle(report: u64, title: &str) -> (&'static str, Value) {
 fn run(report: u64) -> (&'static str, Value) {
     ("run_report", json!({"report_id": report}))
 }
+
+/// Edits the query "Orders".
+fn edit_orders(sql: &str) -> (&'static str, Value) {
+    ("edit_query", json!({"report_id": 1, "query_id": uuid::Uuid::from_u128(1).to_string(), "sql": sql}))
+}
+
+fn add_query(name: &str) -> (&'static str, Value) {
+    ("create_query", json!({"report_id": 1, "name": name, "sql": format!("select '{name}'")}))
+}
+
+fn set_sql(app: &mut FakeApp, sql: &str) {
+    app.state.loaded_reports[0].report.queries[0].query_parts = QueryPart::from_query_text(sql.into());
+}
+
+/// What the user does in the app.
+type UserChange = Box<dyn FnOnce(&mut FakeApp)>;
 
 /// What became of the one call of a message.
 #[derive(Debug, PartialEq)]
@@ -73,6 +91,8 @@ pub(crate) struct Fixture {
     pub(crate) session: ChatSession,
     app: Rc<RefCell<FakeApp>>,
     passed: Rc<Cell<u64>>,
+    /// What the user does right after the assistant next adds or changes a query, before anything else hears of it.
+    after_edit: Rc<RefCell<Option<UserChange>>>,
 }
 
 impl Fixture {
@@ -97,9 +117,20 @@ impl Fixture {
             .update_preferences(|preferences| (preferences.enabled, preferences.remember_approvals) = (true, true))
             .unwrap();
         let app = Rc::new(RefCell::new(app()));
+        let after_edit: Rc<RefCell<Option<UserChange>>> = Rc::default();
         let tools = {
-            let app = app.clone();
-            WindowTools::new(Box::new(move |errand: Errand| errand(&mut *app.borrow_mut())))
+            let (app, after_edit) = (app.clone(), after_edit.clone());
+            WindowTools::new(Box::new(move |errand: Errand| {
+                let app = &mut *app.borrow_mut();
+                let queries = |app: &FakeApp| format!("{:?}", app.state.loaded_reports.iter().map(|open| &open.report.queries).collect::<Vec<_>>());
+                let before = queries(app);
+                errand(app);
+                if queries(app) != before
+                    && let Some(change) = after_edit.borrow_mut().take()
+                {
+                    change(app);
+                }
+            }))
         };
         let session = ChatSession::new(service, Rc::new(tools));
         session.set_shown(true);
@@ -112,7 +143,7 @@ impl Fixture {
                 Moment { steady: start.steady + passed, wall: start.wall + passed }
             }
         });
-        Self { directory, context, session, app, passed }
+        Self { directory, context, session, app, passed, after_edit }
     }
 
     fn within<T>(&self, work: impl FnOnce(&ChatSession) -> T) -> T {
@@ -138,6 +169,20 @@ impl Fixture {
 
     fn items(&self) -> Vec<Item> {
         (0..self.session.item_count()).filter_map(|index| self.session.item(index)).collect()
+    }
+
+    /// Has the open permissions compared with the app as it is.
+    fn revalidate(&self) {
+        self.context.block_on(self.session.revalidate());
+    }
+
+    /// What the chat said about permissions that ended early.
+    fn ended(&self) -> Vec<String> {
+        let notices = self.items().into_iter().filter_map(|item| match item {
+            Item::Notice { text, .. } => Some(text),
+            _ => None,
+        });
+        notices.filter(|text| text.contains(" permission for ")).collect()
     }
 
     fn waiting(session: &ChatSession) -> Option<String> {
@@ -772,6 +817,116 @@ fn changed_sql_is_never_run_through_an_earlier_gate() {
     sql("select 100");
     fixture.asked_for(Gate::RunReport, Reply::Deny);
     assert_eq!(fixture.app.borrow().ran, [1, 1, 1, 1], "the denied one did not run");
+}
+
+#[test]
+fn a_run_permission_outlasts_allowed_query_edits_but_not_its_time() {
+    let fixture = Fixture::new(vec![run(1), add_query("a"), run(1), edit_orders("select 2"), run(1), edit_orders("select 3"), run(1), run(1)]);
+    fixture.asked_for(Gate::RunReport, Reply::AllowAndRemember);
+    fixture.asked_for(Gate::QueryEdits, Reply::AllowAndRemember);
+    for _ in 0..2 {
+        assert_eq!(fixture.ask(), Seen::Through("Run report"));
+        assert_eq!(fixture.ask(), Seen::Through("Query edits"));
+    }
+    fixture.passed.set(119);
+    assert_eq!(fixture.ask(), Seen::Through("Run report"));
+    fixture.passed.set(120);
+    fixture.asked_for(Gate::RunReport, Reply::Deny);
+    assert_eq!(fixture.app.borrow().ran, [1, 1, 1, 1]);
+    assert!(fixture.ended().is_empty(), "running out of time is no surprise");
+    assert_eq!(fixture.recorded().iter().filter(|(status, _)| status == "kept").count(), 3);
+}
+
+#[test]
+fn a_query_edit_allowed_once_on_its_card_keeps_the_run_permission_too() {
+    let fixture = Fixture::new(vec![run(1), edit_orders("select 2"), run(1), add_query("a"), run(1)]);
+    fixture.asked_for(Gate::RunReport, Reply::AllowAndRemember);
+    for _ in 0..2 {
+        fixture.asked_for(Gate::QueryEdits, Reply::Allow);
+        assert_eq!(fixture.open(), [(Gate::RunReport, "Sales".to_owned())]);
+        assert_eq!(fixture.ask(), Seen::Through("Run report"));
+    }
+}
+
+#[test]
+fn every_other_change_ends_a_run_permission_and_the_chat_says_which() {
+    fn sales(app: &mut FakeApp) -> &mut crate::state::OpenReportState {
+        &mut app.state.loaded_reports[0]
+    }
+    type Change = fn(&mut FakeApp);
+    let changes: [(&str, Change); 10] = [
+        ("the report's queries were changed", |app| set_sql(app, "select 99")),
+        ("the report's queries were changed", |app| {
+            let mut more = query("More", "select 3");
+            more.connection_name = sales(app).report.queries[0].connection_name.clone();
+            sales(app).report.queries.push(more);
+        }),
+        ("the report's prompts were changed", |app| {
+            let prompt = json!({"variable_name": "region", "prompt_message": "Region?", "data_type": {"kind": "string"}});
+            sales(app).report.prompts.push(serde_json::from_value(prompt).unwrap());
+        }),
+        ("the report's schema was changed", |app| sales(app).active_schema_name = Some("other".into())),
+        ("the connections the report uses were changed", |app| sales(app).active_connection_name = Some("Other".into())),
+        ("the connections the report uses were changed", |app| sales(app).report.queries[0].connection_name = Some("Other".into())),
+        ("the connections the report uses were changed", |app| app.state.connection_profiles[0].description = Some("moved".into())),
+        ("a connection the report uses allows writes", |app| app.state.connection_profiles[0].allow_writes = true),
+        ("the report was flagged as unsafe", |app| sales(app).report.safe_mode = false),
+        ("the report has a query that is not known to only read, or that has no connection", |app| set_sql(app, "delete from orders")),
+    ];
+    for (reason, change) in changes {
+        let fixture = Fixture::new(vec![run(1)]);
+        fixture.asked_for(Gate::RunReport, Reply::AllowAndRemember);
+        fixture.revalidate();
+        assert_eq!(fixture.open().len(), 1);
+        change(&mut fixture.app.borrow_mut());
+        fixture.revalidate();
+        assert!(fixture.open().is_empty(), "{reason}");
+        assert_eq!(fixture.ended(), [format!("Run report permission for Sales ended: {reason}.")]);
+    }
+}
+
+#[test]
+fn a_query_the_assistant_moves_or_adds_to_another_connection_ends_the_run_permission() {
+    for (tool, mut input) in [edit_orders("select 2"), add_query("a")] {
+        input["connection"] = json!("Other");
+        let fixture = Fixture::new(vec![run(1), (tool, input), run(1)]);
+        fixture.asked_for(Gate::RunReport, Reply::AllowAndRemember);
+        fixture.always_asked();
+        assert!(fixture.open().is_empty(), "{tool}");
+        assert_eq!(fixture.ended(), ["Run report permission for Sales ended: the connections the report uses were changed."]);
+        fixture.asked_for(Gate::RunReport, Reply::Deny);
+    }
+}
+
+#[test]
+fn a_change_by_the_user_right_before_or_after_an_allowed_edit_ends_the_run_permission() {
+    let before = Fixture::new(vec![run(1), add_query("a"), run(1)]);
+    before.asked_for(Gate::RunReport, Reply::AllowAndRemember);
+    // Nothing has looked at the report between the user's change and the assistant's edit.
+    set_sql(&mut before.app.borrow_mut(), "select 99");
+    let after = Fixture::new(vec![run(1), add_query("a"), run(1)]);
+    after.asked_for(Gate::RunReport, Reply::AllowAndRemember);
+    *after.after_edit.borrow_mut() = Some(Box::new(|app| set_sql(app, "select 99")));
+    for fixture in [before, after] {
+        fixture.asked_for(Gate::QueryEdits, Reply::Allow);
+        assert!(fixture.after_edit.borrow().is_none());
+        assert!(fixture.open().is_empty());
+        assert_eq!(fixture.ended(), ["Run report permission for Sales ended: the report's queries were changed."]);
+        fixture.asked_for(Gate::RunReport, Reply::Deny);
+    }
+}
+
+#[test]
+fn permissions_are_not_judged_while_a_query_edit_is_on_its_way() {
+    let fixture = Fixture::new(vec![run(1)]);
+    fixture.asked_for(Gate::RunReport, Reply::AllowAndRemember);
+    set_sql(&mut fixture.app.borrow_mut(), "select 2");
+    fixture.session.state.borrow_mut().query_edits = (1, 1);
+    fixture.revalidate();
+    assert_eq!(fixture.open().len(), 1, "the edit has yet to be told of");
+    fixture.session.state.borrow_mut().query_edits.0 = 0;
+    fixture.revalidate();
+    assert!(fixture.open().is_empty());
 }
 
 #[test]

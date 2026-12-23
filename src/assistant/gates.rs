@@ -61,7 +61,7 @@ impl Gate {
             Self::ReadSettings => "Reading these settings",
             Self::QueryEdits => "Adding and changing queries",
             Self::TemplateEdits => "Changing the template",
-            Self::RunReport => "Running the report as it is now",
+            Self::RunReport => "Running the report as it is now, or after query edits by the agent that you allow",
         }
     }
 
@@ -101,13 +101,41 @@ pub(crate) enum Thing {
     Setting(String),
 }
 
+/// How a thing is, in parts. Each part comes with what to tell the user when it is no longer the same.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ThingState(Vec<(&'static str, String)>);
+
+impl ThingState {
+    pub(crate) fn new(parts: Vec<(&'static str, String)>) -> Self {
+        Self(parts)
+    }
+
+    /// The state of a thing of which only its being there matters.
+    pub(crate) fn there() -> Self {
+        Self(Vec::new())
+    }
+
+    /// What is different in `now`, for the user.
+    fn change_to(&self, now: &Self) -> &'static str {
+        self.0.iter().zip(&now.0).find(|(old, new)| old != new).map_or("what it was for changed", |((change, _), _)| change)
+    }
+}
+
+/// A query edit that the user allowed, as the permission to run its report sees it: the report just before and just
+/// after the edit, with nothing else changed between the two.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AllowedEdit {
+    pub(crate) before: Subject,
+    pub(crate) after: Subject,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Subject {
     pub(crate) thing: Thing,
     /// What the user knows it as.
     pub(crate) name: String,
     /// How it was when asked about. A gate does not outlive a change of this.
-    pub(crate) state: String,
+    pub(crate) state: ThingState,
 }
 
 /// What one call needs, or what a gate lets through.
@@ -183,6 +211,14 @@ impl Grant {
     }
 }
 
+/// A gate that closed.
+#[derive(Clone, Debug)]
+pub(crate) struct Closed {
+    pub(crate) grant: Grant,
+    /// What closed it early, for the user. Nothing when its time was up or it was taken back.
+    pub(crate) change: Option<String>,
+}
+
 /// What it takes to judge a gate: the time, and how often the user has taken permissions back.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Check {
@@ -211,6 +247,18 @@ impl Gates {
         closed
     }
 
+    /// Closes the gates for which `change` says what is different about one of their things.
+    fn remove_changed(&mut self, change: impl Fn(Gate, &Subject) -> Option<String>) -> Vec<Closed> {
+        let mut closed = Vec::new();
+        for grant in std::mem::take(&mut self.grants) {
+            match grant.permission.subjects.iter().find_map(|held| change(grant.permission.gate, held)) {
+                Some(change) => closed.push(Closed { grant, change: Some(change) }),
+                None => self.grants.push(grant),
+            }
+        }
+        closed
+    }
+
     /// Closes the gates whose time is up, or that were open before the user took permissions back.
     pub(crate) fn lapse(&mut self, check: Check) -> Vec<Grant> {
         self.remove(|grant| grant.revocations != check.revocations || grant.remaining(check.now).is_zero())
@@ -225,11 +273,11 @@ impl Gates {
 
     /// Whether everything `wanted` is about is let through right now. A gate for one of those things as it no longer
     /// is gets closed, so that changing it back does not bring the gate back.
-    pub(crate) fn cover(&mut self, wanted: &Permission, check: Check) -> (bool, Vec<Grant>) {
-        let mut closed = self.lapse(check);
-        closed.extend(self.remove(|grant| {
-            grant.permission.gate == wanted.gate
-                && grant.permission.subjects.iter().any(|held| wanted.subjects.iter().any(|now| now.thing == held.thing && now.state != held.state))
+    pub(crate) fn cover(&mut self, wanted: &Permission, check: Check) -> (bool, Vec<Closed>) {
+        let mut closed: Vec<Closed> = self.lapse(check).into_iter().map(|grant| Closed { grant, change: None }).collect();
+        closed.extend(self.remove_changed(|gate, held| {
+            let now = wanted.subjects.iter().find(|now| gate == wanted.gate && now.thing == held.thing && now.state != held.state)?;
+            Some(held.state.change_to(&now.state).to_owned())
         }));
         let covered = !wanted.subjects.is_empty() && wanted.subjects.iter().all(|subject| self.open_for(wanted.gate, subject));
         (covered, closed)
@@ -267,21 +315,35 @@ impl Gates {
             .collect()
     }
 
+    /// Keeps the permission to run a report open after a query edit that the user allowed too, for the time it had left.
+    /// One that was given for the report in any other state than just before the edit is left as it is, to be closed.
+    /// Returns whether one was kept.
+    pub(crate) fn follow(&mut self, edit: &AllowedEdit) -> bool {
+        let mut kept = false;
+        for grant in self.grants.iter_mut().filter(|grant| grant.permission.gate == Gate::RunReport) {
+            for held in &mut grant.permission.subjects {
+                if held.thing == edit.before.thing && edit.after.thing == held.thing && held.state == edit.before.state {
+                    held.state.clone_from(&edit.after.state);
+                    kept = true;
+                }
+            }
+        }
+        kept
+    }
+
     /// Closes the gates whose things have changed or are gone, and takes note of new names. `found` answers what
-    /// [`Gates::subjects`] asked.
-    pub(crate) fn keep_current(&mut self, asked: &[(Gate, Thing)], found: &[Option<Subject>]) -> Vec<Grant> {
+    /// [`Gates::subjects`] asked: how each thing is now, or why there can be no gate for it any more.
+    pub(crate) fn keep_current(&mut self, asked: &[(Gate, Thing)], found: &[Result<Subject, String>]) -> Vec<Closed> {
         let answer = |gate: Gate, thing: &Thing| asked.iter().zip(found).find(|((of, about), _)| *of == gate && about == thing).map(|(_, found)| found);
-        let closed = self.remove(|grant| {
-            grant
-                .permission
-                .subjects
-                .iter()
-                .any(|held| answer(grant.permission.gate, &held.thing).is_some_and(|found| found.as_ref().is_none_or(|now| now.state != held.state)))
+        let closed = self.remove_changed(|gate, held| match answer(gate, &held.thing)? {
+            Ok(now) if now.state == held.state => None,
+            Ok(now) => Some(held.state.change_to(&now.state).to_owned()),
+            Err(reason) => Some(reason.clone()),
         });
         for grant in &mut self.grants {
             let gate = grant.permission.gate;
             for held in &mut grant.permission.subjects {
-                if let Some(Some(now)) = answer(gate, &held.thing) {
+                if let Some(Ok(now)) = answer(gate, &held.thing) {
                     held.name.clone_from(&now.name);
                 }
             }
@@ -294,8 +356,12 @@ impl Gates {
 mod tests {
     use super::*;
 
+    fn state_of(state: &str) -> ThingState {
+        ThingState::new(vec![("it was changed", state.into())])
+    }
+
     fn permission(gate: Gate, things: &[(Thing, &str)]) -> Permission {
-        let subjects = things.iter().map(|(thing, state)| Subject { thing: thing.clone(), name: "Sales".into(), state: (*state).into() }).collect();
+        let subjects = things.iter().map(|(thing, state)| Subject { thing: thing.clone(), name: "Sales".into(), state: state_of(state) }).collect();
         Permission { gate, subjects }
     }
 
@@ -388,11 +454,34 @@ mod tests {
         gates.open(&run("a"), start, at(start));
         gates.open(&layout(1), start, at(start));
         let asked = gates.subjects();
-        let found = |state: &str, name: &str| Some(Subject { thing: Thing::Report(1), name: name.into(), state: state.into() });
+        let found = |state: &str, name: &str| Ok(Subject { thing: Thing::Report(1), name: name.into(), state: state_of(state) });
         assert!(gates.keep_current(&asked, &[found("a", "Sales"), found("open", "Renamed")]).is_empty());
         assert_eq!(gates.grants()[1].permission.names(), "Renamed");
-        let closed = gates.keep_current(&asked, &[None, found("open", "Renamed")]);
-        assert_eq!((closed.len(), closed[0].permission.gate, gates.grants().len()), (1, Gate::RunReport, 1));
+        let closed = gates.keep_current(&asked, &[Err("it is gone".into()), found("open", "Renamed")]);
+        assert_eq!(closed[0].change.as_deref(), Some("it is gone"));
+        assert_eq!((closed.len(), closed[0].grant.permission.gate, gates.grants().len()), (1, Gate::RunReport, 1));
+    }
+
+    #[test]
+    fn an_allowed_edit_keeps_only_the_run_permission_given_for_the_report_just_before_it_and_its_time() {
+        let start = Moment::now();
+        let run = |state: &str| permission(Gate::RunReport, &[(Thing::Report(1), state)]);
+        let edit = |before: &str, after: &str| AllowedEdit { before: run(before).subjects.remove(0), after: run(after).subjects.remove(0) };
+        let mut gates = Gates::default();
+        gates.open(&run("a"), start, at(start));
+        gates.open(&permission(Gate::ViewData, &[(Thing::Report(1), "a")]), start, at(start));
+        assert!(gates.follow(&edit("a", "b")));
+        assert!(gates.cover(&run("b"), at(after(start, 119))).0);
+        assert!(gates.cover(&permission(Gate::ViewData, &[(Thing::Report(1), "a")]), at(start)).0, "no other gate is touched");
+        // The user changed something before the edit, so it was not made to what the permission was for.
+        assert!(!gates.follow(&edit("c", "d")));
+        let (covered, closed) = gates.cover(&run("d"), at(start));
+        assert_eq!((covered, closed[0].change.as_deref()), (false, Some("it was changed")));
+
+        gates.open(&run("a"), start, at(start));
+        assert!(gates.follow(&edit("a", "b")));
+        let (covered, closed) = gates.cover(&run("b"), at(after(start, 120)));
+        assert!(!covered && closed.iter().all(|closed| closed.change.is_none()), "the edit gave it no more time");
     }
 
     #[test]

@@ -893,7 +893,7 @@ fn a_connection_that_allows_writes_is_never_run_or_tested_through_a_gate() {
     bench.app.state.connection_profiles[0].allow_writes = true;
     for (tool, held) in [("run_report", run), ("test_connection", test)] {
         assert_eq!(offered(&bench, tool, &input), None, "{tool}");
-        assert_eq!(permissions::subject(&bench.app, held.gate, &held.subjects[0].thing), None, "{tool}: an open gate closes");
+        assert_eq!(permissions::subject(&bench.app, held.gate, &held.subjects[0].thing).ok(), None, "{tool}: an open gate closes");
     }
 }
 
@@ -921,7 +921,7 @@ fn what_running_would_do_is_part_of_a_run_gate() {
         let before = offered(&bench, "run_report", &input).unwrap();
         assert!(before.same_as(&offered(&bench, "run_report", &input).unwrap()));
         change(&mut bench);
-        let after = permissions::subject(&bench.app, Gate::RunReport, &Thing::Report(1));
+        let after = permissions::subject(&bench.app, Gate::RunReport, &Thing::Report(1)).ok();
         assert_ne!(after.map(|subject| subject.state), Some(before.subjects[0].state.clone()), "{what}");
     }
     // A report that may no longer be run has no gate at all.
