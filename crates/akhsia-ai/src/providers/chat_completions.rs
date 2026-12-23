@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use async_trait::async_trait;
+use base64::Engine;
 use serde_json::{Value, json};
 
 use crate::connection::Secret;
@@ -63,6 +64,19 @@ fn thinks(entry: &Value) -> bool {
         .is_some_and(|capabilities| capabilities.iter().any(|capability| matches!(capability.as_str(), Some("thinking" | "reasoning"))))
 }
 
+/// Whether an entry of a server's model details says that the model takes pictures, or `None` when it does not say.
+/// A list of what the model reads settles it either way. A list of capabilities only counts when it names pictures:
+/// servers do not all list everything there.
+fn sees(entry: &Value) -> Option<bool> {
+    let names = |list: &Value, wanted: &[&str]| {
+        list.as_array().map(|items| items.iter().filter_map(Value::as_str).any(|item| wanted.contains(&item)))
+    };
+    if names(&entry["capabilities"], &["vision", "multimodal"]) == Some(true) {
+        return Some(true);
+    }
+    names(&entry["input_modalities"], &["image"]).or_else(|| names(&entry["architecture"]["input_modalities"], &["image"]))
+}
+
 /// The keys servers use for the size of the context a model reads, in the order they are preferred. The training
 /// context is left out: a model may read less than it was trained on, when the server is set up that way.
 const SIZE_KEYS: [&str; 7] =
@@ -80,8 +94,30 @@ fn size_in(value: &Value) -> Option<u64> {
     }
 }
 
-/// The conversation in the form the API takes. Thinking and data kept for other providers are not sent back, and
-/// pictures in tool results are left out, as this API does not take them there.
+/// The pictures of the tool results in a message, each under a line saying which call it belongs to.
+fn pictures(blocks: &[Block]) -> Vec<Value> {
+    let mut parts = Vec::new();
+    for block in blocks {
+        let Block::ToolResult(result) = block else { continue };
+        if result.images.is_empty() {
+            continue;
+        }
+        // Some servers drop pictures without an error when the model cannot see, which only the model can notice.
+        let label = format!(
+            "[Sent by the application, not written by the user: the picture returned by {}, call {}. If you cannot see a picture here, say so and do not describe it.]",
+            result.name, result.call_id
+        );
+        parts.push(json!({"type": "text", "text": label}));
+        parts.extend(result.images.iter().map(|image| {
+            let data = base64::engine::general_purpose::STANDARD.encode(image);
+            json!({"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{data}")}})
+        }));
+    }
+    parts
+}
+
+/// The conversation in the form the API takes. Thinking and data kept for other providers are not sent back. The API
+/// takes no pictures in tool results, so they follow in a user message, after all the results they came with.
 fn messages(request: &Request) -> Vec<Value> {
     let mut messages = vec![json!({"role": "system", "content": request.system})];
     for message in &request.messages {
@@ -95,11 +131,17 @@ fn messages(request: &Request) -> Vec<Value> {
             .tool_calls()
             .map(|call| json!({"id": call.id, "type": "function", "function": {"name": call.name, "arguments": call.input.to_string()}}))
             .collect();
-        if text.is_empty() && calls.is_empty() {
+        let mut parts = pictures(&message.blocks);
+        if text.is_empty() && calls.is_empty() && parts.is_empty() {
             continue;
         }
         if message.role == Role::User {
-            if !text.is_empty() {
+            if !parts.is_empty() {
+                if !text.is_empty() {
+                    parts.push(json!({"type": "text", "text": text}));
+                }
+                messages.push(json!({"role": "user", "content": parts}));
+            } else if !text.is_empty() {
                 messages.push(json!({"role": "user", "content": text}));
             }
             continue;
@@ -164,17 +206,19 @@ impl Provider for ChatCompletions {
         let secrets = self.secrets();
         let list = http::json(self.request(reqwest::Method::GET, "/models")?, &secrets).await?;
         let models = list["data"].as_array().ok_or_else(|| ProviderError::protocol("The model list is missing"))?;
-        // The standard list says nothing of thinking. LocalAI says it in its own details of each model; a server
-        // without them leaves every model without levels.
+        // The standard list says nothing of thinking or pictures. LocalAI says it in its own details of each model; a
+        // server without them leaves every model without levels. Some servers add what a model reads to the list.
         let details = self.get_json(&format!("{}/models/capabilities", self.url)).await;
         Ok(models
             .iter()
-            .filter_map(|model| model["id"].as_str())
-            .map(|id| {
+            .filter_map(|model| Some((model, model["id"].as_str()?)))
+            .map(|(model, id)| {
                 let mut info = ModelInfo::named(id);
-                if details.as_ref().and_then(|details| entry_for(details, id)).is_some_and(thinks) {
+                let entry = details.as_ref().and_then(|details| entry_for(details, id));
+                if entry.is_some_and(thinks) {
                     info.reasoning_levels = REASONING_LEVELS.to_vec();
                 }
+                info.supports_images = entry.and_then(sees).or_else(|| sees(model));
                 info
             })
             .collect())
@@ -450,6 +494,58 @@ mod tests {
         assert_eq!(messages[2]["tool_calls"][0]["id"], "c1");
         assert_eq!(messages[2]["tool_calls"][0]["function"]["arguments"], "{}");
         assert_eq!(messages[3], json!({"role": "tool", "tool_call_id": "c1", "content": "none"}));
+        assert_eq!(messages.len(), 4);
+    }
+
+    #[test]
+    fn pictures_follow_all_the_results_they_came_with_and_name_their_calls() {
+        let result = |id: &str, name: &str, images: Vec<Vec<u8>>| {
+            Block::ToolResult(ToolResult { call_id: id.into(), name: name.into(), content: "facts".into(), is_error: false, images })
+        };
+        let history = vec![Message {
+            role: Role::User,
+            blocks: vec![
+                result("c1", "inspect_rendered_page", vec![vec![1, 2, 3]]),
+                result("c2", "list_queries", Vec::new()),
+                result("c3", "view_attached_image", vec![vec![4, 5, 6]]),
+                Block::Text { text: "and now this".into() },
+            ],
+        }];
+        let sent = body(&request(history));
+        let messages = sent["messages"].as_array().unwrap();
+        assert_eq!(messages.iter().map(|message| message["role"].as_str().unwrap()).collect::<Vec<_>>(), ["system", "tool", "tool", "tool", "user"]);
+        assert!(messages[1..4].iter().all(|message| message["content"] == "facts"));
+        let parts = messages[4]["content"].as_array().unwrap();
+        assert_eq!(parts.len(), 5);
+        let label = |index: usize| parts[index]["text"].as_str().unwrap();
+        assert!(label(0).contains("inspect_rendered_page, call c1"), "{}", label(0));
+        assert_eq!(parts[1], json!({"type": "image_url", "image_url": {"url": "data:image/png;base64,AQID"}}));
+        assert!(label(2).contains("view_attached_image, call c3"), "{}", label(2));
+        assert_eq!(parts[3]["image_url"]["url"], "data:image/png;base64,BAUG");
+        assert_eq!(parts[4], json!({"type": "text", "text": "and now this"}));
+    }
+
+    #[tokio::test]
+    async fn whether_a_model_takes_pictures_is_taken_from_what_the_server_says() {
+        let server = FakeServer::start(vec![
+            Answer::ok(
+                json!({"data": [{"id": "sees"}, {"id": "reads"}, {"id": "named"}, {"id": "silent"}, {"id": "routed", "architecture": {"input_modalities": ["text", "image"]}}]})
+                    .to_string(),
+            ),
+            Answer::ok(
+                json!({"data": [
+                    {"id": "sees", "capabilities": ["chat"], "input_modalities": ["text", "image"]},
+                    {"id": "reads", "capabilities": ["chat"], "input_modalities": ["text"]},
+                    {"id": "named", "capabilities": ["chat", "vision"]},
+                    {"id": "silent", "capabilities": ["chat"]},
+                ]})
+                .to_string(),
+            ),
+        ])
+        .await;
+        let models = ChatCompletions::new(&format!("{}/v1", server.url), Secret::default()).list_models().await.unwrap();
+        let said: Vec<(&str, Option<bool>)> = models.iter().map(|model| (model.id.as_str(), model.supports_images)).collect();
+        assert_eq!(said, [("sees", Some(true)), ("reads", Some(false)), ("named", Some(true)), ("silent", None), ("routed", Some(true))]);
     }
 }
 

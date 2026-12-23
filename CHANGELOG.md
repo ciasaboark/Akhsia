@@ -14,6 +14,8 @@ What has changed in each version of Akhsia.
 - Fixed a bug where the progress indicators stood still while a report's queries were running.
 - Allowing the AI assistant to run a report for the next 2 minutes now stays in effect after query edits that you also allow.
 - The AI assistant's chat now says why a permission ended early.
+- Fixed a bug where the AI assistant could not see attached images or pictures of pages through an OpenAI-compatible connection.
+- Fixed a bug where a picture that the AI provider did not accept stopped the assistant's conversation.
 
 ## 1.0.2
 

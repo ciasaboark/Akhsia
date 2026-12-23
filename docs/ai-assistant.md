@@ -115,6 +115,15 @@ Each call shows as a pill: green when you allowed it and it worked, red when it 
 when it failed, and plain otherwise. Opening it shows what was sent, what came back and what the model was told to do
 next. All of it can be selected and copied.
 
+## Pictures
+
+The assistant looks at images you attach, and at pictures of pages, only if the model you chose can see. If the model or
+its server does not take pictures, the picture is left out and the model is told so. When a server refuses a picture, the
+chat says so too, and the conversation carries on without it.
+
+Some servers drop pictures without saying so. If you are not sure that a model can see, attach a photo and ask what is
+in it.
+
 ## Limits
 
 At most 50 tool calls in one turn, and 10 of the same tool (both adjustable). A tool that fails in four responses
