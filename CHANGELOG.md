@@ -4,21 +4,19 @@ What has changed in each version of Akhsia.
 
 ## Unversioned
 
-- Applying changes to a report now runs only the queries that were added or changed. The others keep their data, and
-  Refresh still runs every query.
+- Applying changes to a report now runs only the queries that were added or changed. The others keep their data, and Refresh still runs every query.
 - Answering a report's prompts again, or choosing another schema, now runs only the queries that it affects.
 - Your prompt answers are now kept when you edit a report, unless you change the prompt itself.
 - The time in the status bar is now when the query you are looking at last ran.
 - Fixed a bug where results could briefly appear under the wrong query after queries were removed or reordered.
+- Fixed a bug where the main window sometimes reopened from the system tray when the desktop changed between light and dark themes.
 
 ## 1.0.2
 
-- Fixed a bug where links and folders would not open on Windows, including Help › Manual and the AI assistant's
-  sign-in page.
+- Fixed a bug where links and folders would not open on Windows, including Help › Manual and the AI assistant's sign-in page.
 - Fixed a bug where the portable Windows version refused to apply updates.
 - Added AI assistant commands: /model, /connection, /reasoning, /thinking, /usage and /revoke.
-- Fixed the AI assistant's command lists covering the text you were typing, and made them close with Escape or a
-  click elsewhere.
+- Fixed the AI assistant's command lists covering the text you were typing, and made them close with Escape or a click elsewhere.
 - Added the model's thinking to AI assistant replies when using your own model server, such as Ollama or LM Studio.
 - Replaced the Show Prompt icon with one that is easier to read.
 - Reordered the toolbar buttons to the usual New, Open, Save, Close.
@@ -27,28 +25,24 @@ What has changed in each version of Akhsia.
 
 ## 1.0.1
 
-- Opening the docked AI assistant panel no longer shrinks the main view. The window keeps its size, and the panel's
-  width is no longer counted wrongly when the window size is saved.
-- The Show Prompt toolbar button has its own icon.
-- Help › Manual opens the user manual in your web browser.
+- Fixed a bug where opening the docked AI assistant panel shrank the main view and saved the wrong window size.
+- Gave the Show Prompt toolbar button its own icon.
+- Fixed a bug where Help › Manual did not open the user manual in your web browser.
 
 ## 1.0.0
 
 Initial release.
 
-- Connections to SQLite files and to other databases through ODBC, with support for database schemas. Connections can
-  be exported to a file and imported on another computer.
+- Connections to SQLite files and to other databases through ODBC, with support for database schemas. Connections can be exported to a file and imported on another computer.
 - Reports with SQL queries and prompts that ask for values each time a report runs.
 - Safe Mode, which runs only queries that read data.
 - A table layout of query results, with number, date and time formats.
-- Page sets with text, report title, database name, page number, current date, line, image, watermark, query table and
-  chart widgets. Query tables continue across pages.
+- Page sets with text, report title, database name, page number, current date, line, image, watermark, query table and chart widgets. Query tables continue across pages.
 - Line, area, bar, horizontal bar, histogram, pie, funnel, heatmap, treemap, radar, waterfall, gauge and scatter charts.
 - Templates made from page sets.
 - Printing, and export to PDF, Excel and CSV.
 - Scheduled reports, with Akhsia running in the notification area.
 - Import of Cognos Impromptu reports.
-- An optional AI assistant, off by default, that works with Claude, OpenAI and Ollama and asks before it changes or
-  runs anything.
+- An optional AI assistant, off by default, that works with Claude, OpenAI and Ollama and asks before it changes or runs anything.
 - Update checks at startup, with automatic installation.
 - Windows installer, Windows portable folder and Linux AppImage.
