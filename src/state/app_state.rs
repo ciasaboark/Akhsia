@@ -246,12 +246,12 @@ impl AppState {
         self.connection_profiles = connection_profiles;
     }
 
-    /// Returns the current active report row count as footer text.
+    /// Returns when the active query's result was fetched, and its row count, as footer text.
     pub(crate) fn active_report_refresh_summary_text(&self) -> String {
         let Some(active_report) = self.active_report() else {
             return String::new();
         };
-        let Some(last_refreshed_at) = active_report.last_refreshed_at else {
+        let Some(last_refreshed_at) = active_report.active_query_refreshed_at() else {
             return String::new();
         };
         let Some(result) = active_report.active_query_result() else {

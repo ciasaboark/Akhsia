@@ -319,7 +319,7 @@ fn split_queries(report: &mut ReportDefinition) {
     }
 }
 
-/// Brings what follows from the queries and prompts up to date.
+/// Brings what follows from the queries and prompts up to date. Results belong to their query, so they move along with it.
 fn settle(report: &mut OpenReportState) {
     split_queries(&mut report.report);
     report.report.sync_legacy_query_fields_from_first_query();
@@ -337,6 +337,7 @@ fn write_query(report: &mut OpenReportState, query_id: &str, position: usize, va
     // A report from an old file has its one query beside the list.
     if report.report.queries.is_empty() {
         report.report.queries = report.report.queries_for_storage();
+        report.sync_query_states_to_report();
     }
     let found = report.report.queries.iter().position(|query| query.query_uuid.to_string() == query_id);
     match (found, value) {
@@ -345,9 +346,6 @@ fn write_query(report: &mut OpenReportState, query_id: &str, position: usize, va
                 return Err(String::from("A report needs at least one query."));
             }
             report.report.queries.remove(index);
-            if index < report.query_states.len() {
-                report.query_states.remove(index);
-            }
         }
         (found, Some(value)) => {
             let uuid = uuid::Uuid::parse_str(query_id).map_err(|_| String::from("The query has no usable id."))?;
@@ -357,11 +355,6 @@ fn write_query(report: &mut OpenReportState, query_id: &str, position: usize, va
                 None => {
                     let index = position.min(report.report.queries.len());
                     report.report.queries.insert(index, query);
-                    // Results belong to their query, so they move along with it.
-                    report.sync_query_states_to_report();
-                    if let Some(after) = report.query_states.get_mut(index..) {
-                        after.rotate_right(1);
-                    }
                 }
             }
         }

@@ -8,10 +8,22 @@ use super::{
     ReportEdit, ReportPreview, ReportSelection,
 };
 use crate::prompt_validation::PromptValidationStatus;
-use crate::query_execution::QueryExecutionBatchViewModelV1;
+use crate::query_execution::{ExecutableQuery, QueryExecutionBatchViewModelV1};
 
 /// Default runtime zoom applied when an open report has not been adjusted.
 pub(crate) const DEFAULT_RUNTIME_ZOOM_PERCENT: f64 = 100.0;
+
+/// Everything that decides what a query returns, apart from the data itself. A result whose inputs are still the current
+/// ones does not have to be fetched again when the report is edited.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct QueryRunInputs {
+    /// The final SQL and its parameters, with the schema and the prompt answers filled in.
+    pub(crate) query: ExecutableQuery,
+    /// The SQL dialect of the query.
+    pub(crate) sql_variant: String,
+    /// Identifies the database, or nothing when the connection is not defined.
+    pub(crate) target: Option<String>,
+}
 
 /// Stores runtime state for one named query tab within an open report.
 #[derive(Clone, Debug)]
@@ -19,6 +31,14 @@ pub(crate) const DEFAULT_RUNTIME_ZOOM_PERCENT: f64 = 100.0;
 pub(crate) struct OpenReportQueryState {
     /// Query index in the report definition at the time this state was created.
     pub(crate) query_index: usize,
+    /// The query this state belongs to. A report from an old file has one query without an identifier.
+    pub(crate) query_uuid: Option<uuid::Uuid>,
+    /// What the current result was fetched with.
+    pub(crate) result_inputs: Option<Arc<QueryRunInputs>>,
+    /// What the query was last asked to run with, until that run succeeds. It stays when the run fails or is cancelled.
+    pub(crate) unfinished_inputs: Option<Arc<QueryRunInputs>>,
+    /// When the current result was fetched.
+    pub(crate) last_refreshed_at: Option<SystemTime>,
     /// Current result set for this query tab during this application session.
     pub(crate) current_result: Option<Arc<QueryResult>>,
     /// Query-local execution state reserved for per-tab scheduling.
@@ -28,14 +48,39 @@ pub(crate) struct OpenReportQueryState {
 }
 
 impl OpenReportQueryState {
-    /// Creates empty runtime state for one report query index.
-    fn new(query_index: usize) -> Self {
+    /// Creates empty runtime state for one report query.
+    fn new(query_index: usize, query_uuid: Option<uuid::Uuid>) -> Self {
         Self {
             query_index,
+            query_uuid,
+            result_inputs: None,
+            unfinished_inputs: None,
+            last_refreshed_at: None,
             current_result: None,
             execution_state: ExecutionState::Idle,
             selection: Vec::new(),
         }
+    }
+
+    /// Notes that the query is about to run with these inputs.
+    pub(crate) fn begin_run(&mut self, inputs: QueryRunInputs) {
+        self.unfinished_inputs = Some(Arc::new(inputs));
+    }
+
+    /// Stores the result of the run that was begun last.
+    pub(crate) fn finish_run(&mut self, result: Arc<QueryResult>) {
+        self.current_result = Some(result);
+        self.result_inputs = self.unfinished_inputs.take();
+        self.last_refreshed_at = Some(SystemTime::now());
+    }
+
+    /// Returns whether the query has to run to have a result for `inputs`.
+    pub(crate) fn needs_run(&self, inputs: &QueryRunInputs) -> bool {
+        self.current_result.is_none()
+            || self.unfinished_inputs.is_some()
+            // Without a known database there is no telling whether the result still belongs to it.
+            || inputs.target.is_none()
+            || self.result_inputs.as_deref() != Some(inputs)
     }
 }
 
@@ -89,8 +134,6 @@ pub(crate) struct OpenReportState {
     pub(crate) query_states: Vec<OpenReportQueryState>,
     /// Stores the unsaved table/page zoom for this application session.
     pub(crate) runtime_zoom_percent: f64,
-    /// Records when the current result set was last fetched successfully.
-    pub(crate) last_refreshed_at: Option<SystemTime>,
     /// Tracks the runtime execution status of the report query.
     pub(crate) execution_state: ExecutionState,
     /// Tracks how far the report has got in showing its data.
@@ -141,7 +184,6 @@ impl OpenReportState {
             active_query_index: 0,
             query_states,
             runtime_zoom_percent: ReportDefinition::DEFAULT_ZOOM_PERCENT,
-            last_refreshed_at: None,
             execution_state: ExecutionState::Idle,
             data_load_stage: DataLoadStage::NotStarted,
             preview: None,
@@ -237,7 +279,14 @@ impl OpenReportState {
             .and_then(|query_state| query_state.current_result.as_ref())
     }
 
-    /// Stores a freshly fetched result for the active query tab.
+    /// Returns when the active query tab's result was fetched.
+    pub(crate) fn active_query_refreshed_at(&self) -> Option<SystemTime> {
+        self.query_states
+            .get(self.active_query_index)
+            .and_then(|query_state| query_state.last_refreshed_at)
+    }
+
+    /// Replaces the result of the active query tab with a copy of itself.
     pub(crate) fn set_active_query_result(&mut self, result: Arc<QueryResult>) {
         if let Some(query_state) = self.query_states.get_mut(self.active_query_index) {
             query_state.current_result = Some(result);
@@ -252,25 +301,25 @@ impl OpenReportState {
         Some(())
     }
 
-    /// Resizes query runtime slots after query definitions are added or removed.
+    /// Brings the runtime slots in line with the report's queries after those were added, removed, reordered or edited.
+    /// Each query keeps its own result and selection wherever it has moved to, and the active tab stays with its query.
     pub(crate) fn sync_query_states_to_report(&mut self) {
-        let desired_len = Self::query_count_for_report(&self.report);
-        if desired_len == 0 {
-            self.query_states.clear();
-            self.active_query_index = 0;
-            return;
+        let active_uuid = self.query_states.get(self.active_query_index).and_then(|state| state.query_uuid);
+        let mut previous = std::mem::take(&mut self.query_states);
+        self.query_states = Self::initial_query_states(&self.report);
+        for slot in &mut self.query_states {
+            // A query without an identifier was the report's only one, and has become the first now that it has one.
+            let found = previous
+                .iter()
+                .position(|state| state.query_uuid == slot.query_uuid)
+                .or_else(|| previous.iter().position(|state| slot.query_index == 0 && state.query_uuid.is_none()));
+            if let Some(found) = found {
+                let (query_index, query_uuid) = (slot.query_index, slot.query_uuid);
+                *slot = OpenReportQueryState { query_index, query_uuid, ..previous.remove(found) };
+            }
         }
-
-        if self.query_states.len() < desired_len {
-            let start_index = self.query_states.len();
-            self.query_states
-                .extend((start_index..desired_len).map(OpenReportQueryState::new));
-        } else {
-            self.query_states.truncate(desired_len);
-        }
-
-        for (index, state) in self.query_states.iter_mut().enumerate() {
-            state.query_index = index;
+        if let Some(index) = active_uuid.and_then(|uuid| self.query_states.iter().position(|state| state.query_uuid == Some(uuid))) {
+            self.active_query_index = index;
         }
         self.ensure_active_query_index_is_valid();
     }
@@ -286,7 +335,7 @@ impl OpenReportState {
     /// Returns initialized query runtime slots for the supplied report definition.
     fn initial_query_states(report: &ReportDefinition) -> Vec<OpenReportQueryState> {
         (0..Self::query_count_for_report(report))
-            .map(OpenReportQueryState::new)
+            .map(|index| OpenReportQueryState::new(index, report.queries.get(index).map(|query| query.query_uuid)))
             .collect()
     }
 
@@ -419,6 +468,42 @@ mod tests {
             state.active_query_index, 0,
             "The active query index should reset when it no longer points at an existing query."
         );
+    }
+
+    /// Checks that results, and the tab being viewed, stay with their query when queries are reordered and removed.
+    #[test]
+    fn results_and_the_active_tab_follow_their_query() {
+        let mut state = OpenReportState::new(1, report_with_query_count(3), None, None, None, false, HashMap::new());
+        for (index, slot) in state.query_states.iter_mut().enumerate() {
+            slot.finish_run(std::sync::Arc::new(crate::state::QueryResult { columns: Vec::new(), rows: Vec::new(), row_count: index }));
+        }
+        let rows = |state: &OpenReportState| -> Vec<Option<usize>> {
+            state.query_states.iter().map(|slot| slot.current_result.as_ref().map(|result| result.row_count)).collect()
+        };
+        state.active_query_index = 2;
+
+        state.report.queries.reverse();
+        state.sync_query_states_to_report();
+        assert_eq!(rows(&state), [Some(2), Some(1), Some(0)]);
+        assert_eq!(state.active_query_index, 0);
+
+        state.report.queries.remove(1);
+        state.report.queries.insert(0, report_with_query_count(1).queries.remove(0));
+        state.sync_query_states_to_report();
+        assert_eq!(rows(&state), [None, Some(2), Some(0)], "a new query starts without a result");
+        assert_eq!(state.active_query_index, 1);
+        assert_eq!(state.query_states.iter().map(|slot| slot.query_index).collect::<Vec<_>>(), [0, 1, 2]);
+    }
+
+    /// Checks that the one query of a report from an old file keeps its result when it is given an identifier.
+    #[test]
+    fn a_legacy_query_keeps_its_result_when_it_gets_an_identifier() {
+        let mut state = OpenReportState::new(1, report_with_query_count(0), None, None, None, false, HashMap::new());
+        state.query_states[0].current_result = Some(std::sync::Arc::new(crate::state::QueryResult { columns: Vec::new(), rows: Vec::new(), row_count: 7 }));
+        state.report.queries = state.report.queries_for_storage();
+        state.sync_query_states_to_report();
+        assert_eq!(state.active_query_result().map(|result| result.row_count), Some(7));
+        assert_eq!(state.query_states[0].query_uuid, Some(state.report.queries[0].query_uuid));
     }
 
     /// Checks that stale active query indices are normalized defensively.
