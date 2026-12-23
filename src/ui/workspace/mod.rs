@@ -1,10 +1,8 @@
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
 
 use relm4::gtk;
 use relm4::gtk::glib;
-use relm4::gtk::graphene;
 use relm4::gtk::prelude::*;
 use relm4::prelude::*;
 
@@ -17,17 +15,17 @@ pub(crate) mod no_data_card;
 pub(crate) mod split_panel;
 pub(crate) mod zoom_bar;
 
-use self::query_execution_card::build_query_execution_card;
 pub(crate) use common::{ReportViewActionState, ReportViewCapabilities};
 
 use super::ShellCommand;
+use super::blueprint::workspace_overlay::AkhRunningQueryOverlayCard;
 use super::new_report_dialog::unsafe_sql_statement_names;
 use crate::app_settings::{TableMinimapMode, TableTextStylePreference};
 use crate::formatting::FormatSettings;
 use crate::query_execution::QueryExecutionBatchViewModelV1;
 use crate::state::{
     AppState, ExecutionErrorAction, ExecutionState, PageLayoutV1, QueryResult, ReportAssetsV1,
-    ReportAttachmentsV1, ReportLayout, ReportPreview, ReportSelection,
+    ReportAttachmentsV1, ReportLayout, ReportSelection,
 };
 use crate::ui::workspace::page_layout::common::runtime::{
     PageSetRefreshReasonV1, ReportRefreshInvalidationV1, publish_report_refresh_invalidation,
@@ -85,21 +83,6 @@ pub(crate) fn action_state_for_state(state: &AppState) -> ReportViewActionState 
     }
 }
 
-/// Maximum dimension used for in-memory report previews.
-const REPORT_PREVIEW_MAX_DIMENSION_PX: i32 = 512;
-/// Re-captures the visible report viewport often enough for preview switching UIs.
-const REPORT_PREVIEW_CAPTURE_INTERVAL_MS: u64 = 2_000;
-/// Short delay that lets GTK finish drawing a rebuilt report before snapshotting it.
-const REPORT_PREVIEW_CAPTURE_DELAY_MS: u64 = 300;
-/// Stores one scaled preview size that preserves the original aspect ratio.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct PreviewDimensions {
-    /// Width used for the captured preview texture.
-    width: i32,
-    /// Height used for the captured preview texture.
-    height: i32,
-}
-
 /// Stores one query tab's scroll offsets across a workspace rebuild.
 #[derive(Clone, Copy, Debug, Default)]
 struct TableViewportSnapshot {
@@ -130,6 +113,8 @@ pub(crate) struct WorkspaceHostComponent {
     /// Which static overlay card is on screen. A card that has not changed is left alone, so it
     /// is not rebuilt, and so does not flicker or lose its "Show more" state, on every update.
     rendered_overlay_card: Option<OverlayCardKey>,
+    /// The card of the run in progress, while it is showing.
+    rendered_running_card: Option<AkhRunningQueryOverlayCard>,
     rendered_active_query_index: Option<usize>,
     rendered_query_results: Vec<Option<Arc<QueryResult>>>,
     rendered_query_stack: Option<gtk::Stack>,
@@ -158,8 +143,6 @@ pub(crate) enum WorkspaceInput {
     ManagePrompts,
     /// Opens the connection manager from the inline error card.
     ManageConnections,
-    /// Captures the currently visible report viewport into a runtime preview.
-    CapturePreview,
     /// Requests a shell command from one of the empty-workspace action cards.
     TriggerCommand(ShellCommand),
     /// Reports one table selection interaction from the rendered result view.
@@ -216,11 +199,6 @@ pub(crate) enum WorkspaceOutput {
     ManagePrompts,
     /// Requests the connection manager for the active report.
     ManageConnections,
-    /// Publishes one freshly captured runtime preview for the active report.
-    PreviewCaptured {
-        report_id: u64,
-        preview: ReportPreview,
-    },
     /// Requests a regular shell command from the empty-workspace state.
     Command(ShellCommand),
     /// Reports the active table-view selected elements.
@@ -327,6 +305,7 @@ impl SimpleComponent for WorkspaceHostComponent {
             rendered_report_texts: None,
             rendered_outside_revision: 0,
             rendered_overlay_card: None,
+            rendered_running_card: None,
             rendered_active_query_index: None,
             rendered_query_results: Vec::new(),
             rendered_query_stack: None,
@@ -338,17 +317,6 @@ impl SimpleComponent for WorkspaceHostComponent {
             overlay_progress_row,
         };
         model.refresh_view();
-
-        {
-            let input_sender = sender.input_sender().clone();
-            glib::timeout_add_local(
-                Duration::from_millis(REPORT_PREVIEW_CAPTURE_INTERVAL_MS),
-                move || {
-                    input_sender.emit(WorkspaceInput::CapturePreview);
-                    glib::ControlFlow::Continue
-                },
-            );
-        }
 
         let widgets = view_output!();
         ComponentParts { model, widgets }
@@ -388,13 +356,6 @@ impl SimpleComponent for WorkspaceHostComponent {
                 sender
                     .output(WorkspaceOutput::ManageConnections)
                     .expect("shell component should stay alive for workspace lifetime");
-            }
-            WorkspaceInput::CapturePreview => {
-                if let Some((report_id, preview)) = self.capture_active_report_preview() {
-                    sender
-                        .output(WorkspaceOutput::PreviewCaptured { report_id, preview })
-                        .expect("shell component should stay alive for workspace lifetime");
-                }
             }
             WorkspaceInput::TriggerCommand(command) => {
                 sender
@@ -587,17 +548,28 @@ impl WorkspaceHostComponent {
         let card_key = overlay_card_key(&self.state);
         let card_unchanged = card_key.is_some() && card_key == self.rendered_overlay_card;
         self.rendered_overlay_card = card_key;
-        if !card_unchanged {
+        // The card of a run is kept for as long as the run goes on: a new one would start its spinners over each time.
+        let batch_state = active_overlay_batch_view_model(&self.state);
+        let running_card = self
+            .rendered_running_card
+            .take()
+            .filter(|card| batch_state.is_some_and(|batch| batch.execution_token == card.batch_execution_token()));
+        if !card_unchanged && running_card.is_none() {
             clear_children(&self.overlay_progress_row);
         }
         if card_unchanged {
             // The same card is already showing; rebuilding it would only make it flicker.
-        } else if let Some(batch_state) = active_overlay_batch_view_model(&self.state) {
-            let input_sender = self.input_sender.clone();
-            self.overlay_progress_row
-                .append(&build_query_execution_card(batch_state, move || {
+        } else if let Some(batch_state) = batch_state {
+            let card = running_card.unwrap_or_else(|| {
+                let input_sender = self.input_sender.clone();
+                let card = AkhRunningQueryOverlayCard::new(batch_state, move || {
                     input_sender.emit(WorkspaceInput::CancelActiveReport)
-                }));
+                });
+                self.overlay_progress_row.append(&card);
+                card
+            });
+            card.set_batch(batch_state);
+            self.rendered_running_card = Some(card);
         } else if active_overlay_is_error(&self.state) {
             let input_sender = self.input_sender.clone();
             self.overlay_progress_row.append(&failed_card::build_refresh_failed_card(
@@ -719,7 +691,6 @@ impl WorkspaceHostComponent {
         self.rendered_query_tab_bar = content.query_tab_bar;
         self.rendered_table_viewports = previous_viewports;
         self.restore_rendered_table_viewports();
-        self.schedule_preview_capture();
     }
 
     /// Returns whether the active report body needs to be rebuilt at all.
@@ -845,11 +816,9 @@ impl WorkspaceHostComponent {
 
         /*
          * Switching stack children should be cheap and should preserve the
-         * off-screen child widgets. Capture a preview after the new child is
-         * visible so report-switching thumbnails stay accurate.
+         * off-screen child widgets.
          */
         self.rendered_active_query_index = Some(active_query_index);
-        self.schedule_preview_capture();
     }
 
     /// Captures scroll offsets from the currently rendered query table stack.
@@ -899,54 +868,6 @@ impl WorkspaceHostComponent {
                 set_adjustment_value(&scroller.vadjustment(), snapshot.vertical_value);
             }
         });
-    }
-
-    /// Schedules one delayed preview capture after the current GTK frame settles.
-    fn schedule_preview_capture(&self) {
-        /*
-         * Capturing immediately after a rebuild can race with GTK layout and
-         * paint work. A short delay keeps the preview in sync with what the
-         * user actually sees instead of snapshotting an intermediate state.
-         */
-        let input_sender = self.input_sender.clone();
-        glib::timeout_add_local_once(
-            Duration::from_millis(REPORT_PREVIEW_CAPTURE_DELAY_MS),
-            move || {
-                input_sender.emit(WorkspaceInput::CapturePreview);
-            },
-        );
-    }
-
-    /// Captures the currently visible report viewport into a scaled texture.
-    fn capture_active_report_preview(&self) -> Option<(u64, ReportPreview)> {
-        let active_report = self.state.active_report()?;
-        let report_viewport = self.active_report_host.first_child()?;
-
-        if !report_viewport.is_visible() {
-            return None;
-        }
-
-        let source_width = report_viewport.allocated_width();
-        let source_height = report_viewport.allocated_height();
-        let preview_size = scaled_preview_dimensions(
-            source_width,
-            source_height,
-            REPORT_PREVIEW_MAX_DIMENSION_PX,
-        )?;
-        let native = report_viewport.native()?;
-        let renderer = native.renderer()?;
-        let paintable = gtk::WidgetPaintable::new(Some(&report_viewport));
-        let texture = render_paintable_to_texture(&renderer, &paintable, preview_size)?;
-
-        Some((
-            active_report.id,
-            ReportPreview {
-                texture,
-                width: preview_size.width,
-                height: preview_size.height,
-                captured_at: SystemTime::now(),
-            },
-        ))
     }
 }
 
@@ -1062,29 +983,6 @@ fn set_adjustment_value(adjustment: &gtk::Adjustment, value: f64) {
      */
     let max_value = (adjustment.upper() - adjustment.page_size()).max(adjustment.lower());
     adjustment.set_value(value.clamp(adjustment.lower(), max_value));
-}
-
-/// Renders a paintable into one texture at the requested preview dimensions.
-fn render_paintable_to_texture(
-    renderer: &gtk::gsk::Renderer,
-    paintable: &gtk::WidgetPaintable,
-    preview_size: PreviewDimensions,
-) -> Option<gtk::gdk::Texture> {
-    let snapshot = gtk::Snapshot::new();
-    paintable.snapshot(
-        &snapshot,
-        f64::from(preview_size.width),
-        f64::from(preview_size.height),
-    );
-    let render_node = snapshot.to_node()?;
-    let viewport = graphene::Rect::new(
-        0.0,
-        0.0,
-        preview_size.width as f32,
-        preview_size.height as f32,
-    );
-
-    Some(renderer.render_texture(&render_node, Some(&viewport)))
 }
 
 /// Returns whether a loaded report should be visually marked as unsafe.
@@ -1225,7 +1123,7 @@ fn active_overlay_shows_spinner_for_legacy_overlay(state: &AppState) -> bool {
 }
 
 /// Identifies an overlay card that does not change while it is shown, so it can be kept as it is
-/// across updates. Cards with progress that moves are not keyed and are rebuilt each time.
+/// across updates. The card of a run is not keyed: it stays too, but its contents are updated.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum OverlayCardKey {
     /// The failed-fetch card for one error.
@@ -1280,29 +1178,6 @@ fn active_overlay_shows_action(state: &AppState, action: ExecutionErrorAction) -
             _ => false,
         })
         .unwrap_or(false)
-}
-
-/// Scales one widget allocation into the supported preview capture bounds.
-fn scaled_preview_dimensions(
-    source_width: i32,
-    source_height: i32,
-    max_dimension: i32,
-) -> Option<PreviewDimensions> {
-    if source_width <= 0 || source_height <= 0 || max_dimension <= 0 {
-        return None;
-    }
-
-    /*
-     * Preview captures should preserve the current viewport composition while
-     * staying small enough for frequent background refreshes. Scaling from the
-     * larger dimension keeps the aspect ratio intact without over-allocating.
-     */
-    let largest_dimension = source_width.max(source_height) as f64;
-    let scale = (max_dimension as f64 / largest_dimension).min(1.0);
-    let width = ((source_width as f64) * scale).round().max(1.0) as i32;
-    let height = ((source_height as f64) * scale).round().max(1.0) as i32;
-
-    Some(PreviewDimensions { width, height })
 }
 
 /// Builds the widget shown for the active report body.
@@ -2000,8 +1875,8 @@ mod tests {
     use relm4::gtk::prelude::*;
 
     use super::{
-        PreviewDimensions, changed_query_names_for_query_result_update, overlay_detail,
-        overlay_headline, overlay_headline_visible, scaled_preview_dimensions,
+        changed_query_names_for_query_result_update, overlay_detail, overlay_headline,
+        overlay_headline_visible,
     };
     use crate::query_execution::{
         QueryExecutionBatchViewModelV1, QueryExecutionConnectionSectionV1,
@@ -2165,45 +2040,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn preview_dimensions_preserve_aspect_ratio_within_the_maximum_bound() {
-        /*
-         * The preview capture is meant to feed a future visual report switcher,
-         * so the image should look like the live viewport rather than a
-         * distorted thumbnail squeezed into a square box.
-         */
-        let preview = scaled_preview_dimensions(1600, 900, 512)
-            .expect("Positive viewport dimensions should produce a preview size.");
-
-        assert_eq!(
-            preview,
-            PreviewDimensions {
-                width: 512,
-                height: 288,
-            },
-            "Preview sizing should preserve the original aspect ratio while clamping the largest dimension."
-        );
-    }
-
-    #[test]
-    fn preview_dimensions_do_not_upscale_small_viewports() {
-        /*
-         * Small report widgets should stay at native size. Upscaling them would
-         * waste memory while producing a blurrier image for the same content.
-         */
-        let preview = scaled_preview_dimensions(320, 200, 512)
-            .expect("Positive viewport dimensions should produce a preview size.");
-
-        assert_eq!(
-            preview,
-            PreviewDimensions {
-                width: 320,
-                height: 200,
-            },
-            "Preview sizing should avoid enlarging already-small report widgets."
-        );
-    }
-
     /// Confirms query-result pointer changes are tracked in query order.
     #[test]
     fn query_result_updates_return_changed_query_names_in_order() {
@@ -2279,6 +2115,26 @@ mod tests {
         );
     }
 
+    /// Refreshing the view asks whether the report is unsafe each time, which must not parse its SQL each time.
+    #[test]
+    fn sql_is_checked_when_it_changes_and_not_on_every_refresh() {
+        use crate::ui::sql_check_memo::checks_made;
+        let mut state = app_state_with_batch_overlay();
+        let report = &mut state.loaded_reports[0];
+        report.report.queries[0].query_text = String::from("select 'checked once'");
+        let start = checks_made();
+        for _ in 0..5 {
+            assert!(!super::report_is_unsafe(report));
+        }
+        assert_eq!(checks_made() - start, 1);
+
+        report.report.queries[0].query_text = String::from("delete from checked_once");
+        for _ in 0..5 {
+            assert!(super::report_is_unsafe(report), "changed SQL is marked");
+        }
+        assert_eq!(checks_made() - start, 2);
+    }
+
     #[test]
     fn a_static_overlay_card_has_a_key_so_it_is_not_rebuilt_while_nothing_changed() {
         let mut state = app_state_with_failed_overlay();
@@ -2293,7 +2149,7 @@ mod tests {
         }
         assert_ne!(first, super::overlay_card_key(&state));
 
-        // A running fetch has moving progress, so it has no key and is rebuilt on each update.
+        // A running fetch has moving progress, so it has no key.
         state.loaded_reports[0].execution_state = ExecutionState::Running {
             headline: String::new(),
             detail: String::new(),

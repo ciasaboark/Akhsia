@@ -10,7 +10,7 @@ use crate::state::report_layout_validation::validate_report_for_save;
 use crate::state::{
     ImageSourceV1, PageObjectKindV1, QueryPart, ReportAssetsV1, ReportAttachmentKindV1,
     ReportAttachmentV1, ReportAttachmentsV1, ReportDefinition, ReportLayout, ReportLayoutV5,
-    ReportPreview, ReportPrompt, ReportQuery, TableLayoutV1,
+    ReportPrompt, ReportQuery, TableLayoutV1,
 };
 
 /// Version 8 has the same file structure as version 7. What changed is how a page widget is saved:

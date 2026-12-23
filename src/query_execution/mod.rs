@@ -110,6 +110,13 @@ pub(crate) enum ReportExecutionUpdate {
     QueryCancelled,
 }
 
+impl ReportExecutionUpdate {
+    /// Whether the query goes on after this update, so that nothing but its progress has changed.
+    pub(crate) fn is_only_progress(&self) -> bool {
+        matches!(self, Self::Connecting { .. } | Self::Started { .. } | Self::RowsChunk { .. })
+    }
+}
+
 /// Returns the user-facing host label shown in progress and error overlays.
 pub(crate) fn connection_target_label(connection_profile: &ConnectionProfile) -> String {
     field_value(connection_profile, "server")

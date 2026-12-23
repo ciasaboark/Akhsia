@@ -1,5 +1,6 @@
 //! What the main window lets the tools of the AI assistant reach.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -46,16 +47,24 @@ pub(super) fn toolbox(input: relm4::Sender<AppInput>) -> WindowTools {
 /// How often a run the assistant waits for is looked at.
 const RUN_CHECK: Duration = Duration::from_millis(300);
 
-/// Waits for a run to end. Looking stops when nobody waits any more.
+/// Waits for a run to end. Looking stops when it has.
 fn watch_run(report_id: u64, input: relm4::Sender<AppInput>) -> Pending<Result<Value, String>> {
     let (reply, answer) = oneshot::channel();
     let reply = Arc::new(Mutex::new(Some(reply)));
     // Followed until the run has ended, even when nothing waits for it any more, so that the app knows it is no longer
     // one the assistant started.
+    let ended = Arc::new(AtomicBool::new(false));
     glib::timeout_add_local(RUN_CHECK, move || {
-        let reply = reply.clone();
+        if ended.load(Ordering::Relaxed) {
+            return glib::ControlFlow::Break;
+        }
+        let (reply, ended) = (reply.clone(), ended.clone());
         input.emit(AppInput::Assistant(AssistantErrand(Box::new(move |app| {
             let Some(outcome) = run_outcome(app.state(), report_id) else { return };
+            // Two looks can be on their way at once; what the second finds may be about a later run.
+            if ended.swap(true, Ordering::Relaxed) {
+                return;
+            }
             app.assistant_run_ended(report_id);
             if let Some(reply) = reply.lock().unwrap_or_else(PoisonError::into_inner).take() {
                 let _ = reply.send(outcome);

@@ -468,8 +468,7 @@ pub(crate) fn show_edit_query_dialog_at_tab<F>(
 
 /// Returns unsafe statement names detected in SQL text for report-open checks.
 pub(crate) fn unsafe_sql_statement_names(sql_variant: &str, sql_text: &str) -> Vec<String> {
-    let dialect = dialect_from_name(sql_variant);
-    unsafe_sql_statements(dialect.as_ref(), sql_text)
+    remembered_unsafe_statements(sql_variant, sql_text).unwrap_or_default()
 }
 
 /// Classifies executable SQL for automatic approval. Unlike editor diagnostics,
@@ -478,18 +477,16 @@ pub(crate) fn sql_execution_review_reasons(sql_variant: &str, sql_text: &str) ->
     if sql_text.contains('\0') {
         return vec![String::from("SQL contains an embedded NUL character")];
     }
-    let dialect = dialect_from_name(sql_variant);
-    let Ok(statements) = Parser::parse_sql(dialect.as_ref(), sql_text) else {
-        return vec![String::from("SQL that could not be classified")];
-    };
-    let mut reasons = Vec::new();
-    for statement in statements {
-        collect_unsafe_statement(&statement, &mut reasons);
-    }
-    collect_conservative_review_reasons(sql_text, &mut reasons);
-    reasons.sort();
-    reasons.dedup();
-    reasons
+    remembered_unsafe_statements(sql_variant, sql_text)
+        .unwrap_or_else(|| vec![String::from("SQL that could not be classified")])
+}
+
+/// Returns the unsafe statements in SQL, or nothing when it cannot be parsed. SQL that was asked about lately is not
+/// parsed again.
+fn remembered_unsafe_statements(sql_variant: &str, sql_text: &str) -> Option<Vec<String>> {
+    super::sql_check_memo::remembered(sql_variant, sql_text, || {
+        find_unsafe_statements(dialect_from_name(sql_variant).as_ref(), sql_text)
+    })
 }
 
 /// Opens the shared report-query editor used by both create and edit flows.
@@ -3777,10 +3774,12 @@ fn unsafe_sql_statements(dialect: &dyn Dialect, sql_text: &str) -> Vec<String> {
      * validator will produce the precise parser error, while safety validation
      * only blocks statements that can be parsed and classified.
      */
-    let Ok(statements) = Parser::parse_sql(dialect, sql_text) else {
-        return Vec::new();
-    };
+    find_unsafe_statements(dialect, sql_text).unwrap_or_default()
+}
 
+/// Returns the unsafe or non-SELECT statements found in SQL, or nothing when it cannot be parsed.
+fn find_unsafe_statements(dialect: &dyn Dialect, sql_text: &str) -> Option<Vec<String>> {
+    let statements = Parser::parse_sql(dialect, sql_text).ok()?;
     let mut unsafe_statements = Vec::new();
     for statement in statements {
         collect_unsafe_statement(&statement, &mut unsafe_statements);
@@ -3788,7 +3787,7 @@ fn unsafe_sql_statements(dialect: &dyn Dialect, sql_text: &str) -> Vec<String> {
     collect_conservative_review_reasons(sql_text, &mut unsafe_statements);
     unsafe_statements.sort();
     unsafe_statements.dedup();
-    unsafe_statements
+    Some(unsafe_statements)
 }
 
 /// Supplements structural analysis at every nesting depth without treating SQL
