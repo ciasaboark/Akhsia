@@ -620,3 +620,71 @@ async fn a_message_stays_waiting_when_no_further_request_may_be_made() {
     assert_answered(&history);
 }
 
+
+/// Runs a turn on a conversation in which a tool has already returned a picture.
+async fn run_with_a_picture(provider: &ScriptedProvider, host: &Fake) -> (TurnEnd, Vec<Message>) {
+    let (registry, switches, settings) = (registry(), ToolSwitches::default(), settings());
+    let call = ToolCall { id: "c1".into(), name: "read".into(), input: json!({}) };
+    let seen = ToolResult { call_id: "c1".into(), name: "read".into(), content: "a page".into(), is_error: false, images: vec![vec![1, 2, 3]] };
+    let mut history = vec![
+        Message::user("hello"),
+        Message::assistant(vec![Block::ToolCall(call)]),
+        Message { role: Role::User, blocks: vec![Block::ToolResult(seen)] },
+    ];
+    let end = Turn { provider, registry: &registry, switches: &switches, host, settings: &settings, cancelled: cancellation().1, steering: Steering::default() }
+        .run(&mut history)
+        .await;
+    (end, history)
+}
+
+fn warned(host: &Fake) -> bool {
+    host.events.lock().unwrap().iter().any(|event| matches!(event, Event::Warning(text) if text.contains("did not accept a picture")))
+}
+
+fn refusal(kind: ErrorKind, detail: &str) -> Step {
+    Step::Fail(ProviderError::new(kind, detail, &[]))
+}
+
+#[tokio::test]
+async fn a_refused_picture_is_taken_out_and_the_conversation_goes_on() {
+    for kind in [ErrorKind::Rejected, ErrorKind::ServiceDown] {
+        let provider = ScriptedProvider::new([refusal(kind, "image input is not supported"), Step::text("I could not see it")]);
+        let host = Fake::default();
+        let (end, history) = run_with_a_picture(&provider, &host).await;
+        assert_eq!(end, TurnEnd::Completed);
+        let requests = provider.requests();
+        assert_eq!(requests.len(), 2);
+        assert!(has_pictures(&requests[0].messages) && !has_pictures(&requests[1].messages));
+        let Block::ToolResult(told) = &requests[1].messages[2].blocks[0] else { panic!("a tool result") };
+        assert!(told.content.starts_with("a page") && told.content.contains("You have not seen it"), "{}", told.content);
+        assert!(!has_pictures(&history), "a later request must not be refused for the same picture");
+        assert!(warned(&host), "the user is told");
+    }
+}
+
+#[tokio::test]
+async fn pictures_are_kept_when_the_request_fails_without_them_too() {
+    let provider = ScriptedProvider::new([refusal(ErrorKind::Rejected, "no such model"), refusal(ErrorKind::Rejected, "still no such model")]);
+    let host = Fake::default();
+    let (end, history) = run_with_a_picture(&provider, &host).await;
+    assert!(matches!(&end, TurnEnd::Failed(error) if error.full_message().ends_with("\n\nno such model")), "{end:?}");
+    assert_eq!(provider.requests().len(), 2, "it is tried once without them");
+    assert!(has_pictures(&history));
+    assert!(!warned(&host));
+}
+
+#[tokio::test]
+async fn a_failure_that_pictures_cannot_cause_is_not_tried_without_them() {
+    for kind in [ErrorKind::Authentication, ErrorKind::Unreachable, ErrorKind::RateLimited] {
+        let provider = ScriptedProvider::new([refusal(kind, "no"), Step::text("never reached")]);
+        let (end, history) = run_with_a_picture(&provider, &Fake::default()).await;
+        assert!(matches!(end, TurnEnd::Failed(_)));
+        assert_eq!(provider.requests().len(), 1);
+        assert!(has_pictures(&history));
+    }
+    // Nor is a refusal in a conversation without pictures.
+    let provider = ScriptedProvider::new([refusal(ErrorKind::Rejected, "no"), Step::text("never reached")]);
+    let (end, _) = run(&provider, &Fake::default(), cancellation().1).await;
+    assert!(matches!(end, TurnEnd::Failed(_)));
+    assert_eq!(provider.requests().len(), 1);
+}

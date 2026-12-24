@@ -301,6 +301,15 @@ const ONE_CALL_AT_A_TIME: &str = "This tool call was not carried out, because on
 first call in your last response was run instead. This is not an error, and you did nothing wrong. Read the result of the \
 first call, then make this one again on its own if it is still needed.";
 
+/// Added to a tool result in place of its picture, for a model that is known not to take any.
+const PICTURE_NOT_TAKEN: &str = "\n(The picture was left out: this model does not take images.)";
+
+/// Added to a tool result in place of its picture, when the request was only accepted without it.
+const PICTURE_REFUSED: &str = "\n(The picture was left out: the server did not accept it. You have not seen it, so do not describe it.)";
+
+/// What the user is told when that happens.
+const PICTURE_REFUSED_NOTICE: &str = "The AI provider did not accept a picture, so the model carries on without seeing it. The model may not support images.";
+
 /// The result given to the model for a call that was not carried out because the turn ended.
 const NOT_RUN: &str = "This tool call was not carried out because the response ended first.";
 
@@ -339,6 +348,8 @@ impl Turn<'_> {
         // How much the model can read: what the turn was given, or else what the provider says.
         let mut window = self.window().await;
         let mut overflows = 0;
+        // Why the last request was refused, while it is tried again without its pictures.
+        let mut refused: Option<ProviderError> = None;
         loop {
             if self.cancelled.is_cancelled() {
                 return TurnEnd::Cancelled;
@@ -352,13 +363,18 @@ impl Turn<'_> {
                 self.steer(history, text, std::mem::take(&mut set_aside));
             }
             request.messages = history.clone();
+            if refused.is_some() {
+                leave_out_pictures(&mut request.messages);
+            }
             let overhead = overhead(&request);
 
             self.host.event(Event::Activity(Activity::Thinking));
             let mut partial = String::new();
             let mut working = false;
+            let mut answering = false;
             let response = {
                 let mut sink = |event: StreamEvent| {
+                    answering = true;
                     if !working && !matches!(event, StreamEvent::Thinking(_)) {
                         working = true;
                         self.host.event(Event::Activity(Activity::Working));
@@ -379,7 +395,14 @@ impl Turn<'_> {
                 }
             };
             let response = match response {
-                Some(Ok(response)) => response,
+                Some(Ok(response)) => {
+                    // The pictures were what was wrong. They would be refused again with every later request.
+                    if refused.take().is_some() {
+                        leave_out_pictures(history);
+                        self.host.event(Event::Warning(PICTURE_REFUSED_NOTICE.to_owned()));
+                    }
+                    response
+                }
                 // What had arrived stays in the conversation.
                 None => {
                     self.keep_partial(history, partial);
@@ -408,9 +431,21 @@ impl Turn<'_> {
                     self.host.event(Event::Compacted(outcome));
                     continue;
                 }
+                // A model that cannot see may refuse the whole request, and servers word that in many ways and report it
+                // as either kind of failure. So the request is tried once without its pictures.
+                Some(Err(error))
+                    if refused.is_none()
+                        && !answering
+                        && matches!(error.kind, ErrorKind::Rejected | ErrorKind::ServiceDown)
+                        && has_pictures(history) =>
+                {
+                    refused = Some(error);
+                    continue;
+                }
                 Some(Err(error)) => {
                     self.keep_partial(history, partial);
-                    return TurnEnd::Failed(error);
+                    // When it fails without the pictures too, they were not the reason, and they are kept.
+                    return TurnEnd::Failed(refused.unwrap_or(error));
                 }
             };
 
@@ -665,7 +700,7 @@ impl Turn<'_> {
                 let blind = self.settings.model_info.as_ref().is_some_and(|model| model.supports_images == Some(false));
                 if blind && !images.is_empty() {
                     images.clear();
-                    content.push_str("\n(The picture was left out: this model does not take images.)");
+                    content.push_str(PICTURE_NOT_TAKEN);
                 }
                 self.host.event(Event::ToolFinished { call: call.clone(), status: CallStatus::Succeeded, detail: content.clone() });
                 (Block::ToolResult(ToolResult { call_id: call.id.clone(), name: call.name.clone(), content, is_error: false, images }), CallStatus::Succeeded)
@@ -673,6 +708,22 @@ impl Turn<'_> {
             Execution::Failed(reason) => self.finish(call, CallStatus::Failed, &reason),
             Execution::Stale(reason) => self.finish(call, CallStatus::Expired, &reason),
             Execution::Superseded => self.supersede(call),
+        }
+    }
+}
+
+fn has_pictures(messages: &[Message]) -> bool {
+    messages.iter().flat_map(|message| &message.blocks).any(|block| matches!(block, Block::ToolResult(result) if !result.images.is_empty()))
+}
+
+/// Takes the pictures out of every tool result, and says so in their place.
+fn leave_out_pictures(messages: &mut [Message]) {
+    for block in messages.iter_mut().flat_map(|message| &mut message.blocks) {
+        if let Block::ToolResult(result) = block
+            && !result.images.is_empty()
+        {
+            result.images.clear();
+            result.content.push_str(PICTURE_REFUSED);
         }
     }
 }
