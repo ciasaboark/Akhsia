@@ -231,8 +231,15 @@ impl OpenReportState {
     /// changes. Those changes (a name, size, orientation, units, margins, order, a new or deleted
     /// page set) are not in the page editor's undo history, so nothing else would mark them.
     pub(crate) fn apply_page_set_edit(&mut self, page_layout: crate::state::PageLayoutV1) {
-        self.report.page_layout = Some(page_layout);
+        self.set_page_layout_from_view(page_layout);
         self.mark_model_dirty();
+    }
+
+    /// Stores a page layout that the page-layout view put together from its page sets. The view leaves out which page set
+    /// the report was saved with, so that is kept.
+    pub(crate) fn set_page_layout_from_view(&mut self, mut page_layout: crate::state::PageLayoutV1) {
+        page_layout.last_page_set_id = self.report.page_layout.take().and_then(|layout| layout.last_page_set_id);
+        self.report.page_layout = Some(page_layout);
     }
 
     /// Marks the report dirty for a model edit that is not currently undoable.

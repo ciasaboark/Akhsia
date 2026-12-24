@@ -157,20 +157,46 @@ pub(crate) struct DefaultQueryPageSetSpecV1 {
     pub(crate) report_file_path: Option<PathBuf>,
 }
 
+/// The page set the viewer of a report shows.
+struct ShownPageSet {
+    page_set_id: String,
+    /// The report's page sets in their order when this was last recorded, which says what followed one that has since
+    /// been deleted.
+    order: Vec<String>,
+}
+
+impl ShownPageSet {
+    /// The page set to show now that the report has the page sets in `current`: the same one, wherever it has moved to.
+    /// When it was deleted, the one that followed it, or the one before it if none of those are left.
+    fn among<S: AsRef<str>>(&self, current: &[S]) -> Option<String> {
+        let exists = |id: &&String| current.iter().any(|other| other.as_ref() == id.as_str());
+        if exists(&&self.page_set_id) {
+            return Some(self.page_set_id.clone());
+        }
+        let place = self.order.iter().position(|id| *id == self.page_set_id)?;
+        let (before, after) = self.order.split_at(place);
+        after.iter().find(exists).or_else(|| before.iter().rev().find(exists)).cloned()
+    }
+}
+
 thread_local! {
-    /// ID of the page set most recently shown in the viewer, saved with the report.
     static AVAILABLE_QUERIES: RefCell<Rc<Vec<AvailableQuery>>> = RefCell::new(Rc::new(Vec::new()));
-    static LAST_PAGE_SET_ID: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// What the viewer of each open report shows. Kept for each report, as two reports can have page sets with the same id.
+    static SHOWN_PAGE_SETS: RefCell<HashMap<u64, ShownPageSet>> = RefCell::new(HashMap::new());
 }
 
-/// Remembers which page set the user is viewing so it can be saved with the report.
-pub(crate) fn set_last_page_set_id(page_set_id: &str) {
-    LAST_PAGE_SET_ID.with(|id| *id.borrow_mut() = Some(page_set_id.to_string()));
+/// Remembers which page set of a report the user is viewing, for when the view is rebuilt and for saving. `order` is
+/// the ids of all its page sets.
+pub(crate) fn set_shown_page_set(report_id: u64, page_set_id: &str, order: Vec<String>) {
+    SHOWN_PAGE_SETS.with(|shown| {
+        shown.borrow_mut().insert(report_id, ShownPageSet { page_set_id: page_set_id.to_string(), order });
+    });
 }
 
-/// Returns the page set most recently shown in the viewer, if any.
-pub(crate) fn last_page_set_id() -> Option<String> {
-    LAST_PAGE_SET_ID.with(|id| id.borrow().clone())
+/// The page set of a report that the user is viewing, given the ids of the page sets it has now. `None` when none was
+/// viewed since the report was opened.
+pub(crate) fn shown_page_set<S: AsRef<str>>(report_id: u64, current: &[S]) -> Option<String> {
+    SHOWN_PAGE_SETS.with(|shown| shown.borrow().get(&report_id)?.among(current))
 }
 
 /// Builds one browser-ready default page set for a query.
@@ -648,7 +674,47 @@ pub(crate) fn page_layout_from_page_sets(
         page_setup: previous_layout.page_setup.clone(),
         page_definitions,
         objects,
-        last_page_set_id: last_page_set_id().or_else(|| previous_layout.last_page_set_id.clone()),
+        last_page_set_id: previous_layout.last_page_set_id.clone(),
+    }
+}
+
+#[cfg(test)]
+mod shown_page_set_tests {
+    use super::{set_shown_page_set, shown_page_set};
+
+    fn viewing(report_id: u64, page_set_id: &str) {
+        set_shown_page_set(report_id, page_set_id, ["a", "b", "c", "d"].map(String::from).to_vec());
+    }
+
+    #[test]
+    fn it_stays_when_others_are_added_deleted_or_moved() {
+        viewing(9101, "b");
+        assert_eq!(shown_page_set(9101, &["d", "new", "b", "a"]).as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn a_deleted_one_gives_way_to_the_next_that_is_left() {
+        viewing(9102, "b");
+        assert_eq!(shown_page_set(9102, &["a", "c", "d"]).as_deref(), Some("c"));
+        assert_eq!(shown_page_set(9102, &["a", "d"]).as_deref(), Some("d"), "the next was deleted with it");
+    }
+
+    #[test]
+    fn a_deleted_last_one_gives_way_to_the_one_before_it() {
+        viewing(9103, "d");
+        assert_eq!(shown_page_set(9103, &["a", "b", "c"]).as_deref(), Some("c"));
+        assert_eq!(shown_page_set(9103, &["a"]).as_deref(), Some("a"));
+        assert_eq!(shown_page_set::<&str>(9103, &[]), None);
+    }
+
+    #[test]
+    fn each_report_has_its_own() {
+        viewing(9104, "a");
+        viewing(9105, "c");
+        let all = ["a", "b", "c", "d"];
+        assert_eq!(shown_page_set(9104, &all).as_deref(), Some("a"));
+        assert_eq!(shown_page_set(9105, &all).as_deref(), Some("c"));
+        assert_eq!(shown_page_set(9106, &all), None, "nothing was viewed in this one");
     }
 }
 

@@ -174,13 +174,7 @@ fn saved_layout_for_report(report: &ReportDefinition) -> ReportLayoutV5 {
     match report.layout {
         ReportLayout::Table => ReportLayoutV5::Table(TableLayoutV1::default()),
         ReportLayout::Page => {
-            if let Some(mut page_layout) = report.page_layout.clone() {
-                // Remember which page set was showing so reopening lands on it.
-                if let Some(id) = crate::ui::workspace::page_layout::common::layout_adapter::last_page_set_id()
-                    && page_layout.page_definitions.iter().any(|page| page.id == id)
-                {
-                    page_layout.last_page_set_id = Some(id);
-                }
+            if let Some(page_layout) = report.page_layout.clone() {
                 return ReportLayoutV5::Page(page_layout);
             }
 

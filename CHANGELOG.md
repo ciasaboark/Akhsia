@@ -16,6 +16,8 @@ What has changed in each version of Akhsia.
 - The AI assistant's chat now says why a permission ended early.
 - Fixed a bug where the AI assistant could not see attached images or pictures of pages through an OpenAI-compatible connection.
 - Fixed a bug where a picture that the AI provider did not accept stopped the assistant's conversation.
+- Fixed a bug where the page set view jumped to another page set while the AI assistant was editing a report.
+- Fixed a bug where a report could reopen on the wrong page set when several reports had been open.
 
 ## 1.0.2
 

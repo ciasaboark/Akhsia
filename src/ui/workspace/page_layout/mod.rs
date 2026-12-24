@@ -96,7 +96,13 @@ pub(crate) fn build_page_layout_widget(
         None => Vec::new(),
     }));
     register_page_sets(report_id, &page_sets);
-    let initial_page_set_id = page_layout.and_then(|layout| layout.last_page_set_id.clone());
+    // The page set saved with the report is only where the view starts. From then on it stays with what the user views.
+    let page_set_ids = ids_of(&page_sets.borrow());
+    let shown = layout_adapter::shown_page_set(report_id, &page_set_ids);
+    if let Some(shown) = &shown {
+        layout_adapter::set_shown_page_set(report_id, shown, page_set_ids);
+    }
+    let initial_page_set_id = shown.or_else(|| page_layout.and_then(|layout| layout.last_page_set_id.clone()));
     let factory = Rc::new(PageSetFactoryContext {
         query_names: if query_names.is_empty() {
             vec![crate::state::ReportDefinition::DEFAULT_QUERY_NAME.to_string()]
@@ -121,7 +127,7 @@ pub(crate) fn build_page_layout_widget(
         editor_behavior: Rc::new(RefCell::new(editor::EditorBehaviorState::default())),
         input_sender,
         factory,
-        initial_page_set_id: RefCell::new(initial_page_set_id),
+        initial_page_set_id,
     });
     LIVE_HOSTS.with(|hosts| hosts.borrow_mut().insert(report_id, Rc::downgrade(&host)));
     restore_remembered_screen(&host);
@@ -140,6 +146,10 @@ thread_local! {
     /// The page sets each report's page-layout view holds, so a save can clear their warnings.
     static REPORT_PAGE_SETS: RefCell<std::collections::HashMap<u64, std::rc::Weak<RefCell<Vec<layout_adapter::PageSetSummary>>>>> =
         RefCell::new(std::collections::HashMap::new());
+}
+
+fn ids_of(page_sets: &[layout_adapter::PageSetSummary]) -> Vec<String> {
+    page_sets.iter().map(|page_set| page_set.page_id.clone()).collect()
 }
 
 /// Remembers the page sets of a report's page-layout view.
@@ -259,7 +269,8 @@ struct PageLayoutHost {
     editor_behavior: Rc<RefCell<editor::EditorBehaviorState>>,
     input_sender: relm4::Sender<WorkspaceInput>,
     factory: Rc<PageSetFactoryContext>,
-    initial_page_set_id: RefCell<Option<String>>,
+    /// Where the viewer starts when the user has not viewed a page set of this report yet.
+    initial_page_set_id: Option<String>,
 }
 
 impl PageLayoutHost {
@@ -305,8 +316,9 @@ impl PageLayoutHost {
         }
         self.bind_query_tables(&mut page_set);
         let index = page_set.index;
-        layout_adapter::set_last_page_set_id(&page_set.page_id);
+        let page_id = page_set.page_id.clone();
         self.page_sets.borrow_mut().push(page_set);
+        layout_adapter::set_shown_page_set(self.report_id, &page_id, ids_of(&self.page_sets.borrow()));
         self.persist();
         index
     }
@@ -441,19 +453,19 @@ fn show_page_layout_preview(host: &Rc<PageLayoutHost>, focus: Option<usize>) {
             .borrow()
             .get(index)
             .map(|page_set| page_set.page_id.clone()),
-        None => host
-            .initial_page_set_id
-            .borrow()
-            .clone()
-            .or_else(layout_adapter::last_page_set_id),
+        None => layout_adapter::shown_page_set(host.report_id, &ids_of(&host.page_sets.borrow()))
+            .or_else(|| host.initial_page_set_id.clone()),
     };
     let host_for_add = host.clone();
+    let (report_id, page_sets) = (host.report_id, host.page_sets.clone());
     let viewer = renderer::grid_viewer::build(renderer::grid_viewer::GridViewerConfig {
         page_sets: host.page_sets.clone(),
         report_title: host.report_title.clone(),
         initial_page_set_id: initial_id,
         on_show_list: Rc::new(move || show_page_set_list_screen(&host_for_add)),
-        on_page_set_changed: Rc::new(|page_set_id| layout_adapter::set_last_page_set_id(&page_set_id)),
+        on_page_set_changed: Rc::new(move |page_set_id| {
+            layout_adapter::set_shown_page_set(report_id, &page_set_id, ids_of(&page_sets.borrow()));
+        }),
     });
     host.root.append(&viewer);
 }
@@ -588,5 +600,89 @@ mod tests {
         register_page_sets(7003, &dropped);
         drop(dropped);
         clear_page_set_load_warnings(7003);
+    }
+
+    fn layout_of(ids: &[&str], saved_with: Option<&str>) -> PageLayoutV1 {
+        PageLayoutV1 {
+            page_definitions: ids.iter().map(|id| PageDefinitionV1::new_default(id.to_string(), format!("Set {id}"))).collect(),
+            last_page_set_id: saved_with.map(str::to_owned),
+            ..PageLayoutV1::default()
+        }
+    }
+
+    /// Builds the view as the workspace does on every change, and returns its page set drop-down.
+    fn built(report_id: u64, layout: &PageLayoutV1) -> (relm4::gtk::Widget, relm4::gtk::DropDown) {
+        fn drop_down(widget: &relm4::gtk::Widget) -> Option<relm4::gtk::DropDown> {
+            if let Some(found) = widget.downcast_ref::<relm4::gtk::DropDown>()
+                && found.selected_item().and_then(|item| item.downcast::<relm4::gtk::StringObject>().ok()).is_some_and(|item| item.string().starts_with("Set "))
+            {
+                return Some(found.clone());
+            }
+            let mut child = widget.first_child();
+            while let Some(current) = child {
+                if let Some(found) = drop_down(&current) {
+                    return Some(found);
+                }
+                child = current.next_sibling();
+            }
+            None
+        }
+        let (sender, _receiver) = relm4::channel();
+        let view = build_page_layout_widget(
+            report_id,
+            Some(layout),
+            &ReportAssetsV1::default(),
+            &ReportAttachmentsV1::default(),
+            None,
+            "Report",
+            &[],
+            &[],
+            &[],
+            &[],
+            sender,
+        );
+        let selector = drop_down(&view).expect("the view has a page set drop-down");
+        (view, selector)
+    }
+
+    fn chosen(selector: &relm4::gtk::DropDown) -> String {
+        let item = selector.selected_item().unwrap().downcast::<relm4::gtk::StringObject>().unwrap();
+        item.string().trim_start_matches("Set ").split(' ').next().unwrap().to_owned()
+    }
+
+    #[relm4::gtk::test]
+    fn the_view_stays_on_the_chosen_page_set_when_it_is_rebuilt() {
+        // A report opens on the page set it was saved with.
+        let (_view, selector) = built(7101, &layout_of(&["a", "b", "c", "d"], Some("c")));
+        assert_eq!(chosen(&selector), "c");
+        // Another one is chosen, and the view is rebuilt after changes to the page sets.
+        selector.set_selected(1);
+        assert_eq!(chosen(&built(7101, &layout_of(&["a", "b", "c", "d"], Some("c"))).1), "b");
+        assert_eq!(chosen(&built(7101, &layout_of(&["d", "new", "a", "b", "c"], Some("c"))).1), "b", "added and reordered");
+        assert_eq!(chosen(&built(7101, &layout_of(&["d", "new", "a", "c", "e"], Some("d"))).1), "c", "deleted: the next one");
+        assert_eq!(chosen(&built(7101, &layout_of(&["d", "new", "a", "c", "e"], Some("d"))).1), "c", "and it stays there");
+        assert_eq!(chosen(&built(7101, &layout_of(&["d", "new", "a"], Some("d"))).1), "a", "deleted with all after it: the one before");
+    }
+
+    #[relm4::gtk::test]
+    fn two_reports_with_the_same_page_set_ids_keep_their_own_choice() {
+        let layout = layout_of(&["a", "b", "c"], None);
+        let (_first, first) = built(7102, &layout);
+        assert_eq!(chosen(&first), "a", "nothing saved: the first page set");
+        first.set_selected(2);
+        let (_second, second) = built(7103, &layout);
+        assert_eq!(chosen(&second), "a", "the other report's choice is not taken over");
+        second.set_selected(1);
+        assert_eq!(chosen(&built(7102, &layout).1), "c");
+        assert_eq!(chosen(&built(7103, &layout).1), "b");
+    }
+
+    #[relm4::gtk::test]
+    fn a_page_set_shown_on_request_is_the_one_the_view_stays_on() {
+        let layout = layout_of(&["a", "b", "c"], None);
+        let (_view, _) = built(7104, &layout);
+        show_page_set(7104, "c");
+        assert_eq!(chosen(&built(7104, &layout).1), "c");
+        assert_eq!(chosen(&built(7104, &layout).1), "c");
     }
 }

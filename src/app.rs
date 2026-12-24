@@ -1362,6 +1362,31 @@ mod tests {
         );
     }
 
+    /// The page set being viewed is saved with its own report, and choosing one is not an unsaved change.
+    #[test]
+    fn report_definition_for_save_takes_the_page_set_viewed_in_that_report() {
+        use crate::state::{PageDefinitionV1, PageLayoutV1};
+        use crate::ui::workspace::page_layout::common::layout_adapter::set_shown_page_set;
+        let ids = || vec![String::from("page-1"), String::from("page-2"), String::from("page-3")];
+        let open = |id: u64| {
+            let mut definition = report_with_queries(vec![connected_report_query("Query 1", "select 1", "Local")]);
+            definition.page_layout = Some(PageLayoutV1 {
+                page_definitions: ids().into_iter().map(|id| PageDefinitionV1::new_default(id.clone(), id)).collect(),
+                last_page_set_id: Some(String::from("page-3")),
+                ..PageLayoutV1::default()
+            });
+            OpenReportState::new(id, definition, Some(String::from("Local")), None, None, false, HashMap::new())
+        };
+        let (first, second, untouched) = (open(8101), open(8102), open(8103));
+        set_shown_page_set(8101, "page-1", ids());
+        set_shown_page_set(8102, "page-2", ids());
+        let saved = |report: &OpenReportState| report_definition_for_save(report).page_layout.unwrap().last_page_set_id;
+        assert_eq!(saved(&first).as_deref(), Some("page-1"));
+        assert_eq!(saved(&second).as_deref(), Some("page-2"));
+        assert_eq!(saved(&untouched).as_deref(), Some("page-3"), "not viewed since it was opened");
+        assert!(!first.dirty);
+    }
+
     #[test]
     fn report_definition_for_save_preserves_attachments() {
         /*
@@ -2328,7 +2353,7 @@ impl SimpleComponent for AppModel {
                         .iter_mut()
                         .find(|report| report.id == report_id)
                     {
-                        report.report.page_layout = Some(page_layout);
+                        report.set_page_layout_from_view(page_layout);
                         self.sync_shell_state();
                     }
                 }
@@ -5788,9 +5813,16 @@ fn report_has_known_initial_connection(
         .is_some_and(|connection_name| connection_name_exists(connection_profiles, connection_name))
 }
 
-/// Applies the runtime connection override to report fields before saving.
+/// Applies the runtime connection override, and the page set being viewed, to report fields before saving.
 fn report_definition_for_save(report: &OpenReportState) -> ReportDefinition {
     let mut report_definition = report.report.clone();
+    // Remember which page set was showing, so that reopening the report starts on it.
+    if let Some(page_layout) = report_definition.page_layout.as_mut() {
+        let page_set_ids: Vec<&str> = page_layout.page_definitions.iter().map(|page| page.id.as_str()).collect();
+        if let Some(shown) = layout_adapter::shown_page_set(report.id, &page_set_ids) {
+            page_layout.last_page_set_id = Some(shown);
+        }
+    }
     if report_has_multiple_query_connections(&report.report) {
         report_definition.connection_name = None;
     } else if let Some(active_connection_name) = report.active_connection_name.clone() {
