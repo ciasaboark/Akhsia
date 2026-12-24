@@ -106,6 +106,8 @@ fn block_widget(block: &Block, actions: &Rc<Actions>) -> gtk::Widget {
         Block::Item { depth, marker, markup } => {
             let row = gtk::Box::builder().spacing(6).margin_start(4 + 16 * i32::try_from(*depth).unwrap_or(0)).build();
             let marker = label(marker);
+            // Beside a long text it would otherwise be made so narrow that "5." takes two lines.
+            marker.set_wrap(false);
             marker.set_valign(gtk::Align::Start);
             row.append(&marker);
             let text = markup_label(markup, actions);

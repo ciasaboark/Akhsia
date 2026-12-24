@@ -186,11 +186,11 @@ mod imp {
             let inner = (width - 2 * GAP).max(1);
             let anchor = self.anchor.get();
             let anchored = |at: i32| self.slots.borrow().get(anchor.index).map(|slot| f64::from(slot.height.at(at)));
-            // Taken before the items are measured again, at the width they had.
-            let before = self.size.replace(Some((inner, height))).filter(|(before, _)| *before != inner).and_then(|(before, _)| anchored(before));
-            self.follow_font();
+            // Taken before the items are measured again, at the width and in the font they had.
+            let before = self.size.replace(Some((inner, height))).and_then(|(width, _)| Some((width, anchored(width)?)));
+            let refitted = self.follow_font() || before.is_some_and(|(width, _)| width != inner);
             self.measure_loaded(inner);
-            if let (Some(before), Some(now)) = (before, anchored(inner))
+            if let (Some((_, before)), Some(now)) = (before.filter(|_| refitted), anchored(inner))
                 && anchor.below > 0.0
             {
                 // The same text stays at the top, though it now is on another line of the item.
@@ -307,15 +307,18 @@ mod imp {
             tops.get(anchor.index).map_or(0.0, |top| f64::from(*top) + anchor.below).clamp(0.0, last)
         }
 
-        /// Notes when the font or its size changes, which makes the heights of all items out of date.
-        fn follow_font(&self) {
+        /// Notes when the font or its size changes, which makes the heights of all items out of date. Returns whether
+        /// it did.
+        fn follow_font(&self) -> bool {
             let line = self.obj().create_pango_layout(Some("X")).size().1;
             let before = self.line.replace(line);
-            if before > 0 && before != line {
+            let changed = before > 0 && before != line;
+            if changed {
                 for slot in self.slots.borrow_mut().iter_mut() {
                     slot.height.scale(f64::from(line) / f64::from(before));
                 }
             }
+            changed
         }
 
         fn measure_loaded(&self, inner: i32) {
@@ -709,6 +712,40 @@ mod tests {
         }
         shown.frames(3);
         assert!((shown.top_of(first) - top).abs() < 1.0, "new items below move nothing");
+        shown.window.close();
+    }
+
+    #[gtk::test]
+    fn what_is_read_stays_in_view_when_the_font_changes() {
+        // One item much taller than the view, among others, as a long answer is.
+        let shown = Shown::with(60);
+        let settings = gtk::Settings::default().unwrap();
+        let font = settings.gtk_font_name().unwrap();
+        let name = gtk::pango::FontDescription::from_string(&font);
+        let sized = |points: i32| {
+            let mut sized = name.clone();
+            sized.set_size(points * gtk::pango::SCALE);
+            sized.to_str().to_string()
+        };
+        settings.set_gtk_font_name(Some(&sized(10)));
+        shown.window.set_default_size(150, 500);
+        shown.frames(4);
+        shown.adjustment.set_value(shown.adjustment.upper() / 2.0);
+        shown.frames(3);
+        // How much of the item at the top is above the view.
+        let share = || {
+            let (index, top, tall) = shown.on_screen().into_iter().find(|(_, top, tall)| top + tall > 0.0).unwrap();
+            (index, -top / tall)
+        };
+        let (index, before) = share();
+        for points in [16, 7, 10] {
+            settings.set_gtk_font_name(Some(&sized(points)));
+            shown.frames(4);
+            let (now, after) = share();
+            assert!(now == index && (after - before).abs() < 0.05, "at {points} points {after} of item {now} is above the view, not {before} of {index}");
+            assert!(shown.is_filled(), "at {points} points");
+        }
+        settings.set_gtk_font_name(Some(&font));
         shown.window.close();
     }
 
