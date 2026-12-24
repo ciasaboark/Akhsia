@@ -1595,7 +1595,7 @@ fn iso_run_time(at: Option<i64>) -> String {
 fn relative_completion(at: i64) -> String {
     let elapsed = now().saturating_sub(at);
     if (0..60).contains(&elapsed) { "Just now".into() }
-    else if (60..3600).contains(&elapsed) { let minutes = elapsed / 60; format!("{minutes} minute{} ago", if minutes == 1 { "" } else { "s" }) }
+    else if let Some(ago) = crate::ui::assistant::times::minutes_ago(elapsed) { ago }
     else {
         let local = glib::DateTime::from_unix_utc(at).ok().and_then(|date| date.to_local().ok());
         let yesterday = glib::DateTime::now_local().ok().and_then(|date| date.add_days(-1).ok());

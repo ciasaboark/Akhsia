@@ -280,6 +280,32 @@ pub(crate) fn build(service: &AssistantService) -> adw::PreferencesPage {
     only_while_on(&enabled, &approvals);
     page.add(&approvals);
 
+    let chat = adw::PreferencesGroup::builder().title("Chat").build();
+    let timestamps = adw::SwitchRow::builder().title("Show timestamps").subtitle("When each message was written").active(preferences.show_timestamps).build();
+    timestamps.connect_active_notify({
+        let service = service.clone();
+        move |row| {
+            let on = row.is_active();
+            save(&service, move |preferences| preferences.show_timestamps = on);
+        }
+    });
+    let durations = adw::SwitchRow::builder()
+        .title("Show durations")
+        .subtitle("How long each response and tool took, and the turn as a whole")
+        .active(preferences.show_durations)
+        .build();
+    durations.connect_active_notify({
+        let service = service.clone();
+        move |row| {
+            let on = row.is_active();
+            save(&service, move |preferences| preferences.show_durations = on);
+        }
+    });
+    chat.add(&timestamps);
+    chat.add(&durations);
+    only_while_on(&enabled, &chat);
+    page.add(&chat);
+
     let limits = adw::PreferencesGroup::builder()
         .title("Limits")
         .description("At a limit the assistant stops and asks whether to continue.")
