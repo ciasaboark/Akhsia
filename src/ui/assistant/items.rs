@@ -28,10 +28,18 @@ pub(super) struct Actions {
     pub(super) revert: super::changes::Revert,
 }
 
+/// What the user did to an item that its widgets are not the place to keep, as they can be built again.
+#[derive(Clone, Default)]
+pub(super) struct Kept {
+    /// A tool call or an error that is shown in full.
+    open: Rc<std::cell::Cell<bool>>,
+    /// The item's button has been pressed, and works only once.
+    used: Rc<std::cell::Cell<bool>>,
+}
+
 enum Kind {
     Response { body: gtk::Box, blocks: Vec<Block>, text: Rc<std::cell::RefCell<String>> },
     Thinking(gtk::Label),
-    Tool { expanded: Rc<std::cell::Cell<bool>> },
     Other,
 }
 
@@ -44,6 +52,7 @@ pub(super) struct ItemView {
     /// How long the turn took that ended with it.
     turn: gtk::Label,
     kind: Kind,
+    kept: Kept,
 }
 
 /// A small line for times. It is not part of what is copied from the chat.
@@ -97,6 +106,8 @@ fn block_widget(block: &Block, actions: &Rc<Actions>) -> gtk::Widget {
         Block::Item { depth, marker, markup } => {
             let row = gtk::Box::builder().spacing(6).margin_start(4 + 16 * i32::try_from(*depth).unwrap_or(0)).build();
             let marker = label(marker);
+            // Beside a long text it would otherwise be made so narrow that "5." takes two lines.
+            marker.set_wrap(false);
             marker.set_valign(gtk::Align::Start);
             row.append(&marker);
             let text = markup_label(markup, actions);
@@ -283,27 +294,45 @@ fn tool_pill(call: &ToolCall, outcome: Option<&(CallStatus, String)>, approved: 
     if let Some(style) = style {
         pill.add_css_class(style);
     }
-    let close = gtk::Button::builder().icon_name("pan-up-symbolic").tooltip_text("Hide the call").valign(gtk::Align::Start).css_classes(["flat", "ai-copy"]).build();
-    let card = tool_card(call, outcome, approved, advice, &close);
-    // The pill gives way to the card, and comes back when the card is closed.
-    let show: Rc<dyn Fn(bool)> = {
-        let (pill, card, expanded) = (pill.downgrade(), card.downgrade(), expanded.clone());
-        Rc::new(move |open| {
-            expanded.set(open);
-            if let (Some(pill), Some(card)) = (pill.upgrade(), card.upgrade()) {
-                pill.set_visible(!open);
-                card.set_visible(open);
-            }
-        })
-    };
-    show(expanded.get());
-    pill.connect_clicked({
-        let show = show.clone();
-        move |_| show(true)
-    });
-    close.connect_clicked(move |_| show(false));
     column.append(&pill);
-    column.append(&card);
+    // The pill gives way to the card, and comes back when the card is closed. The card is built when it is first
+    // opened: most never are, and one takes many more widgets than the pill.
+    let build = {
+        let (call, outcome, advice) = (call.clone(), outcome.cloned(), advice.to_owned());
+        let (column, pill, expanded) = (column.downgrade(), pill.downgrade(), expanded.clone());
+        move || {
+            let close = gtk::Button::builder().icon_name("pan-up-symbolic").tooltip_text("Hide the call").valign(gtk::Align::Start).css_classes(["flat", "ai-copy"]).build();
+            let card = tool_card(&call, outcome.as_ref(), approved, &advice, &close);
+            close.connect_clicked({
+                let (card, pill, expanded) = (card.downgrade(), pill.clone(), expanded.clone());
+                move |_| {
+                    expanded.set(false);
+                    if let (Some(card), Some(pill)) = (card.upgrade(), pill.upgrade()) {
+                        card.set_visible(false);
+                        pill.set_visible(true);
+                    }
+                }
+            });
+            if let Some(column) = column.upgrade() {
+                column.append(&card);
+            }
+        }
+    };
+    let open = {
+        let (column, expanded) = (column.downgrade(), expanded.clone());
+        move |pill: &gtk::Button| {
+            expanded.set(true);
+            match column.upgrade().and_then(|column| column.last_child()).filter(|last| last != pill) {
+                Some(card) => card.set_visible(true),
+                None => build(),
+            }
+            pill.set_visible(false);
+        }
+    };
+    if expanded.get() {
+        open(&pill);
+    }
+    pill.connect_clicked(open);
     column
 }
 
@@ -314,7 +343,7 @@ fn clear(widget: &gtk::Box) {
 }
 
 /// Fills a widget with an item that is built afresh each time it changes.
-fn fill(widget: &gtk::Box, item: &Item, expanded: &Rc<std::cell::Cell<bool>>, actions: &Rc<Actions>) {
+fn fill(widget: &gtk::Box, item: &Item, kept: &Kept, actions: &Rc<Actions>) {
     clear(widget);
     match item {
         Item::User(text) => {
@@ -324,7 +353,7 @@ fn fill(widget: &gtk::Box, item: &Item, expanded: &Rc<std::cell::Cell<bool>>, ac
             text.set_margin_start(32);
             widget.append(&text);
         }
-        Item::Tool { call, outcome, approved, advice } => widget.append(&tool_pill(call, outcome.as_ref(), *approved, advice, expanded)),
+        Item::Tool { call, outcome, approved, advice } => widget.append(&tool_pill(call, outcome.as_ref(), *approved, advice, &kept.open)),
         Item::Approval { call, preview, state } => {
             let (actions, id) = (actions.clone(), call.id.clone());
             let extra = (actions.offer)(&id);
@@ -345,15 +374,17 @@ fn fill(widget: &gtk::Box, item: &Item, expanded: &Rc<std::cell::Cell<bool>>, ac
         }
         Item::Error { short, full } => {
             let column = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).css_classes(["ai-error"]).build();
-            let message = label(short);
+            let words = |open: bool| if open { "Show less" } else { "Show more" };
+            let message = label(if kept.open.get() { full } else { short });
             column.append(&message);
             if full != short {
-                let more = gtk::Button::builder().label("Show more").halign(gtk::Align::Start).css_classes(["flat"]).build();
-                let (short, full) = (short.clone(), full.clone());
+                let more = gtk::Button::builder().label(words(kept.open.get())).halign(gtk::Align::Start).css_classes(["flat"]).build();
+                let (short, full, kept) = (short.clone(), full.clone(), kept.open.clone());
                 more.connect_clicked(move |button| {
-                    let showing = button.label().is_some_and(|label| label == "Show less");
-                    message.set_text(if showing { &short } else { &full });
-                    button.set_label(if showing { "Show more" } else { "Show less" });
+                    let open = !kept.get();
+                    kept.set(open);
+                    message.set_text(if open { &full } else { &short });
+                    button.set_label(words(open));
                 });
                 column.append(&more);
             }
@@ -362,9 +393,10 @@ fn fill(widget: &gtk::Box, item: &Item, expanded: &Rc<std::cell::Cell<bool>>, ac
         Item::Continue(reason) => {
             let column = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).css_classes(["ai-warning"]).build();
             column.append(&label(reason));
-            let button = gtk::Button::builder().label("Continue").halign(gtk::Align::Start).build();
-            let actions = actions.clone();
+            let button = gtk::Button::builder().label("Continue").halign(gtk::Align::Start).sensitive(!kept.used.get()).build();
+            let (actions, used) = (actions.clone(), kept.used.clone());
             button.connect_clicked(move |button| {
+                used.set(true);
                 button.set_sensitive(false);
                 let actions = actions.clone();
                 glib::idle_add_local_once(move || (actions.continue_turn)());
@@ -378,7 +410,7 @@ fn fill(widget: &gtk::Box, item: &Item, expanded: &Rc<std::cell::Cell<bool>>, ac
 }
 
 impl ItemView {
-    pub(super) fn new(item: &Item, actions: &Rc<Actions>) -> Self {
+    pub(super) fn new(item: &Item, kept: &Kept, actions: &Rc<Actions>) -> Self {
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 4);
         let content = gtk::Box::new(gtk::Orientation::Vertical, 4);
         let (time, turn) = (time_label(), time_label());
@@ -408,7 +440,6 @@ impl ItemView {
                 content.append(&text);
                 Kind::Thinking(text)
             }
-            Item::Tool { .. } => Kind::Tool { expanded: Rc::default() },
             _ => Kind::Other,
         };
         if time.parent().is_none() {
@@ -418,7 +449,7 @@ impl ItemView {
             time.set_halign(gtk::Align::End);
         }
         widget.append(&turn);
-        let mut view = Self { widget, content, time, turn, kind };
+        let mut view = Self { widget, content, time, turn, kind, kept: kept.clone() };
         view.update(item, actions);
         view
     }
@@ -437,8 +468,7 @@ impl ItemView {
                 show_blocks(body, blocks, markdown::parse(markdown), actions);
             }
             (Kind::Thinking(label), Item::Thinking(thinking)) => label.set_text(thinking),
-            (Kind::Tool { expanded }, item) => fill(&self.content, item, expanded, actions),
-            (_, item) => fill(&self.content, item, &Rc::default(), actions),
+            (_, item) => fill(&self.content, item, &self.kept, actions),
         }
     }
 }
@@ -466,16 +496,53 @@ mod tests {
         let outcome = (CallStatus::Denied, String::from("The user denied this request."));
         let column = tool_pill(&call, Some(&outcome), None, "Do not call edit_query again.", &expanded);
         let pill = column.first_child().and_downcast::<gtk::Button>().unwrap();
-        let card = column.last_child().unwrap();
-        assert!(pill.is_visible() && !card.is_visible() && pill.has_css_class("rejected") && card.has_css_class("rejected"));
+        assert!(pill.is_visible() && pill.has_css_class("rejected") && pill.next_sibling().is_none(), "the card is not built until it is opened");
         pill.emit_clicked();
-        assert!(expanded.get() && !pill.is_visible() && card.is_visible());
+        let card = column.last_child().unwrap();
+        assert!(expanded.get() && !pill.is_visible() && card.is_visible() && card.has_css_class("rejected"));
         let mut labels = Vec::<gtk::Label>::new();
         all(&card, &mut labels);
         let texts: Vec<String> = labels.iter().filter(|label| label.is_selectable()).map(|label| label.text().to_string()).collect();
         for wanted in ["Tool: edit_query", "Status: Denied by user", "Arguments", "Result", "The user denied this request.", "Instructions to the model", "Do not call edit_query again."] {
             assert!(texts.iter().any(|text| text == wanted), "{wanted}: {texts:?}");
         }
+        let mut buttons = Vec::<gtk::Button>::new();
+        all(&card, &mut buttons);
+        let close = buttons.iter().find(|button| button.tooltip_text().is_some_and(|text| text == "Hide the call")).unwrap();
+        close.emit_clicked();
+        assert!(!expanded.get() && pill.is_visible() && !card.is_visible());
+        pill.emit_clicked();
+        assert!(card.is_visible() && card.next_sibling().is_none(), "the same card is shown again");
+        // Built again, as after a change to the call, it is still open.
+        let again = tool_pill(&call, Some(&outcome), None, "", &expanded);
+        assert!(!again.first_child().unwrap().is_visible() && again.last_child().unwrap().has_css_class("ai-tool-card"));
+    }
+
+    #[gtk::test]
+    fn what_the_user_did_to_an_item_outlasts_its_widgets() {
+        adw::init().unwrap();
+        let actions = Rc::new(Actions {
+            decide: Rc::new(|_, _| {}),
+            offer: Rc::new(|_| approval_card::Extra::Nothing),
+            continue_turn: Rc::new(|| {}),
+            open_link: Rc::new(|_| {}),
+            revert: Rc::new(|_| {}),
+        });
+        let button = |view: &ItemView| {
+            let mut buttons = Vec::<gtk::Button>::new();
+            all(view.widget.upcast_ref(), &mut buttons);
+            buttons.remove(0)
+        };
+        let (error, kept) = (Item::Error { short: "Short".into(), full: "In full".into() }, Kept::default());
+        button(&ItemView::new(&error, &kept, &actions)).emit_clicked();
+        let again = ItemView::new(&error, &kept, &actions);
+        assert_eq!(button(&again).label().unwrap(), "Show less");
+        let mut labels = Vec::<gtk::Label>::new();
+        all(again.widget.upcast_ref(), &mut labels);
+        assert!(labels.iter().any(|label| label.text() == "In full"));
+        let (limit, kept) = (Item::Continue("A limit was reached.".into()), Kept::default());
+        button(&ItemView::new(&limit, &kept, &actions)).emit_clicked();
+        assert!(!button(&ItemView::new(&limit, &kept, &actions)).is_sensitive(), "it can be continued only once");
     }
 
     #[test]

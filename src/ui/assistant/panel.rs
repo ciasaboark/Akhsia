@@ -1,6 +1,7 @@
 //! The chat sidebar: the conversation, what the assistant is doing, and where the user writes.
 
 use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -9,8 +10,9 @@ use akhsia_ai::model::ReasoningLevel;
 use relm4::gtk;
 use relm4::gtk::{gdk, gio, glib, pango};
 
+use super::chat_view::ChatView;
 use super::completion;
-use super::items::{Actions, ItemView};
+use super::items::{Actions, ItemView, Kept};
 use super::times::{self, Showing};
 use super::approval_card::Extra;
 use super::gate_strip::GateStrip;
@@ -157,7 +159,7 @@ struct Widgets {
     attach: gtk::Button,
     /// The images attached to the message being written, above the text.
     staged: gtk::Box,
-    items: gtk::Box,
+    items: ChatView,
     scrolled: gtk::ScrolledWindow,
     /// The control at the bottom of the conversation, shown while messages the user has not seen are below the view.
     jump: gtk::Revealer,
@@ -197,7 +199,13 @@ struct Widgets {
 struct Panel {
     session: ChatSession,
     widgets: Widgets,
-    views: RefCell<Vec<ItemView>>,
+    /// The items near the view, which are the only ones with widgets.
+    views: RefCell<BTreeMap<usize, ItemView>>,
+    /// What the user did to each item, which outlasts its widgets.
+    kept: RefCell<Vec<Kept>>,
+    /// The items whose text has grown since it was last shown, and what shows it.
+    grown: RefCell<BTreeSet<usize>>,
+    grown_due: RefCell<Option<glib::SourceId>>,
     /// Which times the user wants to see.
     showing: Cell<Showing>,
     /// Runs when a time shown in the chat reads differently next. Only while the chat is on screen.
@@ -230,9 +238,12 @@ impl Panel {
         let (showing, now) = (self.showing.get(), self.session.now());
         let item = self.session.times(index).and_then(|item| times::item(&item, showing, now));
         let turn = self.session.turn_ended_at(index).filter(|_| showing.durations).map(times::turn);
-        if let Some(view) = self.views.borrow().get(index) {
+        if let Some(view) = self.views.borrow().get(&index) {
             view.show_times(item.as_ref(), turn.as_deref());
         }
+        // A response shows its own time beside its button, on a line that is always there.
+        let own = item.is_some() && !self.session.is_response(index);
+        self.widgets.items.set_lines(index, i32::from(own) + i32::from(turn.is_some()));
     }
 
     /// Brings every time in the chat up to date, and keeps them so while the chat is on screen.
@@ -314,6 +325,7 @@ impl Panel {
     /// Records whether the view is at the end. Being at the end has seen everything, so the control goes.
     fn set_following(&self, following: bool) {
         self.follow.set(following);
+        self.widgets.items.stay_at_end(following);
         if following {
             self.unseen.set(None);
             self.widgets.jump.set_reveal_child(false);
@@ -336,10 +348,44 @@ impl Panel {
         self.widgets.jump.set_reveal_child(true);
     }
 
+    /// Shows text that has grown a little later, together with what arrives until then. Text comes in many small
+    /// pieces, and each time it is shown all of it is read and laid out again.
+    fn show_grown_soon(self: &Rc<Self>, index: usize) {
+        self.grown.borrow_mut().insert(index);
+        if self.grown_due.borrow().is_some() {
+            return;
+        }
+        let panel = Rc::downgrade(self);
+        let due = glib::timeout_add_local_once(GROWN_EVERY, move || {
+            if let Some(panel) = panel.upgrade() {
+                panel.grown_due.borrow_mut().take();
+                panel.show_grown();
+            }
+        });
+        *self.grown_due.borrow_mut() = Some(due);
+    }
+
+    fn show_grown(self: &Rc<Self>) {
+        if let Some(due) = self.grown_due.borrow_mut().take() {
+            due.remove();
+        }
+        for index in std::mem::take(&mut *self.grown.borrow_mut()) {
+            self.show_item(crate::assistant::transcript::Change::Updated(index));
+            self.show_item_times(index);
+        }
+    }
+
     fn update(self: &Rc<Self>, update: &Update) {
         match update {
             Update::Transcript(change) => {
                 use crate::assistant::transcript::Change;
+                if let Change::Updated(index) = *change
+                    && self.session.grows(index)
+                {
+                    self.show_grown_soon(index);
+                    return;
+                }
+                self.show_grown();
                 self.show_item(*change);
                 match *change {
                     Change::Updated(index) => self.show_item_times(index),
@@ -356,15 +402,18 @@ impl Panel {
             Update::Cleared => {
                 self.staged.borrow_mut().clear();
                 self.empty_staged_row();
+                self.grown.borrow_mut().clear();
+                self.show_grown();
+                self.widgets.items.clear();
                 self.views.borrow_mut().clear();
-                while let Some(child) = self.widgets.items.first_child() {
-                    self.widgets.items.remove(&child);
-                }
+                self.kept.borrow_mut().clear();
                 self.set_following(true);
                 self.show_empty();
                 self.show_times();
             }
             Update::Activity => {
+                // Among others when a turn ends, which must not leave the end of its text waiting.
+                self.show_grown();
                 self.show_activity();
                 self.show_times();
             }
@@ -380,7 +429,6 @@ impl Panel {
 
     fn show_item(self: &Rc<Self>, change: crate::assistant::transcript::Change) {
         use crate::assistant::transcript::Change;
-        let Some(actions) = self.actions.borrow().clone() else { return };
         match change {
             Change::Added(index) => {
                 let Some(item) = self.session.item(index) else { return };
@@ -391,35 +439,40 @@ impl Panel {
                     // Something new arrived below what the user is reading.
                     self.show_jump(unseen_of(&item));
                 }
-                let view = ItemView::new(&item, &actions);
-                self.widgets.items.append(&view.widget);
-                self.views.borrow_mut().push(view);
-                // A new item that is posted while the view is at the end is brought into view once it has been laid out.
-                if self.follow.get() {
-                    let panel = Rc::downgrade(self);
-                    glib::idle_add_local_once(move || {
-                        if let Some(panel) = panel.upgrade()
-                            && panel.follow.get()
-                        {
-                            panel.scroll_to_end();
-                        }
-                    });
-                }
+                self.kept.borrow_mut().push(Kept::default());
+                self.widgets.items.add();
                 self.show_empty();
             }
             Change::Updated(index) => {
-                let Some(item) = self.session.item(index) else { return };
-                if let Some(view) = self.views.borrow_mut().get_mut(index) {
+                // One that is not loaded is built from the item's newest form when it is.
+                if let Some(view) = self.views.borrow_mut().get_mut(&index)
+                    && let (Some(item), Some(actions)) = (self.session.item(index), self.actions.borrow().clone())
+                {
                     view.update(&item, &actions);
                 }
             }
         }
     }
 
+    /// Builds the widget of an item that comes near the view.
+    fn build_item(&self, index: usize) -> gtk::Widget {
+        let (item, kept, actions) = (self.session.item(index), self.kept.borrow().get(index).cloned(), self.actions.borrow().clone());
+        let (Some(item), Some(kept), Some(actions)) = (item, kept, actions) else {
+            return gtk::Box::new(gtk::Orientation::Vertical, 0).upcast();
+        };
+        let view = ItemView::new(&item, &kept, &actions);
+        let widget = view.widget.clone().upcast();
+        let (showing, now) = (self.showing.get(), self.session.now());
+        let item = self.session.times(index).and_then(|item| times::item(&item, showing, now));
+        let turn = self.session.turn_ended_at(index).filter(|_| showing.durations).map(times::turn);
+        view.show_times(item.as_ref(), turn.as_deref());
+        self.views.borrow_mut().insert(index, view);
+        widget
+    }
+
     fn show_empty(&self) {
         let empty = self.session.item_count() == 0;
         self.widgets.empty.set_visible(empty);
-        self.widgets.items.set_visible(!empty);
         self.widgets.set_up.set_visible(self.choices.borrow().connections.is_empty());
     }
 
@@ -1181,6 +1234,9 @@ fn jump_to_latest() -> (gtk::Revealer, gtk::Button) {
 /// How far from the end the view can be and still count as being at the end, in pixels.
 const AT_END_PX: f64 = 4.0;
 
+/// How often text that is arriving is shown.
+const GROWN_EVERY: std::time::Duration = std::time::Duration::from_millis(50);
+
 /// How tall the fade behind the control is. It starts clear a little above the control and is strongest at the bottom.
 const JUMP_FADE_HEIGHT: i32 = 72;
 
@@ -1407,7 +1463,6 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
     let set_up = gtk::Button::builder().label("Add a Provider").halign(gtk::Align::Center).css_classes(["suggested-action", "pill"]).build();
     empty.append(&set_up);
 
-    let items = gtk::Box::new(gtk::Orientation::Vertical, 12);
     let dots = typing_dots();
     let status = gtk::Label::builder().ellipsize(pango::EllipsizeMode::End).css_classes(["ai-pill"]).build();
     let progress = gtk::Box::builder().spacing(8).visible(false).build();
@@ -1415,13 +1470,8 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
     progress.append(&status);
     let elapsed = gtk::Label::builder().visible(false).ellipsize(pango::EllipsizeMode::End).css_classes(["dim-label", "caption", "numeric", "ai-time"]).build();
     progress.append(&elapsed);
-    let conversation = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).margin_top(12).margin_bottom(12).margin_start(12).margin_end(12).build();
-    conversation.append(&empty);
-    conversation.append(&items);
-    conversation.append(&progress);
-    // Clicking into a long text to select some of it must not move the chat.
-    let viewport = gtk::Viewport::builder().child(&conversation).scroll_to_focus(false).build();
-    let scrolled = gtk::ScrolledWindow::builder().child(&viewport).vexpand(true).hscrollbar_policy(gtk::PolicyType::Never).build();
+    let items = ChatView::new(&empty, &progress);
+    let scrolled = gtk::ScrolledWindow::builder().child(&items).vexpand(true).hscrollbar_policy(gtk::PolicyType::Never).build();
 
     let ChooserRow { row: choosers, attach, connection, model, reasoning, overflow, all, without_reasoning } = chooser_row();
 
@@ -1532,6 +1582,9 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
         session: session.clone(),
         widgets: Widgets { gates, attach: attach.clone(), staged: staged.clone(), items, scrolled: scrolled.clone(), jump: jump.clone(), jump_button: jump_button.clone(), empty, set_up: set_up.clone(), progress, dots, status, elapsed, connection, model: model.clone(), reasoning: reasoning.clone(), overflow, input: input.clone(), choice_box: choice_box.clone(), choice_list: choice_list.clone(), choice_scroll: choice_scroll.clone(), choice_layer: choice_layer.clone(), composer: writing.clone(), send: send.clone(), send_shown, stop_shown, hint, hint_shown, focus: focus.clone(), queued, queued_heading, queued_text },
         views: RefCell::default(),
+        kept: RefCell::default(),
+        grown: RefCell::default(),
+        grown_due: RefCell::default(),
         showing: Cell::default(),
         times_due: RefCell::default(),
         counting: RefCell::default(),
@@ -1573,6 +1626,23 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
         },
     }));
 
+    panel.widgets.items.set_items(
+        {
+            let panel = Rc::downgrade(&panel);
+            move |index| match panel.upgrade() {
+                Some(panel) => panel.build_item(index),
+                None => gtk::Box::new(gtk::Orientation::Vertical, 0).upcast(),
+            }
+        },
+        {
+            let panel = Rc::downgrade(&panel);
+            move |index| {
+                if let Some(panel) = panel.upgrade() {
+                    panel.views.borrow_mut().remove(&index);
+                }
+            }
+        },
+    );
     let adjustment = scrolled.vadjustment();
     adjustment.connect_value_changed({
         let panel = Rc::downgrade(&panel);
@@ -1582,26 +1652,6 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
             }
         }
     });
-    adjustment.connect_changed({
-        let panel = Rc::downgrade(&panel);
-        move |_| {
-            // Any change of size while the view is at the end keeps it there, including a request for approval that is
-            // waiting: that request is what the user has to see. The view is moved once the size has been laid out.
-            if let Some(panel) = panel.upgrade()
-                && panel.follow.get()
-            {
-                let panel = Rc::downgrade(&panel);
-                glib::idle_add_local_once(move || {
-                    if let Some(panel) = panel.upgrade()
-                        && panel.follow.get()
-                    {
-                        panel.scroll_to_end();
-                    }
-                });
-            }
-        }
-    });
-
     jump_button.connect_clicked({
         let panel = Rc::downgrade(&panel);
         move |_| {
@@ -2169,6 +2219,44 @@ mod tests {
         let control = first_where::<gtk::Button>(&panel, &|button| button.has_css_class("ai-jump")).unwrap();
         let reveal = control.ancestor(gtk::Revealer::static_type()).and_downcast::<gtk::Revealer>().unwrap();
         (fixture, panel, window, control, reveal)
+    }
+
+    #[gtk::test]
+    fn a_call_that_was_opened_is_still_open_after_scrolling_away_and_back() {
+        adw::init().unwrap();
+        let long = "A reply long enough to take up several lines of the conversation, so that there is something to scroll past. ".repeat(6);
+        let mut steps = vec![Step::calls(&[("list_connections", serde_json::json!({}))])];
+        steps.extend((0..12).map(|_| Step::text(&long)));
+        let fixture = Fixture::scripted(glib::MainContext::default(), steps);
+        fixture.session.service().update_preferences(|preferences| preferences.show_durations = true).unwrap();
+        let panel = build(fixture.session.clone(), Rc::new(|| {}), Rc::new(|| {}), crate::ui::assistant::dock::AttachFolder::none(), &super::Chrome::new());
+        let window = gtk::Window::new();
+        window.set_child(Some(&panel));
+        window.set_default_size(super::super::dock::OPEN_WIDTH, 500);
+        window.present();
+        let card = || first_where::<gtk::Box>(&panel, &|found| found.has_css_class("ai-tool-card"));
+        assert!(fixture.session.send("What is open?"));
+        fixture.rest();
+        settle();
+        first_where::<gtk::Button>(&panel, &|button| button.has_css_class("ai-tool-pill")).expect("the call").emit_clicked();
+        settle();
+        assert!(card().is_some_and(|card| card.is_visible()));
+        for number in 2..=12 {
+            assert!(fixture.session.send(&format!("Message {number}")));
+            fixture.rest();
+        }
+        settle();
+        assert!(card().is_none(), "its widgets are gone while it is far from the view");
+        let adjustment = first_where::<gtk::ScrolledWindow>(&panel, &|_| true).unwrap().vadjustment();
+        adjustment.set_value(0.0);
+        settle();
+        assert!(card().is_some_and(|card| card.is_visible()), "it is open as it was left");
+        assert!(shown::<gtk::Label>(&panel).iter().any(|label| label.text() == "What is open?"));
+        // A new conversation leaves nothing of it.
+        fixture.session.new_conversation();
+        settle();
+        assert!(card().is_none() && shown::<gtk::Label>(&panel).iter().any(|label| label.text() == "How can I help?"));
+        window.close();
     }
 
     #[gtk::test]

@@ -3,6 +3,7 @@
 mod approval_card;
 mod audit_window;
 mod changes;
+mod chat_view;
 mod completion;
 mod connection_draft;
 mod connection_window;
@@ -10,6 +11,7 @@ mod diff;
 mod drop_veil;
 pub(crate) mod dock;
 mod gate_strip;
+mod heights;
 mod tag_flow;
 
 /// Marks the focused widget as one that Escape is meant for, so that the main window leaves it the key.

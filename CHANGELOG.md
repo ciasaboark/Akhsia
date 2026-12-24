@@ -23,6 +23,8 @@ What has changed in each version of Akhsia.
 - Added an option to show how long the AI assistant's responses, tool calls and whole turns took.
 - Added an "Inspect database" permission that lets the AI assistant read a database's tables and columns for 2 minutes without asking each time.
 - The AI assistant can now see the types of columns, and tell tables from views, in SQLite databases.
+- Long conversations with the AI assistant now use less memory and stay responsive.
+- Fixed a bug where a number in a list could be split over two lines in the AI assistant's chat.
 
 ## 1.0.2
 
