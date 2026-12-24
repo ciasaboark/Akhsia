@@ -21,6 +21,8 @@ What has changed in each version of Akhsia.
 - Fixed a bug where a report could reopen on the wrong page set when several reports had been open.
 - Added an option to show when each message in the AI assistant's chat was written.
 - Added an option to show how long the AI assistant's responses, tool calls and whole turns took.
+- Added an "Inspect database" permission that lets the AI assistant read a database's tables and columns for 2 minutes without asking each time.
+- The AI assistant can now see the types of columns, and tell tables from views, in SQLite databases.
 
 ## 1.0.2
 

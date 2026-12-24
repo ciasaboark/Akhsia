@@ -767,7 +767,7 @@ fn every_tool_of_the_design_exists() {
 const GATED: [(&str, Option<Gate>); 38] = [
     ("add_attached_image", Some(Gate::PageLayout)),
     ("add_widgets", Some(Gate::PageLayout)),
-    ("browse_database_schema", None),
+    ("browse_database_schema", Some(Gate::InspectDatabase)),
     ("create_connection", None),
     ("create_job", None),
     ("create_page_set", Some(Gate::PageLayout)),
@@ -841,6 +841,7 @@ fn every_tool_that_asks_has_been_given_its_gate_or_none() {
         ("run_report", Thing::Report(1)),
         ("edit_template", Thing::Template("t1".into())),
         ("test_connection", Thing::Connection(1)),
+        ("browse_database_schema", Thing::Connection(1)),
         ("get_job", Thing::Job("j1".into())),
     ] {
         assert_eq!(offered(&bench, tool, &input).unwrap().subjects.iter().map(|subject| subject.thing.clone()).collect::<Vec<_>>(), [thing], "{tool}");
@@ -895,6 +896,26 @@ fn a_connection_that_allows_writes_is_never_run_or_tested_through_a_gate() {
         assert_eq!(offered(&bench, tool, &input), None, "{tool}");
         assert_eq!(permissions::subject(&bench.app, held.gate, &held.subjects[0].thing).ok(), None, "{tool}: an open gate closes");
     }
+}
+
+#[test]
+fn a_database_is_inspected_through_a_gate_only_while_its_connection_stays_the_same() {
+    let (mut bench, input) = permitting();
+    let still_open = |bench: &Bench, held: &Permission| {
+        permissions::subject(&bench.app, held.gate, &held.subjects[0].thing).is_ok_and(|now| now.state == held.subjects[0].state)
+    };
+    // Reading the structure writes nothing, so a connection that allows writes can be remembered as well.
+    bench.app.state.connection_profiles[0].allow_writes = true;
+    let held = offered(&bench, "browse_database_schema", &input).unwrap();
+    // Which tables are asked for makes no difference.
+    let some = offered(&bench, "browse_database_schema", &json!({"name": "Warehouse", "tables": ["orders"]})).unwrap();
+    assert!(held.same_as(&some) && still_open(&bench, &held));
+    bench.app.state.connection_profiles[0].schemas_fetched = true;
+    assert!(still_open(&bench, &held), "finding its schemas is no change");
+    bench.app.state.connection_profiles[0].description = Some("moved".into());
+    assert!(!still_open(&bench, &held));
+    bench.app.state.connection_profiles.clear();
+    assert!(!still_open(&bench, &held));
 }
 
 #[test]

@@ -80,24 +80,26 @@ anything.
 |---|---|---|---|
 | Page layout | Creating and changing page sets; adding, changing and deleting widgets | one report | 10 |
 | Report edits | Report details; adding, changing and deleting prompts; deleting queries and page sets | one report | 5 |
-| Data summaries | Summaries of query results | one report | 5 |
+| View data | Reading query results, and pictures of pages with their data | one report | 2 |
 | Test connection | Testing it | one connection | 5 |
+| Inspect database | Reading the names and types of its tables and columns, but no rows | one connection | 2 |
 | Read job | Reading it | one scheduled job | 5 |
 | Read settings | Reading them | the settings you were shown | 5 |
 | Query edits | Adding and changing queries | one report | 3 |
 | Template edits | Changing it | one template | 3 |
 | Run report | Running it as it is, or after query edits you allow the assistant to make | one report | 2 |
 
-Everything else always asks, among it reading a connection or a database's structure, reading rows of data or a
-picture of a page, any change to a connection, job or setting, deleting a template, saving and exporting. So do a query
-that uses another connection than its report, and running or testing through a connection that allows writes. When
-creating a report, **Create and Allow Edits** also opens Page layout and Report edits for the new report.
+Everything else always asks, among it reading a connection's settings, any change to a connection, job or setting,
+deleting a template, saving and exporting. So do a query that uses another connection than its report, and running or
+testing through a connection that allows writes. When creating a report, **Create and Allow Edits** also opens Page
+layout and Report edits for the new report.
 
 Open permissions are listed under **Permissions**, between the sidebar's header and the chat, each counting down. Using
 one does not extend it, its **×** closes it, and **Revoke All** closes every one. A wider sidebar puts them side by side
-where each can still be read in full. They also close when you stop a response, start a new conversation, choose another provider or model, switch the
-option or the assistant off, or quit; when what they are about is closed or deleted; and, for Run report and Test
-connection, when what would run or connect changes. When one ends early because of such a change, the chat says why.
+where each can still be read in full. They also close when you stop a response, start a new conversation, choose another
+provider or model, switch the option or the assistant off, or quit; when what they are about is closed or deleted; and,
+for Run report, Test connection and Inspect database, when what would run or connect changes. When one ends early
+because of such a change, the chat says why.
 
 **Run report** stays open when the assistant adds or changes a query and you allowed that, on its request or through
 **Query edits**. It still ends two minutes after you gave it. Any other change ends it: a change you make yourself, even if
