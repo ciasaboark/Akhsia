@@ -7374,7 +7374,12 @@ fn install_accelerator_action(
     command: ShellCommand,
 ) -> gio::SimpleAction {
     let action = gio::SimpleAction::new(action_name, None);
+    let copies = matches!(command, ShellCommand::Copy | ShellCommand::CopyWithFormatting);
     action.connect_activate(move |_, _| {
+        // The shortcut comes here before the widget with the keyboard hears of it, and would copy from the report.
+        if copies && crate::ui::assistant::copied_in_chat() {
+            return;
+        }
         input_sender.emit(AppInput::Command(command.clone()));
     });
     application.add_action(&action);

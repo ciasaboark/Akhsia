@@ -16,6 +16,7 @@ use crate::assistant::session::Reply;
 /// Answers the request for approval of a call.
 type Decide = Rc<dyn Fn(&str, Reply)>;
 use super::markdown::{self, Block};
+use super::selecting::{self, Piece};
 use crate::assistant::transcript::{Item, NoticeKind};
 
 /// What the items can ask for.
@@ -77,12 +78,58 @@ fn copy_button(tooltip: &str, text: impl Fn() -> String + 'static) -> gtk::Butto
         .halign(gtk::Align::End)
         .css_classes(["flat", "ai-copy"])
         .build();
-    button.connect_clicked(move |button| button.clipboard().set_text(&text()));
+    button.connect_clicked(move |button| {
+        let text = text();
+        button.clipboard().set_text(&text);
+        selecting::tell_copied(button, &text);
+    });
     button
 }
 
+/// A label with text of the conversation, which can be selected together with that of others.
+fn text_label(text: &str) -> gtk::Label {
+    let label = label(text);
+    label.add_css_class(selecting::TEXT);
+    label
+}
+
+/// The texts of an item as they are shown, one for each of its labels made by `text_label`, in the same order.
+pub(super) fn pieces(item: &Item, kept: &Kept) -> Vec<Piece> {
+    match item {
+        Item::User(text) | Item::Thinking(text) | Item::Notice { text, .. } | Item::Continue(text) => vec![Piece::plain(text)],
+        Item::Error { short, full } => vec![Piece::plain(if kept.open.get() { full } else { short })],
+        Item::Response(markdown) => markdown::parse(markdown).iter().filter_map(piece).collect(),
+        // Cards for something the user can do or look into, not part of what was said.
+        Item::Tool { .. } | Item::Approval { .. } | Item::Changes(_) => Vec::new(),
+    }
+}
+
+/// Markup without its links, which labels know and Pango does not. What is written in it cannot be taken for one, as its
+/// angle brackets are escaped.
+fn without_links(markup: &str) -> String {
+    let mut parts = markup.split("<a ");
+    let mut left = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        left.push_str(part.split_once('>').map_or("", |(_, text)| text));
+    }
+    left.replace("</a>", "")
+}
+
+fn piece(block: &Block) -> Option<Piece> {
+    let shown = |markup: &str| {
+        let markup = without_links(markup);
+        pango::parse_markup(&markup, '\0').map_or_else(|_| markup.clone(), |(_, text, _)| text.to_string())
+    };
+    match block {
+        Block::Text(markup) | Block::Quote(markup) | Block::Heading { markup, .. } => Some(Piece::plain(shown(markup))),
+        Block::Item { depth, marker, markup } => Some(Piece { marker: format!("{}{marker} ", "    ".repeat(*depth)), text: shown(markup) }),
+        Block::Code { code: text, .. } | Block::Table(text) => Some(Piece::plain(text)),
+        Block::Rule => None,
+    }
+}
+
 fn markup_label(markup: &str, actions: &Rc<Actions>) -> gtk::Label {
-    let label = label("");
+    let label = text_label("");
     label.set_markup(markup);
     let actions = actions.clone();
     label.connect_activate_link(move |_, target| {
@@ -108,6 +155,9 @@ fn block_widget(block: &Block, actions: &Rc<Actions>) -> gtk::Widget {
             let marker = label(marker);
             // Beside a long text it would otherwise be made so narrow that "5." takes two lines.
             marker.set_wrap(false);
+            // Selected with its text, by the chat.
+            marker.set_selectable(false);
+            marker.add_css_class(selecting::MARKER);
             marker.set_valign(gtk::Align::Start);
             row.append(&marker);
             let text = markup_label(markup, actions);
@@ -124,6 +174,7 @@ fn block_widget(block: &Block, actions: &Rc<Actions>) -> gtk::Widget {
             let column = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["ai-code"]).build();
             let header = gtk::Box::new(gtk::Orientation::Horizontal, 6);
             let name = label(language);
+            name.set_selectable(false);
             name.set_hexpand(true);
             name.add_css_class("caption");
             name.add_css_class("dim-label");
@@ -131,13 +182,13 @@ fn block_widget(block: &Block, actions: &Rc<Actions>) -> gtk::Widget {
             let copied = code.clone();
             header.append(&copy_button("Copy code", move || copied.clone()));
             column.append(&header);
-            let text = label(code);
+            let text = text_label(code);
             text.add_css_class("monospace");
             column.append(&text);
             column.upcast()
         }
         Block::Table(table) => {
-            let text = gtk::Label::builder().label(table).xalign(0.0).selectable(true).css_classes(["monospace"]).build();
+            let text = gtk::Label::builder().label(table).xalign(0.0).selectable(true).css_classes(["monospace", selecting::TEXT]).build();
             keep_unselected(&text);
             gtk::ScrolledWindow::builder()
                 .child(&text)
@@ -347,7 +398,7 @@ fn fill(widget: &gtk::Box, item: &Item, kept: &Kept, actions: &Rc<Actions>) {
     clear(widget);
     match item {
         Item::User(text) => {
-            let text = label(text);
+            let text = text_label(text);
             text.add_css_class("ai-user");
             text.set_halign(gtk::Align::End);
             text.set_margin_start(32);
@@ -365,7 +416,7 @@ fn fill(widget: &gtk::Box, item: &Item, kept: &Kept, actions: &Rc<Actions>) {
             widget.append(&approval_card::build(preview, state, &extra, decide));
         }
         Item::Notice { kind, text } => {
-            let text = label(text);
+            let text = text_label(text);
             text.add_css_class(match kind {
                 NoticeKind::Information => "ai-notice",
                 NoticeKind::Warning => "ai-warning",
@@ -375,7 +426,7 @@ fn fill(widget: &gtk::Box, item: &Item, kept: &Kept, actions: &Rc<Actions>) {
         Item::Error { short, full } => {
             let column = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).css_classes(["ai-error"]).build();
             let words = |open: bool| if open { "Show less" } else { "Show more" };
-            let message = label(if kept.open.get() { full } else { short });
+            let message = text_label(if kept.open.get() { full } else { short });
             column.append(&message);
             if full != short {
                 let more = gtk::Button::builder().label(words(kept.open.get())).halign(gtk::Align::Start).css_classes(["flat"]).build();
@@ -392,7 +443,7 @@ fn fill(widget: &gtk::Box, item: &Item, kept: &Kept, actions: &Rc<Actions>) {
         }
         Item::Continue(reason) => {
             let column = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).css_classes(["ai-warning"]).build();
-            column.append(&label(reason));
+            column.append(&text_label(reason));
             let button = gtk::Button::builder().label("Continue").halign(gtk::Align::Start).sensitive(!kept.used.get()).build();
             let (actions, used) = (actions.clone(), kept.used.clone());
             button.connect_clicked(move |button| {
@@ -431,9 +482,10 @@ impl ItemView {
                 Kind::Response { body, blocks: Vec::new(), text }
             }
             Item::Thinking(_) => {
-                let text = label("");
+                let text = text_label("");
                 text.add_css_class("ai-thinking");
                 let heading = label("Thinking");
+                heading.set_selectable(false);
                 heading.add_css_class("caption-heading");
                 heading.add_css_class("dim-label");
                 content.append(&heading);
@@ -516,6 +568,38 @@ mod tests {
         // Built again, as after a change to the call, it is still open.
         let again = tool_pill(&call, Some(&outcome), None, "", &expanded);
         assert!(!again.first_child().unwrap().is_visible() && again.last_child().unwrap().has_css_class("ai-tool-card"));
+    }
+
+    #[gtk::test]
+    fn what_is_copied_of_an_item_is_what_its_labels_show() {
+        adw::init().unwrap();
+        let actions = Rc::new(Actions { decide: Rc::new(|_, _| {}), offer: Rc::new(|_| approval_card::Extra::Nothing), continue_turn: Rc::new(|| {}), open_link: Rc::new(|_| {}), revert: Rc::new(|_| {}) });
+        let markdown = "# Title & more\n\nSome **bold** `x < y` and [a link](akhsia:x).\n\n- one\n  - deeper\n\n    second paragraph\n- two\n\n3. three\n\n> quoted\n\n---\n\n```sql\nselect 1\n\nfrom t\n```\n\n|a|b|\n|-|-|\n|1|2|\n\nEnd";
+        let items = [
+            Item::User("Two\nlines <b>".into()),
+            Item::Response(markdown.into()),
+            Item::Response(String::new()),
+            Item::Thinking("Hm".into()),
+            Item::Notice { kind: NoticeKind::Warning, text: "Careful".into() },
+            Item::Error { short: "Short".into(), full: "Short and long".into() },
+            Item::Continue("A limit".into()),
+        ];
+        for item in items {
+            for open in [false, true] {
+                let kept = Kept::default();
+                kept.open.set(open);
+                let view = ItemView::new(&item, &kept, &actions);
+                let mut labels: Vec<gtk::Label> = Vec::new();
+                all(view.widget.upcast_ref(), &mut labels);
+                let shown: Vec<String> = labels.iter().filter(|label| label.has_css_class(selecting::TEXT)).map(|label| label.text().to_string()).collect();
+                let pieces = pieces(&item, &kept);
+                assert_eq!(pieces.iter().map(|piece| piece.text.clone()).collect::<Vec<_>>(), shown, "{item:?}");
+                let markers = labels.iter().filter(|label| label.has_css_class(selecting::MARKER)).count();
+                assert_eq!(pieces.iter().filter(|piece| !piece.marker.is_empty()).count(), markers);
+                // What can be selected with the mouse and is not copied is only in cards.
+                assert!(labels.iter().all(|label| !label.is_selectable() || label.has_css_class(selecting::TEXT)));
+            }
+        }
     }
 
     #[gtk::test]

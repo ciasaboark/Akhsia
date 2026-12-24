@@ -25,6 +25,9 @@ What has changed in each version of Akhsia.
 - The AI assistant can now see the types of columns, and tell tables from views, in SQLite databases.
 - Long conversations with the AI assistant now use less memory and stay responsive.
 - Fixed a bug where a number in a list could be split over two lines in the AI assistant's chat.
+- You can now select and copy text across several messages in the AI assistant's chat, your own included.
+- The AI assistant's chat now shows how many characters were copied.
+- Fixed a bug where Ctrl+C in the docked AI assistant copied the selected report cells instead of the text selected in the chat.
 
 ## 1.0.2
 
