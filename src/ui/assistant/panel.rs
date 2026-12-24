@@ -1,6 +1,7 @@
 //! The chat sidebar: the conversation, what the assistant is doing, and where the user writes.
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -10,7 +11,7 @@ use relm4::gtk;
 use relm4::gtk::{gdk, gio, glib, pango};
 
 use super::completion;
-use super::items::{Actions, ItemView};
+use super::items::{Actions, ItemView, Kept};
 use super::times::{self, Showing};
 use super::approval_card::Extra;
 use super::gate_strip::GateStrip;
@@ -198,6 +199,9 @@ struct Panel {
     session: ChatSession,
     widgets: Widgets,
     views: RefCell<Vec<ItemView>>,
+    /// The items whose text has grown since it was last shown, and what shows it.
+    grown: RefCell<BTreeSet<usize>>,
+    grown_due: RefCell<Option<glib::SourceId>>,
     /// Which times the user wants to see.
     showing: Cell<Showing>,
     /// Runs when a time shown in the chat reads differently next. Only while the chat is on screen.
@@ -336,10 +340,44 @@ impl Panel {
         self.widgets.jump.set_reveal_child(true);
     }
 
+    /// Shows text that has grown a little later, together with what arrives until then. Text comes in many small
+    /// pieces, and each time it is shown all of it is read and laid out again.
+    fn show_grown_soon(self: &Rc<Self>, index: usize) {
+        self.grown.borrow_mut().insert(index);
+        if self.grown_due.borrow().is_some() {
+            return;
+        }
+        let panel = Rc::downgrade(self);
+        let due = glib::timeout_add_local_once(GROWN_EVERY, move || {
+            if let Some(panel) = panel.upgrade() {
+                panel.grown_due.borrow_mut().take();
+                panel.show_grown();
+            }
+        });
+        *self.grown_due.borrow_mut() = Some(due);
+    }
+
+    fn show_grown(self: &Rc<Self>) {
+        if let Some(due) = self.grown_due.borrow_mut().take() {
+            due.remove();
+        }
+        for index in std::mem::take(&mut *self.grown.borrow_mut()) {
+            self.show_item(crate::assistant::transcript::Change::Updated(index));
+            self.show_item_times(index);
+        }
+    }
+
     fn update(self: &Rc<Self>, update: &Update) {
         match update {
             Update::Transcript(change) => {
                 use crate::assistant::transcript::Change;
+                if let Change::Updated(index) = *change
+                    && self.session.grows(index)
+                {
+                    self.show_grown_soon(index);
+                    return;
+                }
+                self.show_grown();
                 self.show_item(*change);
                 match *change {
                     Change::Updated(index) => self.show_item_times(index),
@@ -356,6 +394,8 @@ impl Panel {
             Update::Cleared => {
                 self.staged.borrow_mut().clear();
                 self.empty_staged_row();
+                self.grown.borrow_mut().clear();
+                self.show_grown();
                 self.views.borrow_mut().clear();
                 while let Some(child) = self.widgets.items.first_child() {
                     self.widgets.items.remove(&child);
@@ -365,6 +405,8 @@ impl Panel {
                 self.show_times();
             }
             Update::Activity => {
+                // Among others when a turn ends, which must not leave the end of its text waiting.
+                self.show_grown();
                 self.show_activity();
                 self.show_times();
             }
@@ -391,7 +433,7 @@ impl Panel {
                     // Something new arrived below what the user is reading.
                     self.show_jump(unseen_of(&item));
                 }
-                let view = ItemView::new(&item, &actions);
+                let view = ItemView::new(&item, &Kept::default(), &actions);
                 self.widgets.items.append(&view.widget);
                 self.views.borrow_mut().push(view);
                 // A new item that is posted while the view is at the end is brought into view once it has been laid out.
@@ -1181,6 +1223,9 @@ fn jump_to_latest() -> (gtk::Revealer, gtk::Button) {
 /// How far from the end the view can be and still count as being at the end, in pixels.
 const AT_END_PX: f64 = 4.0;
 
+/// How often text that is arriving is shown.
+const GROWN_EVERY: std::time::Duration = std::time::Duration::from_millis(50);
+
 /// How tall the fade behind the control is. It starts clear a little above the control and is strongest at the bottom.
 const JUMP_FADE_HEIGHT: i32 = 72;
 
@@ -1532,6 +1577,8 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
         session: session.clone(),
         widgets: Widgets { gates, attach: attach.clone(), staged: staged.clone(), items, scrolled: scrolled.clone(), jump: jump.clone(), jump_button: jump_button.clone(), empty, set_up: set_up.clone(), progress, dots, status, elapsed, connection, model: model.clone(), reasoning: reasoning.clone(), overflow, input: input.clone(), choice_box: choice_box.clone(), choice_list: choice_list.clone(), choice_scroll: choice_scroll.clone(), choice_layer: choice_layer.clone(), composer: writing.clone(), send: send.clone(), send_shown, stop_shown, hint, hint_shown, focus: focus.clone(), queued, queued_heading, queued_text },
         views: RefCell::default(),
+        grown: RefCell::default(),
+        grown_due: RefCell::default(),
         showing: Cell::default(),
         times_due: RefCell::default(),
         counting: RefCell::default(),

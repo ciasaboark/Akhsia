@@ -299,6 +299,11 @@ impl ChatSession {
         self.state.borrow().transcript.items().get(index).cloned()
     }
 
+    /// Whether an item is text that grows as it arrives, a piece at a time.
+    pub(crate) fn grows(&self, index: usize) -> bool {
+        matches!(self.state.borrow().transcript.items().get(index), Some(Item::Response(_) | Item::Thinking(_)))
+    }
+
     pub(crate) fn times(&self, index: usize) -> Option<ItemTimes> {
         self.state.borrow().transcript.times(index)
     }
