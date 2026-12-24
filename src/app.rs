@@ -6194,14 +6194,18 @@ fn install_main_window_keyboard_handler(
     let key_controller = gtk::EventControllerKey::new();
     key_controller.set_propagation_phase(gtk::PropagationPhase::Capture);
     key_controller.connect_key_pressed(move |controller, key, _, modifiers| {
-        if key == gdk::Key::Escape && !controller.widget().is_some_and(|widget| focused_widget_takes_escape(&widget)) {
+        if key == gdk::Key::Escape
+            && !controller
+                .widget()
+                .is_some_and(|widget| focused_widget_takes_escape(&widget) || crate::ui::assistant::chat_takes_escape(&widget))
+        {
             input_sender.emit(AppInput::ClearReportSelection);
             glib::Propagation::Stop
         } else if modifiers.contains(crate::platform::primary_modifier())
             && matches!(key, gdk::Key::a | gdk::Key::A)
             && controller
                 .widget()
-                .is_some_and(|widget| !focused_widget_accepts_text(&widget))
+                .is_some_and(|widget| !focused_widget_accepts_text(&widget) && !crate::ui::assistant::has_keyboard_in_chat(&widget))
         {
             input_sender.emit(AppInput::SelectAllReportData);
             glib::Propagation::Stop
@@ -7375,9 +7379,10 @@ fn install_accelerator_action(
 ) -> gio::SimpleAction {
     let action = gio::SimpleAction::new(action_name, None);
     let copies = matches!(command, ShellCommand::Copy | ShellCommand::CopyWithFormatting);
+    let formatted = matches!(command, ShellCommand::CopyWithFormatting);
     action.connect_activate(move |_, _| {
         // The shortcut comes here before the widget with the keyboard hears of it, and would copy from the report.
-        if copies && crate::ui::assistant::copied_in_chat() {
+        if copies && crate::ui::assistant::copied_in_chat(formatted) {
             return;
         }
         input_sender.emit(AppInput::Command(command.clone()));

@@ -38,6 +38,12 @@ pub(super) struct Kept {
     used: Rc<std::cell::Cell<bool>>,
 }
 
+impl Kept {
+    pub(super) fn is_open(&self) -> bool {
+        self.open.get()
+    }
+}
+
 enum Kind {
     Response { body: gtk::Box, blocks: Vec<Block>, text: Rc<std::cell::RefCell<String>> },
     Thinking(gtk::Label),
@@ -123,7 +129,7 @@ fn piece(block: &Block) -> Option<Piece> {
     match block {
         Block::Text(markup) | Block::Quote(markup) | Block::Heading { markup, .. } => Some(Piece::plain(shown(markup))),
         Block::Item { depth, marker, markup } => Some(Piece { marker: format!("{}{marker} ", "    ".repeat(*depth)), text: shown(markup) }),
-        Block::Code { code: text, .. } | Block::Table(text) => Some(Piece::plain(text)),
+        Block::Code { code: text, .. } | Block::Table { text, .. } => Some(Piece::plain(text)),
         Block::Rule => None,
     }
 }
@@ -187,8 +193,8 @@ fn block_widget(block: &Block, actions: &Rc<Actions>) -> gtk::Widget {
             column.append(&text);
             column.upcast()
         }
-        Block::Table(table) => {
-            let text = gtk::Label::builder().label(table).xalign(0.0).selectable(true).css_classes(["monospace", selecting::TEXT]).build();
+        Block::Table { text, .. } => {
+            let text = gtk::Label::builder().label(text).xalign(0.0).selectable(true).css_classes(["monospace", selecting::TEXT]).build();
             keep_unselected(&text);
             gtk::ScrolledWindow::builder()
                 .child(&text)
@@ -264,12 +270,12 @@ fn readable(json: &str) -> String {
     shown
 }
 
-fn pretty(value: &serde_json::Value) -> String {
+pub(super) fn pretty(value: &serde_json::Value) -> String {
     serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())
 }
 
 /// The icon, words and style of a tool call. One that needed no approval and worked looks like any other.
-fn tool_state(status: Option<CallStatus>, approved: Option<&'static str>) -> (&'static str, &'static str, Option<&'static str>) {
+pub(super) fn tool_state(status: Option<CallStatus>, approved: Option<&'static str>) -> (&'static str, &'static str, Option<&'static str>) {
     match status {
         None => ("content-loading-symbolic", "Waiting", None),
         Some(CallStatus::Succeeded) if approved.is_some() => ("object-select-symbolic", approved.unwrap_or_default(), Some("approved")),

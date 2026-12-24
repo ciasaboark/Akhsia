@@ -747,14 +747,20 @@ impl Panel {
         self.widgets.staged.set_visible(!staged.is_empty());
     }
 
+    /// An item, or a part of it, as Markdown that says what it is.
+    fn formatted(&self, index: usize, part: super::formatted::Part) -> Option<String> {
+        let times = self.session.times(index).and_then(|times| times::copied(&times, self.showing.get()));
+        Some(super::formatted::item(&self.session.item(index)?, self.kept.borrow().get(index)?, part, times.as_deref()))
+    }
+
     /// Copies what is selected in the message being written when the keyboard is there, and else in the chat. The chat's
     /// selection can be copied from the message too, as long as nothing is selected in it.
-    fn copy(&self) {
+    fn copy(&self, formatted: bool) {
         let input = &self.widgets.input;
         if input.has_focus() && input.buffer().has_selection() {
             input.emit_copy_clipboard();
         } else {
-            self.widgets.items.copy();
+            self.widgets.items.copy(formatted);
         }
     }
 
@@ -1673,17 +1679,23 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
         let panel = Rc::downgrade(&panel);
         move |index| panel.upgrade().and_then(|panel| Some(super::items::pieces(&panel.session.item(index)?, panel.kept.borrow().get(index)?))).unwrap_or_default()
     });
-    // For the app's own shortcut for copying, which is a different one from that of the chat's widgets.
-    let copy_action = gio::SimpleAction::new("copy", None);
-    copy_action.connect_activate({
+    panel.widgets.items.set_formatted({
         let panel = Rc::downgrade(&panel);
-        move |_, _| {
-            if let Some(panel) = panel.upgrade() {
-                panel.copy();
-            }
-        }
+        move |index, part| panel.upgrade().and_then(|panel| panel.formatted(index, part)).unwrap_or_default()
     });
-    actions_group.add_action(&copy_action);
+    // For the app's own shortcuts for copying, which are different ones from those of the chat's widgets.
+    for (name, formatted) in [("copy", false), ("copy-formatted", true)] {
+        let action = gio::SimpleAction::new(name, None);
+        action.connect_activate({
+            let panel = Rc::downgrade(&panel);
+            move |_, _| {
+                if let Some(panel) = panel.upgrade() {
+                    panel.copy(formatted);
+                }
+            }
+        });
+        actions_group.add_action(&action);
+    }
     let adjustment = scrolled.vadjustment();
     adjustment.connect_value_changed({
         let panel = Rc::downgrade(&panel);
@@ -1780,7 +1792,7 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
                 && modifiers.contains(gdk::ModifierType::CONTROL_MASK)
                 && let Some(panel) = panel.upgrade()
             {
-                panel.copy();
+                panel.copy(modifiers.contains(gdk::ModifierType::SHIFT_MASK));
                 return glib::Propagation::Stop;
             }
             // Enter sends; with Shift it starts a new line.
@@ -2304,6 +2316,9 @@ mod tests {
         assert!(reveal.reveals_child() && !reveal.can_target());
         assert_eq!(note.text(), "Copied 24 characters to clipboard");
         assert_eq!(copied(), "Count\n\nOne two.\n\n• three");
+
+        chat.activate_action("chat.copy-formatted", None).unwrap();
+        assert_eq!(copied(), "## User\n\nCount\n\n## Assistant\n\nOne **two**.\n\n- three");
 
         // Text selected in the message comes before the chat's, and the button of a response copies its Markdown.
         input.buffer().set_text("Written");

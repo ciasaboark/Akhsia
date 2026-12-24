@@ -13,6 +13,7 @@ use relm4::gtk::subclass::prelude::*;
 use relm4::gtk::{gdk, gio, glib, graphene, pango};
 
 use super::chat_view::ChatView;
+use super::formatted::Part;
 
 /// Marks the labels that hold the text of the conversation, in the order of the pieces of their item.
 pub(super) const TEXT: &str = "ai-text";
@@ -75,9 +76,22 @@ struct Press {
 /// Asks for the text of an item.
 type Texts = Box<dyn Fn(usize) -> Vec<Piece>>;
 
+/// Asks for an item, or a part of it, with its formatting.
+type Formatted = Box<dyn Fn(usize, Part) -> String>;
+
+/// What the user has selected.
+#[derive(Clone)]
+struct Selected {
+    /// Where, unless it is in something that is not part of the conversation, such as the text of a tool call.
+    places: Option<(Place, Place)>,
+    /// The text, when GTK selected it.
+    text: Option<String>,
+}
+
 #[derive(Default)]
 pub(super) struct Selecting {
     texts: RefCell<Option<Texts>>,
+    formatted: RefCell<Option<Formatted>>,
     /// Kept after the button is released, as a click with Shift selects from there.
     press: RefCell<Option<Press>>,
     /// Whether the button is still down.
@@ -93,7 +107,7 @@ pub(super) struct Selecting {
     colour: RefCell<Option<gtk::Widget>>,
     menu: RefCell<Option<gtk::PopoverMenu>>,
     /// What the menu copies.
-    to_copy: RefCell<Option<String>>,
+    to_copy: RefCell<Option<Selected>>,
 }
 
 /// A label with the text of a piece, and the one with its marker.
@@ -138,7 +152,7 @@ fn byte_at(text: &str, character: usize) -> usize {
     text.char_indices().nth(character).map_or(text.len(), |(byte, _)| byte)
 }
 
-fn part(text: &str, characters: Range<usize>) -> &str {
+pub(super) fn part(text: &str, characters: Range<usize>) -> &str {
     let (from, to) = (byte_at(text, characters.start), byte_at(text, characters.end));
     text.get(from..to).unwrap_or_default()
 }
@@ -283,6 +297,11 @@ impl ChatView {
         self.selecting().texts.replace(Some(Box::new(texts)));
     }
 
+    /// Sets what is asked for an item with its formatting.
+    pub(super) fn set_formatted(&self, formatted: impl Fn(usize, Part) -> String + 'static) {
+        self.selecting().formatted.replace(Some(Box::new(formatted)));
+    }
+
     /// Listens for what the user does with the pointer and the keyboard. Called once.
     pub(super) fn listen(&self) {
         // Not shown, and not measured by the view either.
@@ -311,7 +330,8 @@ impl ChatView {
             });
             keys.add_shortcut(gtk::Shortcut::new(gtk::ShortcutTrigger::parse_string(trigger), Some(action)));
         };
-        add("<Control>c|<Control><Shift>c|<Control>Insert|<Meta>c", Self::copy);
+        add("<Control>c|<Control>Insert|<Meta>c", |view| view.copy(false));
+        add("<Control><Shift>c|<Meta><Shift>c", |view| view.copy(true));
         add("<Control>a|<Meta>a", Self::select_all_from_keyboard);
         add("Escape", Self::unselect);
         add("Menu|<Shift>F10", Self::show_menu_from_keyboard);
@@ -328,12 +348,8 @@ impl ChatView {
             });
             actions.add_action(&action);
         };
-        add("copy", |view| {
-            let text = view.selecting().to_copy.borrow().clone();
-            if let Some(text) = text {
-                view.put_on_clipboard(&text);
-            }
-        });
+        add("copy", |view| view.copy_for_menu(false));
+        add("copy-formatted", |view| view.copy_for_menu(true));
         add("select-all", Self::select_all);
         self.insert_action_group("text", Some(&actions));
     }
@@ -488,9 +504,14 @@ impl ChatView {
             3 if label.is_some() => Grain::Piece,
             _ => Grain::Character,
         };
+        let on_empty = label.is_none();
         state.press.replace(Some(Press { from: self.grown(place, grain), grain, point: (x, y), label: label.map(|label| label.downgrade()) }));
         self.imp().hold_here();
         state.held.set(true);
+        if on_empty {
+            // A label takes the keyboard by itself. Beside one the keys for selecting and copying are to work too.
+            self.grab_focus();
+        }
         false
     }
 
@@ -621,6 +642,11 @@ impl ChatView {
         }
     }
 
+    /// Whether the chat itself has something selected, and not GTK in one of its labels.
+    pub(super) fn has_selected(&self) -> bool {
+        self.selecting().selected.get().is_some()
+    }
+
     /// Selects nothing. Returns whether the chat had something selected.
     fn unselect(&self) -> bool {
         let had = self.selecting().selected.take().is_some();
@@ -647,11 +673,14 @@ impl ChatView {
 
     /// Selects the whole conversation.
     fn select_all(&self) {
-        let texts: Vec<usize> = (0..self.imp().count()).filter(|item| self.pieces(*item).iter().any(|piece| !piece.text.is_empty())).collect();
-        let (Some(first), Some(last)) = (texts.first(), texts.last()) else { return };
-        let end = self.pieces(*last);
-        let from = Place { item: *first, piece: 0, at: 0 };
-        let to = Place { item: *last, piece: end.len() - 1, at: end.last().map_or(0, |piece| length(&piece.text)) };
+        let count = self.imp().count();
+        if !(0..count).any(|item| self.pieces(item).iter().any(|piece| !piece.text.is_empty())) {
+            return;
+        }
+        // Cards at either end have no text to select, but are copied with the formatting.
+        let end = self.pieces(count - 1);
+        let from = Place { item: 0, piece: 0, at: 0 };
+        let to = Place { item: count - 1, piece: end.len().saturating_sub(1), at: end.last().map_or(0, |piece| length(&piece.text)) };
         for (_, pieces) in self.shown() {
             for shown in pieces.iter().filter(|shown| shown.text.selection_bounds().is_some()) {
                 shown.text.select_region(0, 0);
@@ -693,22 +722,69 @@ impl ChatView {
         joined
     }
 
-    /// What is selected in the chat, by the chat itself or by GTK in the label with the keyboard.
-    fn selected_text(&self) -> Option<String> {
-        if let Some((from, to)) = self.selecting().selected.get() {
-            return Some(self.text_between(from, to)).filter(|text| !text.is_empty());
+    /// The items between two places with their formatting. What stands between them and has no text to select, such as a
+    /// tool call, is part of it.
+    fn formatted_between(&self, from: Place, to: Place) -> String {
+        let state = self.selecting();
+        let formatted = state.formatted.borrow();
+        let Some(formatted) = formatted.as_ref() else { return self.text_between(from, to) };
+        let mut found = Vec::new();
+        for item in from.item..=to.item {
+            let pieces = self.pieces(item);
+            let end = (pieces.len().saturating_sub(1), pieces.last().map_or(0, |piece| length(&piece.text)));
+            let first = if item == from.item { (from.piece, from.at) } else { (0, 0) };
+            let last = if item == to.item { (to.piece, to.at).min(end) } else { end };
+            let is_whole = first == (0, 0) && last == end;
+            if !is_whole && join(&pieces, first, last).is_empty() {
+                continue;
+            }
+            found.push(formatted(item, (!is_whole).then_some((first, last))));
         }
-        let label = self.focused_label()?;
-        Some(part(&label.text(), bounds_of(&label)?).to_owned())
+        found.retain(|text| !text.is_empty());
+        found.join("\n\n")
     }
 
-    /// Copies what is selected. Returns whether anything is.
-    pub(super) fn copy(&self) -> bool {
-        let text = self.selected_text();
-        if let Some(text) = &text {
-            self.put_on_clipboard(text);
+    /// What is selected in the chat, by the chat itself or by GTK in the label with the keyboard.
+    fn selected(&self) -> Option<Selected> {
+        if let Some((from, to)) = self.selecting().selected.get() {
+            return (!self.text_between(from, to).is_empty()).then_some(Selected { places: Some((from, to)), text: None });
         }
-        text.is_some()
+        let label = self.focused_label()?;
+        let range = bounds_of(&label)?;
+        let text = part(&label.text(), range.clone()).to_owned();
+        let places = self.shown().into_iter().find_map(|(item, pieces)| {
+            let piece = pieces.iter().position(|shown| shown.text == label)?;
+            Some((Place { item, piece, at: range.start }, Place { item, piece, at: range.end }))
+        });
+        Some(Selected { places, text: Some(text) })
+    }
+
+    fn text_of(&self, selected: Selected, formatted: bool) -> String {
+        match selected {
+            Selected { places: Some((from, to)), .. } if formatted => self.formatted_between(from, to),
+            Selected { text: Some(text), .. } => text,
+            Selected { places: Some((from, to)), .. } => self.text_between(from, to),
+            Selected { places: None, text: None } => String::new(),
+        }
+    }
+
+    /// Copies what is selected, as Markdown that says who wrote what if it is to be formatted. Returns whether anything
+    /// is selected.
+    pub(super) fn copy(&self, formatted: bool) -> bool {
+        let selected = self.selected();
+        let is_any = selected.is_some();
+        if let Some(selected) = selected {
+            self.put_on_clipboard(&self.text_of(selected, formatted));
+        }
+        is_any
+    }
+
+    /// Copies what was selected when the menu was opened, which takes the keyboard from the label.
+    fn copy_for_menu(&self, formatted: bool) {
+        let selected = self.selecting().to_copy.borrow().clone();
+        if let Some(selected) = selected {
+            self.put_on_clipboard(&self.text_of(selected, formatted));
+        }
     }
 
     fn put_on_clipboard(&self, text: &str) {
@@ -733,19 +809,23 @@ impl ChatView {
             target = widget.parent();
         }
         let state = self.selecting();
-        let text = self.selected_text();
-        if text.is_none() && self.place_at(x, y).is_none() {
+        let selected = self.selected();
+        if selected.is_none() && self.place_at(x, y).is_none() {
             return false;
         }
         let menu = gio::Menu::new();
         // Without a selection there is nothing to copy. An action that does not exist shows the entry as unavailable.
-        let copy = gio::MenuItem::new(Some("Copy"), Some(if text.is_some() { "text.copy" } else { "text.none" }));
-        copy.set_attribute_value("accel", Some(&"<Control>c".to_variant()));
-        menu.append_item(&copy);
-        let all = gio::MenuItem::new(Some("Select All"), Some("text.select-all"));
-        all.set_attribute_value("accel", Some(&"<Control>a".to_variant()));
-        menu.append_item(&all);
-        state.to_copy.replace(text);
+        let action = |name: &'static str| if selected.is_some() { name } else { "text.none" };
+        for (label, action, keys) in [
+            ("Copy", action("text.copy"), "<Control>c"),
+            ("Copy with Formatting", action("text.copy-formatted"), "<Control><Shift>c"),
+            ("Select All", "text.select-all", "<Control>a"),
+        ] {
+            let entry = gio::MenuItem::new(Some(label), Some(action));
+            entry.set_attribute_value("accel", Some(&keys.to_variant()));
+            menu.append_item(&entry);
+        }
+        state.to_copy.replace(selected);
         if let Some(old) = state.menu.take() {
             old.unparent();
         }
@@ -944,7 +1024,7 @@ mod tests {
         }
 
         fn text(&self) -> String {
-            self.view.selected_text().unwrap_or_default()
+            self.view.selected().map(|selected| self.view.text_of(selected, false)).unwrap_or_default()
         }
 
         /// The first item that is on screen in full.
@@ -980,6 +1060,10 @@ mod tests {
         let (_, y) = chat.point(0, 1, 0);
         chat.drag((1.0, y), chat.point(1, 0, 4));
         assert_eq!(chat.text(), format!("• {}\n\nItem", texts_of(0)[1].text));
+        // A click there brings the keyboard, so that everything can be selected with it.
+        gtk::prelude::GtkWindowExt::set_focus(&chat.window, gtk::Widget::NONE);
+        chat.drag((1.0, y), (1.0, y));
+        assert!(chat.view.has_focus() && chat.selected().is_none());
         let button = chat.label(0, 1).parent().unwrap().next_sibling().unwrap();
         let bounds = button.compute_bounds(&chat.view).unwrap();
         assert!(button.is::<gtk::Button>());
@@ -1062,7 +1146,7 @@ mod tests {
         let all: Vec<String> = (0..300).map(|index| format!("{}\n\n• {}", texts_of(index)[0].text, texts_of(index)[1].text)).collect();
         assert_eq!(chat.text(), all.join("\n\n"));
         assert!(chat.view.loaded() < 60);
-        assert!(chat.view.copy());
+        assert!(chat.view.copy(false));
         let read = Rc::new(RefCell::new(None));
         let got = read.clone();
         chat.view.clipboard().read_text_async(gio::Cancellable::NONE, move |text| {
@@ -1070,10 +1154,63 @@ mod tests {
         });
         chat.wait(200);
         assert_eq!(read.borrow().as_deref(), Some(all.join("\n\n").as_str()));
-        assert!(chat.view.unselect() && !chat.view.copy());
+        assert!(chat.view.unselect() && !chat.view.copy(false));
         chat.view.clear();
         chat.view.select_all();
         assert_eq!(chat.selected(), None);
+        chat.window.close();
+    }
+
+    #[gtk::test]
+    fn what_is_copied_with_formatting_tells_whole_messages_from_parts() {
+        let chat = Chat::with(4);
+        chat.view.set_formatted(|item, part| format!("{item} {part:?}"));
+        let formatted = || chat.view.text_of(chat.view.selected().unwrap(), true);
+        let end = |item: usize| texts_of(item)[1].text.chars().count();
+        // From within the first to within the last, with whole ones between them.
+        chat.drag(chat.point(0, 0, 5), chat.point(2, 1, 7));
+        assert_eq!(formatted(), format!("0 Some(((0, 5), (1, {})))\n\n1 None\n\n2 Some(((0, 0), (1, 7)))", end(0)));
+        // Nothing of the last one is selected yet.
+        chat.drag(chat.point(1, 1, 3), chat.point(2, 0, 0));
+        assert_eq!(formatted(), format!("1 Some(((1, 3), (1, {})))", end(1)));
+        chat.view.select_all();
+        assert_eq!(formatted(), "0 None\n\n1 None\n\n2 None\n\n3 None");
+        // What GTK selected within a paragraph.
+        chat.view.unselect();
+        let label = chat.label(1, 0);
+        label.grab_focus();
+        label.select_region(2, 6);
+        assert_eq!(formatted(), "1 Some(((0, 2), (0, 6)))");
+        assert_eq!(chat.text(), "em 1");
+        chat.window.close();
+    }
+
+    #[gtk::test]
+    fn cards_without_text_are_copied_with_formatting_only() {
+        adw::init().unwrap();
+        let chat = Chat::with(3);
+        // As if the first and the last were tool calls.
+        chat.view.set_texts(|index| if index == 1 { texts_of(1) } else { Vec::new() });
+        chat.view.set_formatted(|item, part| format!("{item} {part:?}"));
+        chat.view.select_all();
+        assert_eq!(chat.view.text_of(chat.view.selected().unwrap(), true), "0 None\n\n1 None\n\n2 None");
+        assert_eq!(chat.text(), format!("{}\n\n• {}", texts_of(1)[0].text, texts_of(1)[1].text));
+        chat.window.close();
+    }
+
+    #[gtk::test]
+    fn a_window_can_tell_which_keys_are_meant_for_the_chat() {
+        use super::super::{chat_takes_escape, has_keyboard_in_chat};
+        let chat = Chat::with(3);
+        let window = chat.window.upcast_ref::<gtk::Widget>();
+        gtk::prelude::GtkWindowExt::set_focus(&chat.window, gtk::Widget::NONE);
+        assert!(!has_keyboard_in_chat(window) && !chat_takes_escape(window));
+        chat.label(0, 0).grab_focus();
+        assert!(has_keyboard_in_chat(window) && !chat_takes_escape(window));
+        chat.view.select_all();
+        assert!(has_keyboard_in_chat(window) && chat_takes_escape(window));
+        chat.view.unselect();
+        assert!(!chat_takes_escape(window));
         chat.window.close();
     }
 

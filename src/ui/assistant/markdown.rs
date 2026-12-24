@@ -15,8 +15,8 @@ pub(super) enum Block {
     Item { depth: usize, marker: String, markup: String },
     Quote(String),
     Code { language: String, code: String },
-    /// A table laid out in columns of plain text.
-    Table(String),
+    /// A table laid out in columns of plain text, and its cells.
+    Table { text: String, rows: Vec<Vec<String>> },
     Rule,
 }
 
@@ -159,7 +159,7 @@ impl Builder {
             }
             TagEnd::Table => {
                 if let Some(rows) = self.table.take() {
-                    self.blocks.push(Block::Table(columns(&rows)));
+                    self.blocks.push(Block::Table { text: columns(&rows), rows });
                 }
             }
             TagEnd::Emphasis => self.tag("</i>"),
@@ -253,6 +253,6 @@ mod tests {
     #[test]
     fn tables_line_up() {
         let blocks = parse("|a|bbb|\n|-|-|\n|cc|d|\n");
-        assert_eq!(blocks, vec![Block::Table("a   bbb\n──  ───\ncc  d".into())]);
+        assert_eq!(blocks, vec![Block::Table { text: "a   bbb\n──  ───\ncc  d".into(), rows: vec![vec!["a".into(), "bbb".into()], vec!["cc".into(), "d".into()]] }]);
     }
 }
