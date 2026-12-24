@@ -1,7 +1,12 @@
 //! What the chat shows, built up from the events of a conversation. Text is added to the current block as it arrives.
 
+use std::rc::Rc;
+
 use akhsia_ai::agent::{CallStatus, Preview};
 use akhsia_ai::model::ToolCall;
+
+use super::gates::Moment;
+use super::times::{ItemTimes, TurnTimes, TurnTook};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NoticeKind {
@@ -67,31 +72,104 @@ pub(crate) enum Change {
     Updated(usize),
 }
 
-#[derive(Debug, Default)]
 pub(crate) struct Transcript {
     items: Vec<Item>,
+    /// The times of each item. Always recorded, so that they can be shown for what is there already.
+    times: Vec<ItemTimes>,
+    turns: Vec<TurnTimes>,
+    clock: Rc<dyn Fn() -> Moment>,
     /// The items that further text is added to.
     thinking: Option<usize>,
     response: Option<usize>,
 }
 
+impl Default for Transcript {
+    fn default() -> Self {
+        Self::timed_by(Rc::new(Moment::now))
+    }
+}
+
 impl Transcript {
+    /// An empty chat that takes its times from `clock`.
+    pub(super) fn timed_by(clock: Rc<dyn Fn() -> Moment>) -> Self {
+        Self { items: Vec::new(), times: Vec::new(), turns: Vec::new(), clock, thinking: None, response: None }
+    }
+
     pub(crate) fn items(&self) -> &[Item] {
         &self.items
     }
 
     pub(crate) fn clear(&mut self) {
-        *self = Self::default();
+        *self = Self::timed_by(self.clock.clone());
+    }
+
+    /// The times of an item. How long a request for approval waited is told with its turn, not here.
+    pub(crate) fn times(&self, index: usize) -> Option<ItemTimes> {
+        let mut times = *self.times.get(index)?;
+        if matches!(self.items.get(index), Some(Item::Approval { .. })) {
+            times.ended = None;
+        }
+        Some(times)
+    }
+
+    /// Starts a turn, which every item belongs to that is added before it ends. Only one runs at a time.
+    pub(crate) fn begin_turn(&mut self) {
+        self.turns.push(TurnTimes { first: self.items.len(), began: (self.clock)(), end: None });
+    }
+
+    pub(crate) fn end_turn(&mut self) {
+        let (now, last) = ((self.clock)(), self.items.len().saturating_sub(1));
+        if let Some(turn) = self.turns.last_mut().filter(|turn| turn.end.is_none()) {
+            turn.end = Some((last, now));
+        }
+    }
+
+    fn turn_took(&self, turn: &TurnTimes) -> TurnTook {
+        let (last, now) = turn.end.unwrap_or_else(|| (self.items.len().saturating_sub(1), (self.clock)()));
+        let covered = self.items.iter().zip(&self.times).take(last + 1).skip(turn.first);
+        // One request waits at a time, so their waits never overlap.
+        let waited = covered.filter(|(item, _)| matches!(item, Item::Approval { .. })).map(|(_, times)| times.by(now)).sum();
+        TurnTook { total: now.since(turn.began), waited }
+    }
+
+    /// How long the turn took whose last item this is.
+    pub(crate) fn turn_ended_at(&self, index: usize) -> Option<TurnTook> {
+        self.turns.iter().rev().find(|turn| turn.end.is_some_and(|(last, _)| last == index)).map(|turn| self.turn_took(turn))
+    }
+
+    /// How long the running turn has taken so far.
+    pub(crate) fn turn_running(&self) -> Option<TurnTook> {
+        self.turns.last().filter(|turn| turn.end.is_none()).map(|turn| self.turn_took(turn))
+    }
+
+    /// Records that what an item stands for is over. Whatever happens to it later does not count.
+    fn ended(&mut self, index: usize) {
+        let now = (self.clock)();
+        if let Some(times) = self.times.get_mut(index) {
+            times.ended.get_or_insert(now);
+        }
     }
 
     /// Ends the current thinking and response blocks, so that what comes next starts new ones.
     pub(crate) fn close_blocks(&mut self) {
-        self.thinking = None;
-        self.response = None;
+        for index in [self.thinking.take(), self.response.take()].into_iter().flatten() {
+            self.ended(index);
+        }
+    }
+
+    /// Records that the current response has arrived in full.
+    pub(crate) fn said(&mut self) {
+        if let Some(index) = self.response {
+            self.ended(index);
+        }
     }
 
     pub(crate) fn push(&mut self, item: Item) -> Change {
         self.close_blocks();
+        let at = (self.clock)();
+        // A tool begins when it runs, which may be long after it was asked for.
+        let begins = matches!(item, Item::Thinking(_) | Item::Response(_) | Item::Approval { state: ApprovalState::Pending, .. });
+        self.times.push(ItemTimes { at, began: begins.then_some(at), ended: None });
         self.items.push(item);
         Change::Added(self.items.len() - 1)
     }
@@ -128,6 +206,16 @@ impl Transcript {
         self.push(Item::Tool { call, outcome: None, approved: None, advice: String::new() })
     }
 
+    /// Records that a call is being carried out, after any wait for approval.
+    pub(crate) fn tool_started(&mut self, call_id: &str) {
+        let now = (self.clock)();
+        if let Some(index) = self.find(|item| matches!(item, Item::Tool { call, .. } if call.id == call_id))
+            && let Some(times) = self.times.get_mut(index)
+        {
+            times.began = Some(now);
+        }
+    }
+
     /// Records how a call ended on its pill, and on its approval card when it had one.
     pub(crate) fn tool_finished(&mut self, call: &ToolCall, status: CallStatus, detail: &str) -> Vec<Change> {
         let mut changes = Vec::new();
@@ -144,6 +232,7 @@ impl Transcript {
         {
             *approved = agreed;
             *outcome = Some((status, detail.to_owned()));
+            self.ended(index);
             changes.push(Change::Updated(index));
         }
         if let Some(index) = self.find(|item| matches!(item, Item::Approval { call: shown, .. } if shown.id == call.id))
@@ -158,6 +247,7 @@ impl Transcript {
             };
             if let Some(next) = next {
                 *state = next;
+                self.ended(index);
                 changes.push(Change::Updated(index));
             }
         }
@@ -193,6 +283,7 @@ impl Transcript {
         match self.items.get_mut(index) {
             Some(Item::Approval { state, .. }) if *state == ApprovalState::Pending => {
                 *state = next;
+                self.ended(index);
                 Some(Change::Updated(index))
             }
             _ => None,
@@ -242,6 +333,7 @@ impl Transcript {
         match self.items.get_mut(index) {
             Some(Item::Approval { state, .. }) if *state == ApprovalState::Pending => {
                 *state = if approved { ApprovalState::Approved } else { ApprovalState::Denied };
+                self.ended(index);
                 Some(Change::Updated(index))
             }
             _ => None,
@@ -287,5 +379,61 @@ mod tests {
         assert_eq!(transcript.tool_finished(&call(), CallStatus::Failed, "no").len(), 2);
         assert!(matches!(&transcript.items()[1], Item::Approval { state: ApprovalState::ApprovedButFailed, .. }));
         assert!(matches!(&transcript.items()[0], Item::Tool { approved: Some("Approved"), .. }));
+    }
+
+    #[test]
+    fn times_leave_out_waiting_and_what_happens_after_a_turn() {
+        use std::cell::Cell;
+        use std::time::Duration;
+        let (start, passed) = (Moment::now(), Rc::new(Cell::new(0)));
+        let mut transcript = Transcript::timed_by({
+            let passed = passed.clone();
+            Rc::new(move || {
+                let passed = Duration::from_secs(passed.get());
+                Moment { steady: start.steady + passed, wall: start.wall + passed }
+            })
+        });
+        let wait = |seconds| passed.set(passed.get() + seconds);
+        let took = |transcript: &Transcript, index| transcript.times(index).unwrap().took().map(|took| took.as_secs());
+        let turn = |took: Option<TurnTook>| took.map(|took| (took.total.as_secs(), took.waited.as_secs()));
+
+        transcript.push(Item::Notice { kind: NoticeKind::Information, text: "Before".into() });
+        wait(100);
+        transcript.begin_turn();
+        transcript.push(Item::User("Go".into()));
+        wait(5);
+        transcript.add_response("One ");
+        wait(3);
+        transcript.add_response("moment");
+        transcript.said();
+        wait(2);
+        transcript.tool_requested(call());
+        assert_eq!(took(&transcript, 2), Some(3), "it ended with its last words");
+        let preview = Preview { title: String::new(), description: Vec::new(), details: Vec::new(), warnings: Vec::new(), approve_label: String::new(), destructive: false };
+        transcript.push(Item::Approval { call: call(), preview, state: ApprovalState::Pending });
+        wait(60);
+        assert_eq!(turn(transcript.turn_running()), Some((70, 60)), "waiting counts while it lasts");
+        transcript.decided("1", true);
+        transcript.tool_started("1");
+        wait(7);
+        transcript.tool_finished(&call(), CallStatus::Succeeded, "");
+        assert_eq!(took(&transcript, 3), Some(7), "only the run counts");
+        assert_eq!(took(&transcript, 4), None, "the wait is told with the turn");
+        assert_eq!(took(&transcript, 1), None);
+        transcript.end_turn();
+        wait(50);
+        transcript.push(Item::Notice { kind: NoticeKind::Information, text: "After".into() });
+        assert_eq!(turn(transcript.turn_ended_at(4)), Some((77, 60)));
+        assert_eq!(turn(transcript.turn_ended_at(5)), None);
+        assert!(transcript.turn_running().is_none());
+
+        // A tool that never ran took no time.
+        transcript.begin_turn();
+        transcript.tool_requested(call());
+        wait(4);
+        transcript.tool_finished(&call(), CallStatus::Rejected, "");
+        assert_eq!(took(&transcript, 6), None);
+        transcript.clear();
+        assert!(transcript.turn_running().is_none() && transcript.times(0).is_none());
     }
 }

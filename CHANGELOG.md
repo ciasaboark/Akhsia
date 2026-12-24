@@ -19,6 +19,8 @@ What has changed in each version of Akhsia.
 - Fixed a bug where the page set view jumped to another page set while the AI assistant was editing a report.
 - The page set view now keeps its zoom and scroll position when the AI assistant edits a report or its data is refreshed.
 - Fixed a bug where a report could reopen on the wrong page set when several reports had been open.
+- Added an option to show when each message in the AI assistant's chat was written.
+- Added an option to show how long the AI assistant's responses, tool calls and whole turns took.
 
 ## 1.0.2
 

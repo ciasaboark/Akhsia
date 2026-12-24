@@ -29,6 +29,7 @@ use super::toolbox::Toolbox;
 use super::tools;
 use super::gates::{AllowedEdit, Check, Closed, Gate, Gates, Grant, Moment, Offer, Permission};
 use super::toolbox::Checked;
+use super::times::{ItemTimes, TurnTook};
 use super::transcript::{ApprovalState, Change, ChangeRow, ChangeState, Item, NoticeKind, Transcript};
 use crate::application_database::assistant::{AuditEntry, RecordedChange, StoredConnection};
 use crate::application_services::SharedDatabase;
@@ -268,7 +269,10 @@ impl ChatSession {
     /// Puts another clock in place of the computer's.
     #[cfg(test)]
     fn set_clock(&self, clock: impl Fn() -> Moment + 'static) {
-        self.state.borrow_mut().clock = Rc::new(clock);
+        let clock: Rc<dyn Fn() -> Moment> = Rc::new(clock);
+        let mut state = self.state.borrow_mut();
+        state.transcript = Transcript::timed_by(clock.clone());
+        state.clock = clock;
     }
 
     pub(crate) fn toolbox(&self) -> Rc<dyn Toolbox> {
@@ -293,6 +297,25 @@ impl ChatSession {
 
     pub(crate) fn item(&self, index: usize) -> Option<Item> {
         self.state.borrow().transcript.items().get(index).cloned()
+    }
+
+    pub(crate) fn times(&self, index: usize) -> Option<ItemTimes> {
+        self.state.borrow().transcript.times(index)
+    }
+
+    /// How long the turn took whose last item this is.
+    pub(crate) fn turn_ended_at(&self, index: usize) -> Option<TurnTook> {
+        self.state.borrow().transcript.turn_ended_at(index)
+    }
+
+    /// How long the running turn has taken so far.
+    pub(crate) fn turn_running(&self) -> Option<TurnTook> {
+        self.state.borrow().transcript.turn_running()
+    }
+
+    pub(crate) fn now(&self) -> Moment {
+        let clock = self.state.borrow().clock.clone();
+        clock()
     }
 
     pub(crate) fn item_count(&self) -> usize {
@@ -780,7 +803,10 @@ impl ChatSession {
             state.generation
         };
         let shown = shown_text(text, images);
-        self.show(|transcript| transcript.push(Item::User(shown.clone())));
+        self.show(|transcript| {
+            transcript.begin_turn();
+            transcript.push(Item::User(shown.clone()))
+        });
         self.audit("user", "", "", &shown);
         self.tell(Update::Activity);
         let last = (stored.connection.id.clone(), selection.model.clone());
@@ -953,6 +979,7 @@ impl ChatSession {
                     let mut state = self.state.borrow_mut();
                     state.query_edits = (state.query_edits.0 + 1, state.query_edits.1 + 1);
                 }
+                self.state.borrow_mut().transcript.tool_started(&id);
                 let executing = self.toolbox.execute(call, prepared, through, cancelled);
                 let session = self.clone();
                 let generation = self.state.borrow().generation;
@@ -1026,8 +1053,7 @@ impl ChatSession {
     }
 
     fn check(&self) -> Check {
-        let clock = self.state.borrow().clock.clone();
-        Check { now: clock(), revocations: self.service.revocations() }
+        Check { now: self.now(), revocations: self.service.revocations() }
     }
 
     /// Records gates that closed and has them taken off the screen.
@@ -1440,7 +1466,10 @@ impl ChatSession {
                 }
             }
             Event::Text(text) => self.show(|transcript| transcript.add_response(&text)),
-            Event::Said(text) => self.audit("assistant", "", "", &text),
+            Event::Said(text) => {
+                self.state.borrow_mut().transcript.said();
+                self.audit("assistant", "", "", &text);
+            }
             Event::ToolRequested(call) => {
                 self.audit("tool_call", &call.name, "requested", &call.input.to_string());
                 self.show(|transcript| transcript.tool_requested(call));
@@ -1542,6 +1571,7 @@ impl ChatSession {
         if !changes.is_empty() {
             self.show(|transcript| transcript.push(Item::Changes(changes)));
         }
+        self.state.borrow_mut().transcript.end_turn();
         self.tell(Update::Activity);
         self.tell(Update::Steering);
         if let Some(text) = unsent

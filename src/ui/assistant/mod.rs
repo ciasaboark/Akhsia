@@ -20,6 +20,7 @@ mod panel;
 pub(crate) mod settings_page;
 mod signin_rows;
 pub(crate) mod style;
+pub(crate) mod times;
 mod usage_chart;
 mod usage_series;
 

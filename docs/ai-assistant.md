@@ -115,6 +115,21 @@ Each call shows as a pill: green when you allowed it and it worked, red when it 
 when it failed, and plain otherwise. Opening it shows what was sent, what came back and what the model was told to do
 next. All of it can be selected and copied.
 
+## Times in the chat
+
+Two switches under **Chat** in the settings show times in the chat. Both are off until you turn them on, and both also
+cover messages that are already there.
+
+* **Show timestamps** shows when each message was written: how long ago for the first hour, and then the time or date in
+  the format you chose under Formats. A response shows when it started, and a tool call when the
+  assistant asked for it.
+* **Show durations** shows how long each response, thinking and tool call took, unless it was under a second. The time
+  a response takes starts with its first words. The time a tool takes does not include waiting for your approval. At the
+  end of a turn, a line shows how long all of it took, from your message on, and how much of that was spent waiting for
+  you. While the assistant works, the time so far is counted beside what it is doing.
+
+Point at a time for the full dates. Times are not sent to the AI provider, and are not copied with a response.
+
 ## Pictures
 
 The assistant looks at images you attach, and at pictures of pages, only if the model you chose can see. If the model or

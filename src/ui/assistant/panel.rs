@@ -11,6 +11,7 @@ use relm4::gtk::{gdk, gio, glib, pango};
 
 use super::completion;
 use super::items::{Actions, ItemView};
+use super::times::{self, Showing};
 use super::approval_card::Extra;
 use super::gate_strip::GateStrip;
 use crate::assistant::chat_images::{self, ChatImage};
@@ -166,6 +167,8 @@ struct Widgets {
     progress: gtk::Box,
     dots: gtk::Box,
     status: gtk::Label,
+    /// How long the running turn has taken, beside what it is doing.
+    elapsed: gtk::Label,
     connection: gtk::DropDown,
     model: gtk::DropDown,
     reasoning: gtk::DropDown,
@@ -195,6 +198,12 @@ struct Panel {
     session: ChatSession,
     widgets: Widgets,
     views: RefCell<Vec<ItemView>>,
+    /// Which times the user wants to see.
+    showing: Cell<Showing>,
+    /// Runs when a time shown in the chat reads differently next. Only while the chat is on screen.
+    times_due: RefCell<Option<glib::SourceId>>,
+    /// Counts the seconds of the running turn. Only while the chat is on screen.
+    counting: RefCell<Option<glib::SourceId>>,
     actions: RefCell<Option<Rc<Actions>>>,
     choices: RefCell<Choices>,
     refreshing: Cell<bool>,
@@ -216,6 +225,82 @@ struct Panel {
 }
 
 impl Panel {
+    /// Brings the times of one item up to date.
+    fn show_item_times(&self, index: usize) {
+        let (showing, now) = (self.showing.get(), self.session.now());
+        let item = self.session.times(index).and_then(|item| times::item(&item, showing, now));
+        let turn = self.session.turn_ended_at(index).filter(|_| showing.durations).map(times::turn);
+        if let Some(view) = self.views.borrow().get(index) {
+            view.show_times(item.as_ref(), turn.as_deref());
+        }
+    }
+
+    /// Brings every time in the chat up to date, and keeps them so while the chat is on screen.
+    fn show_times(self: &Rc<Self>) {
+        for index in 0..self.session.item_count() {
+            self.show_item_times(index);
+        }
+        self.time_next_change();
+        self.count();
+    }
+
+    /// Waits for the moment at which a time in the chat reads differently.
+    fn time_next_change(self: &Rc<Self>) {
+        if let Some(due) = self.times_due.borrow_mut().take() {
+            due.remove();
+        }
+        if !self.showing.get().timestamps || !self.widgets.scrolled.is_mapped() {
+            return;
+        }
+        let items = (0..self.session.item_count()).filter_map(|index| self.session.times(index));
+        let Some(wait) = times::next_change(items, self.session.now()) else { return };
+        let panel = Rc::downgrade(self);
+        // A little late rather than early, when nothing would have changed yet.
+        let due = glib::timeout_add_local_once(wait + std::time::Duration::from_millis(50), move || {
+            if let Some(panel) = panel.upgrade() {
+                panel.times_due.borrow_mut().take();
+                panel.show_times();
+            }
+        });
+        *self.times_due.borrow_mut() = Some(due);
+    }
+
+    /// Shows how long the running turn has taken, and counts on every second.
+    fn count(self: &Rc<Self>) {
+        let took = self.session.turn_running().filter(|_| self.showing.get().durations);
+        self.widgets.elapsed.set_visible(took.is_some());
+        if let Some(took) = took {
+            self.widgets.elapsed.set_text(&times::running(took));
+        }
+        if took.is_none() || !self.widgets.scrolled.is_mapped() {
+            if let Some(counting) = self.counting.borrow_mut().take() {
+                counting.remove();
+            }
+            return;
+        }
+        if self.counting.borrow().is_some() {
+            return;
+        }
+        let panel = Rc::downgrade(self);
+        let counting = glib::timeout_add_local(std::time::Duration::from_secs(1), move || {
+            let Some(panel) = panel.upgrade() else { return glib::ControlFlow::Break };
+            if let Some(took) = panel.session.turn_running() {
+                panel.widgets.elapsed.set_text(&times::running(took));
+            }
+            glib::ControlFlow::Continue
+        });
+        *self.counting.borrow_mut() = Some(counting);
+    }
+
+    /// Takes over which times the user wants to see.
+    fn show_chosen_times(self: &Rc<Self>) {
+        let preferences = self.session.service().preferences();
+        let showing = Showing { timestamps: preferences.show_timestamps, durations: preferences.show_durations };
+        if self.showing.replace(showing) != showing {
+            self.show_times();
+        }
+    }
+
     fn scroll_to_end(&self) {
         let adjustment = self.widgets.scrolled.vadjustment();
         adjustment.set_value(adjustment.upper() - adjustment.page_size());
@@ -253,7 +338,21 @@ impl Panel {
 
     fn update(self: &Rc<Self>, update: &Update) {
         match update {
-            Update::Transcript(change) => self.show_item(*change),
+            Update::Transcript(change) => {
+                use crate::assistant::transcript::Change;
+                self.show_item(*change);
+                match *change {
+                    Change::Updated(index) => self.show_item_times(index),
+                    Change::Added(index) => {
+                        // What came before it may have ended with it.
+                        if let Some(before) = index.checked_sub(1) {
+                            self.show_item_times(before);
+                        }
+                        self.show_item_times(index);
+                        self.time_next_change();
+                    }
+                }
+            }
             Update::Cleared => {
                 self.staged.borrow_mut().clear();
                 self.empty_staged_row();
@@ -263,8 +362,12 @@ impl Panel {
                 }
                 self.set_following(true);
                 self.show_empty();
+                self.show_times();
             }
-            Update::Activity => self.show_activity(),
+            Update::Activity => {
+                self.show_activity();
+                self.show_times();
+            }
             Update::Steering => {
                 self.show_queued();
                 self.update_send();
@@ -1310,6 +1413,8 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
     let progress = gtk::Box::builder().spacing(8).visible(false).build();
     progress.append(&dots);
     progress.append(&status);
+    let elapsed = gtk::Label::builder().visible(false).ellipsize(pango::EllipsizeMode::End).css_classes(["dim-label", "caption", "numeric", "ai-time"]).build();
+    progress.append(&elapsed);
     let conversation = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).margin_top(12).margin_bottom(12).margin_start(12).margin_end(12).build();
     conversation.append(&empty);
     conversation.append(&items);
@@ -1425,8 +1530,11 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
 
     let panel = Rc::new(Panel {
         session: session.clone(),
-        widgets: Widgets { gates, attach: attach.clone(), staged: staged.clone(), items, scrolled: scrolled.clone(), jump: jump.clone(), jump_button: jump_button.clone(), empty, set_up: set_up.clone(), progress, dots, status, connection, model: model.clone(), reasoning: reasoning.clone(), overflow, input: input.clone(), choice_box: choice_box.clone(), choice_list: choice_list.clone(), choice_scroll: choice_scroll.clone(), choice_layer: choice_layer.clone(), composer: writing.clone(), send: send.clone(), send_shown, stop_shown, hint, hint_shown, focus: focus.clone(), queued, queued_heading, queued_text },
+        widgets: Widgets { gates, attach: attach.clone(), staged: staged.clone(), items, scrolled: scrolled.clone(), jump: jump.clone(), jump_button: jump_button.clone(), empty, set_up: set_up.clone(), progress, dots, status, elapsed, connection, model: model.clone(), reasoning: reasoning.clone(), overflow, input: input.clone(), choice_box: choice_box.clone(), choice_list: choice_list.clone(), choice_scroll: choice_scroll.clone(), choice_layer: choice_layer.clone(), composer: writing.clone(), send: send.clone(), send_shown, stop_shown, hint, hint_shown, focus: focus.clone(), queued, queued_heading, queued_text },
         views: RefCell::default(),
+        showing: Cell::default(),
+        times_due: RefCell::default(),
+        counting: RefCell::default(),
         completion: RefCell::new(None),
         completion_dismissed: Cell::new(false),
         reports: RefCell::default(),
@@ -1798,10 +1906,15 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
         move |update| panel.update(update)
     });
     let listener: Rc<dyn Fn()> = {
-        let session = session.clone();
+        let (session, panel) = (session.clone(), Rc::downgrade(&panel));
         Rc::new(move || {
-            let session = session.clone();
-            glib::idle_add_local_once(move || session.connections_changed());
+            let (session, panel) = (session.clone(), panel.clone());
+            glib::idle_add_local_once(move || {
+                session.connections_changed();
+                if let Some(panel) = panel.upgrade() {
+                    panel.show_chosen_times();
+                }
+            });
         })
     };
     session.service().listen(&listener);
@@ -1810,6 +1923,17 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
     });
     panel.show_choices();
     panel.show_activity();
+    panel.show_chosen_times();
+    // Out of sight nothing is counted, and what was missed is made up for on return.
+    for signal in ["map", "unmap"] {
+        let panel = Rc::downgrade(&panel);
+        scrolled.connect_local(signal, true, move |_| {
+            if let Some(panel) = panel.upgrade() {
+                panel.show_times();
+            }
+            None
+        });
+    }
 
     choice_layer.set_child(Some(&column));
     let bin = adw::BreakpointBin::builder().child(&choice_layer).width_request(MIN_WIDTH).height_request(240).build();
@@ -3018,6 +3142,59 @@ mod tests {
         assert!(!fixture.session.is_running());
         assert!(!revealed(stop.upcast_ref()) && revealed(send.upcast_ref()));
         assert_eq!(fixture.title(1), "Sales");
+        window.close();
+    }
+
+    #[gtk::test]
+    fn the_chat_shows_the_times_that_are_switched_on() {
+        use crate::assistant::session::gate_tests::{Fixture, retitle};
+        adw::init().unwrap();
+        crate::icons::register();
+        let fixture = Fixture::on(glib::MainContext::default(), vec![retitle(1, "A")]);
+        let panel = build(fixture.session.clone(), Rc::new(|| {}), Rc::new(|| {}), crate::ui::assistant::dock::AttachFolder::none(), &super::Chrome::new());
+        let window = gtk::Window::new();
+        window.set_child(Some(&panel));
+        window.set_default_size(super::super::dock::OPEN_WIDTH, 760);
+        window.present();
+        settle();
+        let times = || -> Vec<String> {
+            let labels = shown::<gtk::Label>(&panel).into_iter().filter(|label| label.has_css_class("ai-time") && label.is_visible() && label.is_mapped());
+            labels.map(|label| label.text().to_string()).collect()
+        };
+        let choose = |timestamps, durations| {
+            let service = fixture.session.service();
+            service.update_preferences(|preferences| (preferences.show_timestamps, preferences.show_durations) = (timestamps, durations)).unwrap();
+            settle();
+        };
+        shown::<gtk::TextView>(&panel).pop().unwrap().buffer().set_text("Rename it");
+        shown::<gtk::Button>(&panel).into_iter().find(|button| button.tooltip_text().is_some_and(|text| text == "Send")).unwrap().emit_clicked();
+        fixture.rest();
+        settle();
+        assert_eq!(times(), Vec::<String>::new(), "off to begin with");
+        fixture.pass(65);
+
+        // Both switches cover what is in the chat already, and the running turn counts.
+        choose(true, true);
+        assert_eq!(times(), ["1 minute ago", "1 minute ago", "1 minute ago", "1m 5s · 1m 5s waiting for you"]);
+        fixture.pass(1);
+        // The count goes on by itself.
+        settle();
+        settle();
+        assert_eq!(times().last().unwrap(), "1m 6s · 1m 6s waiting for you");
+
+        click(&panel, "Allow Report Edit");
+        settle();
+        fixture.rest();
+        settle();
+        let ended = times();
+        assert_eq!(ended.last().unwrap(), "Turn took 1m 6s · 1m 6s waiting for you", "{ended:?}");
+        assert!(ended.iter().any(|text| text == "just now"), "{ended:?}");
+        choose(false, true);
+        assert_eq!(times(), ["Turn took 1m 6s · 1m 6s waiting for you"], "a time still, but next to nothing for the rest");
+        choose(true, false);
+        assert!(times().iter().all(|text| text.ends_with("ago") || text == "just now"), "{:?}", times());
+        choose(false, false);
+        assert_eq!(times(), Vec::<String>::new());
         window.close();
     }
 

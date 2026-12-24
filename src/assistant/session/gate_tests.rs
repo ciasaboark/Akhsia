@@ -162,6 +162,11 @@ impl Fixture {
         });
     }
 
+    /// Lets time pass for the conversation.
+    pub(crate) fn pass(&self, seconds: u64) {
+        self.passed.set(self.passed.get() + seconds);
+    }
+
     /// Runs until the turn asks for something or is over.
     pub(crate) fn rest(&self) {
         self.wait_until(|session| Self::waiting(session).is_some() || !session.is_running());

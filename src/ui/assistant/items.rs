@@ -37,7 +37,28 @@ enum Kind {
 
 pub(super) struct ItemView {
     pub(super) widget: gtk::Box,
+    /// What the item itself is shown in, above its times.
+    content: gtk::Box,
+    /// When it was written and how long it took.
+    time: gtk::Label,
+    /// How long the turn took that ended with it.
+    turn: gtk::Label,
     kind: Kind,
+}
+
+/// A small line for times. It is not part of what is copied from the chat.
+fn time_label() -> gtk::Label {
+    gtk::Label::builder().visible(false).xalign(0.0).wrap(true).css_classes(["dim-label", "caption", "numeric", "ai-time"]).build()
+}
+
+/// Shows `text`, or nothing, without a new layout when it is shown already.
+fn show_line(label: &gtk::Label, text: Option<&str>) {
+    label.set_visible(text.is_some());
+    if let Some(text) = text
+        && label.text() != text
+    {
+        label.set_text(text);
+    }
 }
 
 fn copy_button(tooltip: &str, text: impl Fn() -> String + 'static) -> gtk::Button {
@@ -359,13 +380,22 @@ fn fill(widget: &gtk::Box, item: &Item, expanded: &Rc<std::cell::Cell<bool>>, ac
 impl ItemView {
     pub(super) fn new(item: &Item, actions: &Rc<Actions>) -> Self {
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        let (time, turn) = (time_label(), time_label());
+        widget.append(&content);
         let kind = match item {
             Item::Response(_) => {
                 let body = gtk::Box::new(gtk::Orientation::Vertical, 6);
                 let text = Rc::new(std::cell::RefCell::new(String::new()));
-                widget.append(&body);
+                content.append(&body);
                 let copied = text.clone();
-                widget.append(&copy_button("Copy response", move || copied.borrow().clone()));
+                let copy = copy_button("Copy response", move || copied.borrow().clone());
+                copy.set_hexpand(true);
+                // Beside the button, which has the rest of its line to itself.
+                let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                line.append(&time);
+                line.append(&copy);
+                content.append(&line);
                 Kind::Response { body, blocks: Vec::new(), text }
             }
             Item::Thinking(_) => {
@@ -374,16 +404,30 @@ impl ItemView {
                 let heading = label("Thinking");
                 heading.add_css_class("caption-heading");
                 heading.add_css_class("dim-label");
-                widget.append(&heading);
-                widget.append(&text);
+                content.append(&heading);
+                content.append(&text);
                 Kind::Thinking(text)
             }
             Item::Tool { .. } => Kind::Tool { expanded: Rc::default() },
             _ => Kind::Other,
         };
-        let mut view = Self { widget, kind };
+        if time.parent().is_none() {
+            widget.append(&time);
+        }
+        if matches!(item, Item::User(_)) {
+            time.set_halign(gtk::Align::End);
+        }
+        widget.append(&turn);
+        let mut view = Self { widget, content, time, turn, kind };
         view.update(item, actions);
         view
+    }
+
+    /// Shows when the item was written and how long it and its turn took, each only when there is something to show.
+    pub(super) fn show_times(&self, item: Option<&(String, String)>, turn: Option<&str>) {
+        show_line(&self.time, item.map(|(text, _)| text.as_str()));
+        self.time.set_tooltip_text(item.map(|(_, tooltip)| tooltip.as_str()));
+        show_line(&self.turn, turn);
     }
 
     pub(super) fn update(&mut self, item: &Item, actions: &Rc<Actions>) {
@@ -393,8 +437,8 @@ impl ItemView {
                 show_blocks(body, blocks, markdown::parse(markdown), actions);
             }
             (Kind::Thinking(label), Item::Thinking(thinking)) => label.set_text(thinking),
-            (Kind::Tool { expanded }, item) => fill(&self.widget, item, expanded, actions),
-            (_, item) => fill(&self.widget, item, &Rc::default(), actions),
+            (Kind::Tool { expanded }, item) => fill(&self.content, item, expanded, actions),
+            (_, item) => fill(&self.content, item, &Rc::default(), actions),
         }
     }
 }
