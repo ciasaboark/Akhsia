@@ -15,6 +15,8 @@ pub(crate) enum Gate {
     /// Query results and pictures of pages with their data, which are sent to the AI provider.
     ViewData,
     TestConnection,
+    /// The structure of a database: names and types, and never rows.
+    InspectDatabase,
     ReadJob,
     ReadSettings,
     QueryEdits,
@@ -24,11 +26,12 @@ pub(crate) enum Gate {
 
 impl Gate {
     #[cfg(test)]
-    pub(crate) const ALL: [Self; 9] = [
+    pub(crate) const ALL: [Self; 10] = [
         Self::PageLayout,
         Self::ReportEdits,
         Self::ViewData,
         Self::TestConnection,
+        Self::InspectDatabase,
         Self::ReadJob,
         Self::ReadSettings,
         Self::QueryEdits,
@@ -42,6 +45,7 @@ impl Gate {
             Self::ReportEdits => "Report edits",
             Self::ViewData => "View data",
             Self::TestConnection => "Test connection",
+            Self::InspectDatabase => "Inspect database",
             Self::ReadJob => "Read job",
             Self::ReadSettings => "Read settings",
             Self::QueryEdits => "Query edits",
@@ -57,6 +61,7 @@ impl Gate {
             Self::ReportEdits => "Changing report details and prompts, and deleting prompts, queries and page sets",
             Self::ViewData => "Reading query results and un-redacted pictures of pages, which are sent to the AI provider",
             Self::TestConnection => "Testing the connection",
+            Self::InspectDatabase => "Reading the names and types of the database's tables and columns, but no rows",
             Self::ReadJob => "Reading the scheduled job",
             Self::ReadSettings => "Reading these settings",
             Self::QueryEdits => "Adding and changing queries",
@@ -82,7 +87,7 @@ impl Gate {
             Self::ViewData => 2,
             Self::ReportEdits | Self::TestConnection | Self::ReadJob | Self::ReadSettings => 5,
             Self::QueryEdits | Self::TemplateEdits => 3,
-            Self::RunReport => 2,
+            Self::RunReport | Self::InspectDatabase => 2,
         }
     }
 
@@ -414,7 +419,7 @@ mod tests {
             let (covered, closed) = gates.cover(&wanted, at(after(start, end)));
             assert!(!covered && closed.len() == 1 && gates.is_empty(), "{gate:?}");
         }
-        assert_eq!(Gate::ALL.map(Gate::minutes), [10, 5, 2, 5, 5, 5, 3, 3, 2]);
+        assert_eq!(Gate::ALL.map(Gate::minutes), [10, 5, 2, 5, 2, 5, 5, 3, 3, 2]);
     }
 
     #[test]

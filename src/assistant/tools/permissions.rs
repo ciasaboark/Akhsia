@@ -154,6 +154,11 @@ pub(crate) fn subject(app: &dyn AppAccess, gate: Gate, thing: &Thing) -> Result<
             }
             (profile.name.clone(), ThingState::new(vec![("the connection was changed", hash(&format!("{profile:?}")))]))
         }
+        // Allowed for connections that allow writes too: a database's structure is only ever read.
+        (Gate::InspectDatabase, Thing::Connection(id)) => {
+            let profile = connection(app, *id).ok_or("the connection was deleted")?;
+            (profile.name.clone(), ThingState::new(vec![("the connection was changed", hash(&format!("{:?}", run_profile(profile))))]))
+        }
         (Gate::TemplateEdits, Thing::Template(id)) => {
             (app.template_file(id).ok().flatten().ok_or("the template was deleted")?.template.title, ThingState::there())
         }
@@ -196,6 +201,11 @@ fn stays_on_the_connection(app: &dyn AppAccess, input: &Value) -> bool {
 pub(crate) fn offer(app: &dyn AppAccess, tool: &str, input: &Value) -> Offer {
     let report = || input["report_id"].as_u64().map(|id| vec![Thing::Report(id)]);
     let text = |key: &str| input[key].as_str().map(str::to_owned);
+    let named_connection = || {
+        let name = text("name")?;
+        let profile = app.state().connection_profiles.iter().find(|profile| profile.name == name)?;
+        Some(vec![Thing::Connection(profile.id)])
+    };
     let wanted: Option<(Gate, Vec<Thing>)> = match tool {
         "create_page_set" | "edit_page_set" | "add_widgets" | "edit_widgets" | "delete_widgets" | "add_attached_image" | "remove_attached_image" => {
             report().map(|things| (Gate::PageLayout, things))
@@ -208,9 +218,8 @@ pub(crate) fn offer(app: &dyn AppAccess, tool: &str, input: &Value) -> Offer {
         "summarize_results" | "read_results" | "inspect_rendered_page" => report().map(|things| (Gate::ViewData, things)),
         "run_report" => report().map(|things| (Gate::RunReport, things)),
         "edit_template" => text("template_id").map(|id| (Gate::TemplateEdits, vec![Thing::Template(id)])),
-        "test_connection" => text("name")
-            .and_then(|name| app.state().connection_profiles.iter().find(|profile| profile.name == name))
-            .map(|profile| (Gate::TestConnection, vec![Thing::Connection(profile.id)])),
+        "test_connection" => named_connection().map(|things| (Gate::TestConnection, things)),
+        "browse_database_schema" => named_connection().map(|things| (Gate::InspectDatabase, things)),
         "get_job" => text("job_id").map(|id| (Gate::ReadJob, vec![Thing::Job(id)])),
         "get_settings" => input["keys"]
             .as_array()

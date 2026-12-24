@@ -249,18 +249,18 @@ fn tables(profile: &ConnectionProfile, wanted: &[String]) -> Result<Value, Strin
         };
         return Ok(json!({ "schemas": schemas, "note": note }));
     }
-    let metadata = crate::query_execution::sqlite::inspect_metadata(profile)?;
+    let position = |table: &str| wanted.iter().position(|wanted| table.eq_ignore_ascii_case(wanted));
     let mut listed = Vec::new();
     let mut found = vec![false; wanted.len()];
-    for schema in &metadata.schemas {
-        for table in &schema.tables {
-            if wanted.is_empty() {
-                listed.push(json!({ "schema": schema.name, "table": table.name }));
-            } else if let Some(index) = wanted.iter().position(|wanted| table.name.eq_ignore_ascii_case(wanted)) {
-                found[index] = true;
-                listed.push(json!({ "schema": schema.name, "table": table.name, "columns": table.columns }));
-            }
+    for table in crate::query_execution::sqlite::read_structure(profile, |table| position(table).is_some())? {
+        let mut entry = json!({ "schema": "main", "table": table.name, "kind": table.kind });
+        if let Some(index) = position(&table.name) {
+            found[index] = true;
+            entry["columns"] = table.columns.iter().map(|(name, declared)| json!({ "name": name, "type": declared })).collect();
+        } else if !wanted.is_empty() {
+            continue;
         }
+        listed.push(entry);
     }
     if wanted.is_empty() {
         let more = listed.len() > MAX_TABLES;
@@ -298,7 +298,7 @@ fn browse(context: &mut Context<'_>, input: Browse) -> Result<Action, String> {
     if !wanted.is_empty() && find(context, &input.name)?.1.connection_type != ConnectionType::Sqlite {
         return Err(String::from("Columns can only be read from SQLite databases. For this connection only schema names can be read: call without tables."));
     }
-    let wants = if wanted.is_empty() { "read the names of tables or schemas of" } else { "read the names of columns in" };
+    let wants = if wanted.is_empty() { "read the names of tables or schemas of" } else { "read the names and types of columns in" };
     let asked = wanted.clone();
     let mut action = on_connection(context, &input.name, "Allow browsing the database?", "Allow Browsing", wants, move |profile| tables(&profile, &wanted))?;
     if !asked.is_empty() {
@@ -635,7 +635,7 @@ pub(super) fn tools() -> Vec<Tool> {
             get_connection,
         ),
         Tool::act(
-            ToolSpec::view("browse_database_schema", Area::Connections, "Connect to a database and read the names of its tables and columns.", "SQLite: without tables, lists the names of all tables and views; with tables, gives the columns of each of those, several at once. Other databases: only schema names, and tables must be left out. No data. The connection's own settings are read with get_connection.", browse_input).gated(),
+            ToolSpec::view("browse_database_schema", Area::Connections, "Connect to a database and read the names and types of its tables and columns.", "SQLite: without tables, lists all tables and views; with tables, gives the columns of each of those with their declared types (empty when none was declared), several at once. Other databases: only schema names, and tables must be left out. No data. The connection's own settings are read with get_connection.", browse_input).gated(),
             browse,
         ),
         Tool::act(
@@ -683,18 +683,21 @@ mod tests {
     #[test]
     fn the_columns_of_several_tables_are_read_at_once() {
         let path = std::env::temp_dir().join(format!("akhsia-browse-{}.db", uuid::Uuid::new_v4()));
-        rusqlite::Connection::open(&path).unwrap().execute_batch("create table orders (id integer, total real); create table people (name text); create table other (x text);").unwrap();
+        rusqlite::Connection::open(&path).unwrap().execute_batch("create table orders (id integer, total real); create table people (name text); create table other (x text); create view totals as select total, 1 as one from orders;").unwrap();
         let mut profile: ConnectionProfile = serde_json::from_value(json!({ "id": 1, "name": "Local", "description": null, "connection_type": "sqlite", "driver_name": "SQLite", "fields": [] })).unwrap();
         profile.fields.push(ConnectionFieldValue { key: "database_file".into(), label: "File".into(), value: path.display().to_string(), required: true, mask_in_ui: false, exclude_from_export: false });
 
         let all = tables(&profile, &[]).unwrap();
-        assert_eq!(all["tables"].as_array().unwrap().len(), 3);
+        assert_eq!(all["tables"].as_array().unwrap().len(), 4);
+        assert_eq!((&all["tables"][0]["kind"], &all["tables"][3]["kind"]), (&json!("table"), &json!("view")));
         assert!(all["tables"][0].get("columns").is_none());
 
         let some = tables(&profile, &names(&["People", "orders", "missing"])).unwrap();
         let described: Vec<&str> = some["tables"].as_array().unwrap().iter().map(|table| table["table"].as_str().unwrap()).collect();
         assert_eq!(described, ["orders", "people"]);
-        assert!(some["tables"].as_array().unwrap().iter().all(|table| !table["columns"].as_array().unwrap().is_empty()));
+        assert_eq!(some["tables"][0]["columns"], json!([{ "name": "id", "type": "INTEGER" }, { "name": "total", "type": "REAL" }]));
+        let view = tables(&profile, &names(&["totals"])).unwrap();
+        assert_eq!(view["tables"][0]["columns"], json!([{ "name": "total", "type": "REAL" }, { "name": "one", "type": "" }]));
         assert_eq!(some["not_found"], json!(["missing"]));
 
         let none = tables(&profile, &names(&["missing", "gone"])).unwrap_err();

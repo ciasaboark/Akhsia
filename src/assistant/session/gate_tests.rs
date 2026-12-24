@@ -945,6 +945,28 @@ fn a_connection_that_comes_to_allow_writes_is_asked_about_again() {
 }
 
 #[test]
+fn inspecting_a_database_can_be_allowed_for_two_minutes_and_for_that_connection_only() {
+    let browse = |name: &str| ("browse_database_schema", json!({"name": name}));
+    let test = ("test_connection", json!({"name": "Warehouse"}));
+    let fixture = Fixture::new(vec![browse("Warehouse"), browse("Other"), test, browse("Warehouse")]);
+    let path = std::env::temp_dir().join(format!("akhsia-inspect-{}.db", uuid::Uuid::new_v4()));
+    rusqlite::Connection::open(&path).unwrap().execute_batch("create table orders (id integer)").unwrap();
+    for profile in &mut fixture.app.borrow_mut().state.connection_profiles {
+        let file = json!({ "key": "database_file", "label": "File", "value": path.display().to_string(), "required": true });
+        profile.fields.push(serde_json::from_value(file).unwrap());
+    }
+    fixture.asked_for(Gate::InspectDatabase, Reply::AllowAndRemember);
+    assert_eq!(fixture.open(), [(Gate::InspectDatabase, "Warehouse".to_owned())]);
+    fixture.asked_for(Gate::InspectDatabase, Reply::Deny);
+    fixture.asked_for(Gate::TestConnection, Reply::Deny);
+    fixture.passed.set(119);
+    assert_eq!(fixture.ask(), Seen::Through("Inspect database"));
+    fixture.passed.set(120);
+    assert!(fixture.open().is_empty());
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn a_query_moved_to_another_connection_is_asked_about_though_query_edits_are_allowed() {
     let sql = |text: &str| ("create_query", json!({"report_id": 1, "name": text, "sql": format!("select '{text}'")}));
     let mut elsewhere = sql("c");
