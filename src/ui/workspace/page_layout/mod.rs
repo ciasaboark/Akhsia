@@ -179,6 +179,22 @@ thread_local! {
         RefCell::new(std::collections::HashMap::new());
 }
 
+thread_local! {
+    /// Where the user was in the page set viewer of a report whose view is about to be rebuilt.
+    static VIEW_PLACES: RefCell<std::collections::HashMap<u64, renderer::grid_viewer::ViewPlace>> =
+        RefCell::new(std::collections::HashMap::new());
+}
+
+/// Keeps the zoom and scroll position of the page set viewer of a report. Called before its view is taken down, so that
+/// the view built next goes back there.
+pub(crate) fn keep_view_place(report_id: u64) {
+    let place = renderer::grid_viewer::current_place();
+    VIEW_PLACES.with(|places| match place {
+        Some(place) => places.borrow_mut().insert(report_id, place),
+        None => places.borrow_mut().remove(&report_id),
+    });
+}
+
 /// What a report's page-layout view is showing, for the assistant: the screen, and the id of the page set when one is
 /// being edited.
 pub(crate) fn screen_of(report_id: u64) -> (&'static str, Option<String>) {
@@ -456,12 +472,15 @@ fn show_page_layout_preview(host: &Rc<PageLayoutHost>, focus: Option<usize>) {
         None => layout_adapter::shown_page_set(host.report_id, &ids_of(&host.page_sets.borrow()))
             .or_else(|| host.initial_page_set_id.clone()),
     };
+    // A page set the user opens starts at its first page. Only a rebuilt view goes back to where they were.
+    let kept_place = VIEW_PLACES.with(|places| places.borrow_mut().remove(&host.report_id)).filter(|_| focus.is_none());
     let host_for_add = host.clone();
     let (report_id, page_sets) = (host.report_id, host.page_sets.clone());
     let viewer = renderer::grid_viewer::build(renderer::grid_viewer::GridViewerConfig {
         page_sets: host.page_sets.clone(),
         report_title: host.report_title.clone(),
         initial_page_set_id: initial_id,
+        initial_place: kept_place,
         on_show_list: Rc::new(move || show_page_set_list_screen(&host_for_add)),
         on_page_set_changed: Rc::new(move |page_set_id| {
             layout_adapter::set_shown_page_set(report_id, &page_set_id, ids_of(&page_sets.borrow()));
@@ -684,5 +703,77 @@ mod tests {
         show_page_set(7104, "c");
         assert_eq!(chosen(&built(7104, &layout).1), "c");
         assert_eq!(chosen(&built(7104, &layout).1), "c");
+    }
+
+    /// Lets the window lay itself out and its timers run.
+    fn settle(milliseconds: u64) {
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(milliseconds);
+        while std::time::Instant::now() < until {
+            while relm4::gtk::glib::MainContext::default().iteration(false) {}
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    /// The scroller of the pages, which is the first one in the view apart from that in the drop-down's list.
+    fn page_scroller(widget: &relm4::gtk::Widget) -> Option<relm4::gtk::ScrolledWindow> {
+        if widget.is::<relm4::gtk::DropDown>() {
+            return None;
+        }
+        if let Some(found) = widget.downcast_ref::<relm4::gtk::ScrolledWindow>() {
+            return Some(found.clone());
+        }
+        let mut child = widget.first_child();
+        while let Some(current) = child {
+            if let Some(found) = page_scroller(&current) {
+                return Some(found);
+            }
+            child = current.next_sibling();
+        }
+        None
+    }
+
+    #[relm4::gtk::test]
+    fn a_rebuilt_view_goes_back_to_the_zoom_and_place_the_user_was_at() {
+        let window = relm4::gtk::Window::builder().default_width(900).default_height(700).build();
+        let show = |report_id: u64, layout: &PageLayoutV1| {
+            keep_view_place(report_id);
+            window.set_child(None::<&relm4::gtk::Widget>);
+            let (view, selector) = built(report_id, layout);
+            window.set_child(Some(&view));
+            window.present();
+            (page_scroller(&view).unwrap(), selector)
+        };
+        let at = |scroller: &relm4::gtk::ScrolledWindow| (scroller.hadjustment().value().round(), scroller.vadjustment().value().round());
+        let layout = layout_of(&["a", "b", "c"], None);
+        let (scroller, _) = show(7105, &layout);
+        settle(600);
+        for _ in 0..8 {
+            assert!(renderer::grid_viewer::zoom_with_wheel(-1.0));
+        }
+        settle(400);
+        scroller.hadjustment().set_value(310.0);
+        scroller.vadjustment().set_value(520.0);
+        settle(50);
+        assert_eq!(at(&scroller), (310.0, 520.0), "there is room to scroll");
+        let before = renderer::grid_viewer::current_place().unwrap();
+
+        // Rebuilt twice in a row, the second time before the first has been laid out.
+        show(7105, &layout);
+        let (scroller, _) = show(7105, &layout_of(&["new", "a", "b", "c"], None));
+        settle(600);
+        assert_eq!(at(&scroller), (310.0, 520.0));
+        assert_eq!(renderer::grid_viewer::current_place().unwrap(), before);
+
+        // The page set is deleted: the next one starts as usual, fitted to the window.
+        let (_, selector) = show(7105, &layout_of(&["new", "b", "c"], None));
+        settle(600);
+        assert_eq!(chosen(&selector), "b");
+        assert_ne!(renderer::grid_viewer::current_place().unwrap(), before);
+        let fitted = renderer::grid_viewer::current_place().unwrap();
+        // One that fits still fits after a rebuild.
+        show(7105, &layout_of(&["b", "c"], None));
+        settle(600);
+        assert_eq!(renderer::grid_viewer::current_place().unwrap(), fitted);
+        window.destroy();
     }
 }

@@ -51,6 +51,9 @@ const ZOOM_STEP: f64 = 1.2;
 /// How long the zoom must stay still before pages are rendered again at the new size. While zoom
 /// steps keep coming, the bitmaps already rendered are scaled to fit, so the zoom stays smooth.
 const ZOOM_SETTLE_MS: u64 = 200;
+/// How long the viewport's size must stay the same after a rebuild before the restored place counts as final. Until
+/// then the place is put back after each change of size, as the panels around the pages take a few frames to settle.
+const PLACE_SETTLE_MS: u64 = 300;
 /// How long an animated scroll takes.
 pub(crate) const SCROLL_ANIMATION_SECONDS: f64 = 0.3;
 /// Width of the minimap pane.
@@ -67,7 +70,48 @@ pub(crate) struct ViewerOptions {
     pub(crate) minimap: bool,
 }
 
+/// Where the user is in a page set, in terms that still mean something when its pages have changed.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ViewPlace {
+    page_set_id: String,
+    mode: ZoomMode,
+    zoom: f64,
+    /// Row and column of the page in the grid.
+    page: (usize, usize),
+    /// The point of that page in the middle of the viewport, as shares of its width and height.
+    point: (f64, f64),
+}
+
+/// The page grid along one axis, in canvas pixels.
+#[derive(Clone, Copy)]
+struct Axis {
+    margin: f64,
+    page: f64,
+    /// Pages along the axis.
+    count: usize,
+    viewport: f64,
+}
+
+impl Axis {
+    fn content(&self) -> f64 {
+        self.margin * 2.0 + self.count as f64 * self.page + (self.count.max(1) - 1) as f64 * PAGE_GAP_PX
+    }
+
+    /// The share of page `index` that is in the middle of the viewport at a scroll position.
+    fn share_at(&self, index: usize, scroll: f64) -> f64 {
+        (scroll + self.viewport / 2.0 - self.margin - index as f64 * (self.page + PAGE_GAP_PX)) / self.page
+    }
+
+    /// The nearest possible scroll position that has a share of page `index` in the middle of the viewport.
+    fn scroll_to(&self, index: usize, share: f64) -> f64 {
+        let middle = self.margin + index as f64 * (self.page + PAGE_GAP_PX) + share * self.page;
+        (middle - self.viewport / 2.0).clamp(0.0, (self.content().ceil() - self.viewport).max(0.0))
+    }
+}
+
 thread_local! {
+    /// The viewer built last.
+    static OPEN_VIEWER: RefCell<std::rc::Weak<Viewer>> = const { RefCell::new(std::rc::Weak::new()) };
     /// Zooms the open viewer for one wheel notch; returns whether a viewer took the event.
     static WHEEL_ZOOM: RefCell<Option<Rc<dyn Fn(f64) -> bool>>> = const { RefCell::new(None) };
     static OPTIONS: Cell<ViewerOptions> = const { Cell::new(ViewerOptions { single: false, minimap: true }) };
@@ -79,6 +123,14 @@ thread_local! {
 pub(crate) fn zoom_with_wheel(delta_y: f64) -> bool {
     let zoom = WHEEL_ZOOM.with(|slot| slot.borrow().clone());
     zoom.is_some_and(|zoom| zoom(delta_y))
+}
+
+/// Where the user is in the open viewer, for the viewer that is about to replace it. `None` when no viewer is in a
+/// window, as when the page set list or the editor shows.
+pub(crate) fn current_place() -> Option<ViewPlace> {
+    let viewer = OPEN_VIEWER.with(|open| open.borrow().upgrade())?;
+    viewer.paint.root()?;
+    viewer.place()
 }
 
 /// Returns the current viewer options.
@@ -102,6 +154,8 @@ pub(crate) struct GridViewerConfig {
     pub(crate) page_sets: Rc<RefCell<Vec<PageSetSummary>>>,
     pub(crate) report_title: String,
     pub(crate) initial_page_set_id: Option<String>,
+    /// Where the user was before the view was rebuilt. Used only when it is in the page set shown first.
+    pub(crate) initial_place: Option<ViewPlace>,
     /// Returns to the list of all page sets.
     pub(crate) on_show_list: Rc<dyn Fn()>,
     /// Called whenever the visible page set changes.
@@ -199,6 +253,10 @@ struct ViewerState {
     /// True while a pinch is held down. Renders wait for the whole pinch, however still the fingers
     /// are, and the quiet period only starts when the pinch ends.
     pinch_active: bool,
+    /// The place to put back after a rebuild, until the size of the viewport has settled.
+    restoring: Option<ViewPlace>,
+    /// Ends the restoring once the size has been still for `PLACE_SETTLE_MS`.
+    restore_settle: Option<glib::SourceId>,
 }
 
 /// Cancels every render on its way. A render not yet started is dropped by the pool.
@@ -410,6 +468,100 @@ impl Viewer {
             ((width - active.page_width * state.zoom) / 2.0).max(GRID_MARGIN_PX),
             ((height - active.page_height * state.zoom) / 2.0).max(GRID_MARGIN_PX),
         )
+    }
+
+    /// The page grid along both axes, or `None` before the viewport has a size.
+    fn axes(&self) -> Option<(Axis, Axis)> {
+        let (width, height) = (self.scroller.hadjustment().page_size(), self.scroller.vadjustment().page_size());
+        if width <= 1.0 || height <= 1.0 {
+            return None;
+        }
+        let (mx, my) = self.margin();
+        let state = self.state.borrow();
+        let active = state.active.as_ref()?;
+        Some((
+            Axis { margin: mx, page: active.page_width * state.zoom, count: active.cols, viewport: width },
+            Axis { margin: my, page: active.page_height * state.zoom, count: active.rows, viewport: height },
+        ))
+    }
+
+    /// Where the user is now. While an earlier place is still being put back, that is the answer.
+    fn place(&self) -> Option<ViewPlace> {
+        if let Some(place) = &self.state.borrow().restoring {
+            return Some(place.clone());
+        }
+        let (across, down) = self.axes()?;
+        let state = self.state.borrow();
+        let (row, col) = state.focused;
+        let (x, y) = state
+            .pending_scroll
+            .unwrap_or_else(|| (self.scroller.hadjustment().value(), self.scroller.vadjustment().value()));
+        Some(ViewPlace {
+            page_set_id: self.config.page_sets.borrow().get(state.active_index)?.page_id.clone(),
+            mode: self.zoom_bar.mode(),
+            zoom: state.zoom,
+            page: (row, col),
+            // One page at a time has no scroll position, and starts from the middle when scrolling is switched on.
+            point: if state.single { (0.5, 0.5) } else { (across.share_at(col, x), down.share_at(row, y)) },
+        })
+    }
+
+    /// Goes to the place being restored, as near as the pages there are now allow. Does nothing before the viewport
+    /// has a size: the place is kept until it does.
+    fn put_back_place(self: &Rc<Self>) {
+        let Some(place) = self.state.borrow().restoring.clone() else { return };
+        if self.scroller.hadjustment().page_size() <= 1.0 || self.scroller.vadjustment().page_size() <= 1.0 {
+            return;
+        }
+        let single = self.state.borrow().single;
+        let fits = single || place.mode == ZoomMode::Fit;
+        let zoom = if fits { self.fit_zoom() } else { place.zoom };
+        let page = {
+            let mut state = self.state.borrow_mut();
+            let Some((rows, cols)) = state.active.as_ref().map(|active| (active.rows, active.cols)) else { return };
+            state.zoom = zoom;
+            state.last_fit = if fits { zoom } else { state.last_fit };
+            state.user_zoomed = !fits;
+            state.focused = (place.page.0.min(rows.saturating_sub(1)), place.page.1.min(cols.saturating_sub(1)));
+            state.focused
+        };
+        self.zoom_bar.set_mode(if fits { ZoomMode::Fit } else { place.mode });
+        self.update_canvas_size();
+        if !single && let Some((across, down)) = self.axes() {
+            for (adjustment, axis, index, share) in [
+                (self.scroller.hadjustment(), across, page.1, place.point.0),
+                (self.scroller.vadjustment(), down, page.0, place.point.1),
+            ] {
+                // The scroller learns the new size of the pages in its next layout. Told now, it takes the position at
+                // once, so the pages are never drawn anywhere else first.
+                adjustment.set_upper(axis.content().ceil().max(axis.viewport));
+                adjustment.set_value(axis.scroll_to(index, share));
+            }
+        }
+        self.update_status();
+        let viewer = self.clone();
+        let settle = glib::timeout_add_local_once(Duration::from_millis(PLACE_SETTLE_MS), move || {
+            viewer.state.borrow_mut().restore_settle = None;
+            viewer.state.borrow_mut().restoring = None;
+            sync_minimap_scroll(&viewer);
+            viewer.paint.queue_draw();
+        });
+        let previous = self.state.borrow_mut().restore_settle.replace(settle);
+        if let Some(previous) = previous {
+            previous.remove();
+        }
+    }
+
+    /// Forgets the place being restored, because the user has moved on.
+    fn stop_restoring(&self) {
+        let settle = {
+            let mut state = self.state.borrow_mut();
+            state.restoring = None;
+            state.restore_settle.take()
+        };
+        if let Some(settle) = settle {
+            settle.remove();
+        }
     }
 
     /// Returns the grid content size at the current zoom.
@@ -680,6 +832,7 @@ impl Viewer {
 
     /// Moves both scroll positions to a target, easing when animated.
     fn animate_to(self: &Rc<Self>, target_x: f64, target_y: f64, animate: bool) {
+        self.stop_restoring();
         if let Some(source) = self.state.borrow_mut().animation.take() {
             source.remove();
         }
@@ -805,6 +958,7 @@ impl Viewer {
         if (zoom - old_zoom).abs() < 1e-6 {
             return;
         }
+        self.stop_restoring();
         self.state.borrow_mut().user_zoomed = true;
         let ratio = zoom / old_zoom;
         let (anchor_x, anchor_y) = anchor.unwrap_or((h.page_size() / 2.0, v.page_size() / 2.0));
@@ -862,6 +1016,7 @@ impl Viewer {
 
     /// Re-fits the focused page to the viewport and centers it.
     fn refit(self: &Rc<Self>) {
+        self.stop_restoring();
         let zoom = self.fit_zoom();
         {
             let mut state = self.state.borrow_mut();
@@ -892,6 +1047,12 @@ impl Viewer {
 
     /// Switches the viewer to another page set.
     fn show_page_set(self: &Rc<Self>, index: usize) {
+        self.stop_restoring();
+        self.show_page_set_at(index, None);
+    }
+
+    /// Switches the viewer to another page set, at `place` when that is in it, and otherwise at its first page.
+    fn show_page_set_at(self: &Rc<Self>, index: usize, place: Option<ViewPlace>) {
         let page_set = self.config.page_sets.borrow().get(index).cloned();
         let Some(page_set) = page_set else { return };
         let active = build_active(&page_set, &self.config.report_title);
@@ -909,6 +1070,7 @@ impl Viewer {
             state.focused = (0, 0);
             state.fitted = false;
             state.user_zoomed = false;
+            state.restoring = place.filter(|place| place.page_set_id == page_set.page_id && state.active.is_some());
         }
         (self.config.on_page_set_changed)(page_set.page_id.clone());
         self.refresh_pills();
@@ -918,6 +1080,10 @@ impl Viewer {
         self.update_status();
         let viewer = self.clone();
         glib::idle_add_local_once(move || {
+            if viewer.state.borrow().restoring.is_some() {
+                viewer.put_back_place();
+                return;
+            }
             viewer.state.borrow_mut().focused = (0, 0);
             viewer.refit();
             viewer.update_status();
@@ -1657,6 +1823,8 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
             scroll_scheduled: false,
             zoom_settle: None,
             pinch_active: false,
+            restoring: None,
+            restore_settle: None,
             last_fit: 0.0,
             single: false,
             visible: HashSet::new(),
@@ -1680,6 +1848,7 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
     });
 
     *target.borrow_mut() = Rc::downgrade(&viewer);
+    OPEN_VIEWER.with(|open| *open.borrow_mut() = Rc::downgrade(&viewer));
     {
         // The minimap fits the width of its panel, so dragging the divider redraws it.
         let weak = Rc::downgrade(&viewer);
@@ -1714,6 +1883,10 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
             // React only to viewport resizes, not to our own content-size updates.
             if (adjustment.page_size() - last_page_size.get()).abs() > 0.5 {
                 last_page_size.set(adjustment.page_size());
+                if viewer.state.borrow().restoring.is_some() {
+                    viewer.put_back_place();
+                    return;
+                }
                 let (refit, single) = {
                     let state = viewer.state.borrow();
                     (!state.user_zoomed, state.single)
@@ -1947,7 +2120,8 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
             }));
         });
     }
-    viewer.show_page_set(initial_index);
+    let initial_place = viewer.config.initial_place.clone();
+    viewer.show_page_set_at(initial_index, initial_place);
     viewer.refresh_pills();
     // Ctrl+Page Up and Ctrl+Page Down go to the previous and next page set, and wrap round at the ends. It
     // is caught on the way down so it works wherever the focus is, and before the plain Page Up and Page
@@ -1985,6 +2159,42 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
         crate::ui::focus::take_keyboard_if_free(first_focus.upcast_ref());
     });
     root.upcast()
+}
+
+#[cfg(test)]
+mod place_tests {
+    use super::Axis;
+
+    fn axis(page: f64, count: usize) -> Axis {
+        Axis { margin: 72.0, page, count, viewport: 600.0 }
+    }
+
+    #[test]
+    fn a_place_survives_a_rebuild_of_the_same_pages_exactly() {
+        let down = axis(1000.0, 9);
+        for scroll in [0.0, 417.0, 3210.5, 8000.0] {
+            let share = down.share_at(3, scroll);
+            assert!((down.scroll_to(3, share) - scroll).abs() < 1e-6, "{scroll}");
+        }
+    }
+
+    #[test]
+    fn a_place_follows_its_page_when_pages_are_added_or_change_size() {
+        let share = axis(1000.0, 5).share_at(2, axis(1000.0, 5).scroll_to(2, 0.25));
+        assert!((share - 0.25).abs() < 1e-9);
+        // More pages after it do not move it, and a page of another size has the same share of it in the middle.
+        assert_eq!(axis(1000.0, 5).scroll_to(2, share), axis(1000.0, 50).scroll_to(2, share));
+        assert!((axis(700.0, 5).share_at(2, axis(700.0, 5).scroll_to(2, share)) - 0.25).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_place_that_no_longer_exists_becomes_the_nearest_that_does() {
+        let short = axis(1000.0, 2);
+        let end = short.content() - short.viewport;
+        assert_eq!(short.scroll_to(1, 3.0), end);
+        assert_eq!(short.scroll_to(0, -2.0), 0.0);
+        assert_eq!(axis(100.0, 1).scroll_to(0, 0.9), 0.0, "everything fits");
+    }
 }
 
 #[cfg(test)]

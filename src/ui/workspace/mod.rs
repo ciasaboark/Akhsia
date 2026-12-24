@@ -642,6 +642,9 @@ impl WorkspaceHostComponent {
         }
 
         let previous_viewports = self.capture_rendered_table_viewports();
+        if let Some(report_id) = self.rendered_report_id {
+            page_layout::keep_view_place(report_id);
+        }
         clear_children(&self.active_report_host);
         let query_entries = active_report.report.queries_for_storage();
         let query_names: Vec<String> = query_entries

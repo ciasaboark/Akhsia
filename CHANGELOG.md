@@ -17,6 +17,7 @@ What has changed in each version of Akhsia.
 - Fixed a bug where the AI assistant could not see attached images or pictures of pages through an OpenAI-compatible connection.
 - Fixed a bug where a picture that the AI provider did not accept stopped the assistant's conversation.
 - Fixed a bug where the page set view jumped to another page set while the AI assistant was editing a report.
+- The page set view now keeps its zoom and scroll position when the AI assistant edits a report or its data is refreshed.
 - Fixed a bug where a report could reopen on the wrong page set when several reports had been open.
 
 ## 1.0.2
