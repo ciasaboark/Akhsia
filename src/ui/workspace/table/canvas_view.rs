@@ -1253,13 +1253,17 @@ impl TableCanvas {
             });
         }
         let canvas = self.clone();
-        // TEMPORARY: a timeout with a small slice instead of an idle callback, to slow big copies.
-        glib::timeout_add_local(std::time::Duration::from_millis(super::COPY_TEST_SLICE_PAUSE_MS), move || {
+        glib::idle_add_local(move || {
             if run.cancelled.get() {
                 canvas.end_copy(&run);
                 return glib::ControlFlow::Break;
             }
-            let finished = job.step(&canvas.result, super::COPY_TEST_ROWS_PER_SLICE);
+            let started = std::time::Instant::now();
+            let slice = std::time::Duration::from_millis(super::COPY_SLICE_MS);
+            let mut finished = false;
+            while started.elapsed() < slice && !finished {
+                finished = job.step(&canvas.result, 256);
+            }
             run.done.set(job.done_rows());
             if let Some((_, label)) = run.popup.borrow().as_ref() {
                 label.set_text(&copy_progress_text(run.done.get(), run.total));
@@ -1650,6 +1654,41 @@ mod tests {
         assert!(canvas.spacer.has_focus());
         assert_eq!(canvas.scroller.vadjustment().value(), 1000.0);
         window.destroy();
+    }
+
+    #[gtk::test]
+    fn a_big_copy_is_complete_and_lets_the_window_go_on() {
+        const ROWS: usize = 100_000;
+        let (canvas, _widget, _receiver) = table(ROWS);
+        canvas.select(vec![ReportSelection::All]);
+        let turns = Rc::new(Cell::new(0));
+        let ticking = {
+            let turns = turns.clone();
+            glib::timeout_add_local(std::time::Duration::from_millis(1), move || {
+                turns.set(turns.get() + 1);
+                glib::ControlFlow::Continue
+            })
+        };
+        let started = std::time::Instant::now();
+        assert!(canvas.copy_selection(CopyKind::Plain));
+        while canvas.copying.borrow().is_some() && started.elapsed().as_secs() < 60 {
+            glib::MainContext::default().iteration(true);
+        }
+        println!("MEASURED {ROWS} rows copied in {:?}, with {} turns for the window", started.elapsed(), turns.get());
+        assert!(turns.get() > 0, "nothing else had a turn");
+        ticking.remove();
+        let copied = Rc::new(RefCell::new(None));
+        let into = copied.clone();
+        canvas.spacer.clipboard().read_text_async(gio::Cancellable::NONE, move |text| {
+            into.replace(text.ok().flatten().map(|text| text.to_string()));
+        });
+        let started = std::time::Instant::now();
+        while copied.borrow().is_none() && started.elapsed().as_secs() < 20 {
+            glib::MainContext::default().iteration(false);
+        }
+        let copied = copied.take().unwrap();
+        assert_eq!(copied.lines().count(), ROWS);
+        assert!(copied.starts_with("x0\ty0\n") && copied.ends_with("x99999\ty99999"));
     }
 
     #[gtk::test]

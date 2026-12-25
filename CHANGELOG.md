@@ -30,6 +30,7 @@ What has changed in each version of Akhsia.
 - Added a right-click menu to the table layout for selecting and copying.
 - Ctrl+Shift+A now selects a whole table with its headers.
 - Fixed a bug where a scrolled table could jump back to the top when you clicked it.
+- Fixed a bug where copying many rows from a table took far longer than it should.
 - The AI assistant's chat now shows how many characters were copied.
 - Fixed a bug where Ctrl+C and Ctrl+A in the docked AI assistant's chat copied and selected the report's cells instead of the chat's text.
 
