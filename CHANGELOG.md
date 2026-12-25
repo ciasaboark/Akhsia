@@ -28,6 +28,8 @@ What has changed in each version of Akhsia.
 - You can now select and copy text across several messages in the AI assistant's chat, your own included.
 - Added "Copy with Formatting" to the AI assistant's chat. It copies as Markdown, says who wrote what, and includes the tool calls in between.
 - Added a right-click menu to the table layout for selecting and copying.
+- Images you attach in the AI assistant's chat are now sent along with your message, so the model sees them right away.
+- Fixed a bug where images were lost from a message to the AI assistant that was taken back before it was sent.
 - Ctrl+Shift+A now selects a whole table with its headers.
 - Fixed a bug where a scrolled table could jump back to the top when you clicked it.
 - Fixed a bug where copying many rows from a table took far longer than it should.

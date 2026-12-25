@@ -17,7 +17,7 @@ use crate::error::ProviderError;
 use crate::limits::{self, CallLimits, TokenLimits, TokenTotals};
 use crate::model::{Block, Message, ReasoningLevel, Role, StopReason, ToolCall, ToolResult, Usage};
 use crate::provider::{ModelInfo, Provider, Request, StreamEvent};
-use crate::steering::Steering;
+use crate::steering::{Steering, Written};
 use crate::tools::{CallCounter, Registry, ToolSpec, ToolSwitches, UsageKind};
 
 mod advice;
@@ -192,7 +192,7 @@ pub enum Event {
     ToolAdvice { call: ToolCall, text: String },
     Warning(String),
     Compacted(Compacted),
-    /// The message the user wrote during the turn is on its way to the model.
+    /// The message the user wrote during the turn is on its way to the model. This is how the user is shown it.
     Steered(String),
 }
 
@@ -301,10 +301,10 @@ const ONE_CALL_AT_A_TIME: &str = "This tool call was not carried out, because on
 first call in your last response was run instead. This is not an error, and you did nothing wrong. Read the result of the \
 first call, then make this one again on its own if it is still needed.";
 
-/// Added to a tool result in place of its picture, for a model that is known not to take any.
+/// Added in place of a picture, for a model that is known not to take any.
 const PICTURE_NOT_TAKEN: &str = "\n(The picture was left out: this model does not take images.)";
 
-/// Added to a tool result in place of its picture, when the request was only accepted without it.
+/// Added in place of a picture, when the request was only accepted without it.
 const PICTURE_REFUSED: &str = "\n(The picture was left out: the server did not accept it. You have not seen it, so do not describe it.)";
 
 /// What the user is told when that happens.
@@ -359,12 +359,16 @@ impl Turn<'_> {
             }
             let mut request = self.request(Vec::new());
             self.shorten(&request, history, window).await;
-            if let Some(text) = self.steering.take() {
-                self.steer(history, text, std::mem::take(&mut set_aside));
+            if let Some(written) = self.steering.take() {
+                self.steer(history, written, std::mem::take(&mut set_aside));
             }
+            compaction::forget_old_pictures(history);
             request.messages = history.clone();
-            if refused.is_some() {
-                leave_out_pictures(&mut request.messages);
+            // They stay in the conversation, which may move to a model that can see.
+            if self.is_blind() {
+                leave_out_pictures(&mut request.messages, PICTURE_NOT_TAKEN);
+            } else if refused.is_some() {
+                leave_out_pictures(&mut request.messages, PICTURE_REFUSED);
             }
             let overhead = overhead(&request);
 
@@ -398,7 +402,7 @@ impl Turn<'_> {
                 Some(Ok(response)) => {
                     // The pictures were what was wrong. They would be refused again with every later request.
                     if refused.take().is_some() {
-                        leave_out_pictures(history);
+                        leave_out_pictures(history, PICTURE_REFUSED);
                         self.host.event(Event::Warning(PICTURE_REFUSED_NOTICE.to_owned()));
                     }
                     response
@@ -424,7 +428,12 @@ impl Turn<'_> {
                         compacted = compaction::compact_to(self.provider, &request, history, budget, overhead) => compacted,
                     };
                     let Some((outcome, usage)) = compacted else {
-                        return TurnEnd::Failed(error);
+                        // Nothing older is left to remove, but the pictures may be what does not fit.
+                        if refused.is_none() && !self.is_blind() && has_pictures(history) {
+                            refused = Some(error);
+                            continue;
+                        }
+                        return TurnEnd::Failed(refused.unwrap_or(error));
                     };
                     compaction::strip_provider_data(history);
                     self.record(usage, UsageKind::Compaction).await;
@@ -436,7 +445,8 @@ impl Turn<'_> {
                 Some(Err(error))
                     if refused.is_none()
                         && !answering
-                        && matches!(error.kind, ErrorKind::Rejected | ErrorKind::ServiceDown)
+                        && matches!(error.kind, ErrorKind::Rejected | ErrorKind::ServiceDown | ErrorKind::ContextFull)
+                        && !self.is_blind()
                         && has_pictures(history) =>
                 {
                     refused = Some(error);
@@ -552,14 +562,19 @@ impl Turn<'_> {
     }
 
     /// Puts the user's message where the model reads it next: after the results of its calls, or on its own.
-    fn steer(&self, history: &mut Vec<Message>, text: String, set_aside: bool) {
+    fn steer(&self, history: &mut Vec<Message>, written: Written, set_aside: bool) {
         let note = if set_aside { STEERED_AFTER_CANCELLING } else { STEERED };
-        let block = Block::Text { text: format!("{note}\n\n{text}") };
+        let message = Message::user_with(format!("{note}\n\n{}", written.text), written.pictures);
         match history.last_mut() {
-            Some(last) if last.role == Role::User => last.blocks.push(block),
-            _ => history.push(Message { role: Role::User, blocks: vec![block] }),
+            Some(last) if last.role == Role::User => last.blocks.extend(message.blocks),
+            _ => history.push(message),
         }
-        self.host.event(Event::Steered(text));
+        self.host.event(Event::Steered(written.shown));
+    }
+
+    /// Whether the model is known not to take pictures.
+    fn is_blind(&self) -> bool {
+        self.settings.model_info.as_ref().is_some_and(|model| model.supports_images == Some(false))
     }
 
     fn request(&self, messages: Vec<Message>) -> Request {
@@ -697,8 +712,7 @@ impl Turn<'_> {
         };
         match execution {
             Execution::Done { mut content, mut images } => {
-                let blind = self.settings.model_info.as_ref().is_some_and(|model| model.supports_images == Some(false));
-                if blind && !images.is_empty() {
+                if self.is_blind() && !images.is_empty() {
                     images.clear();
                     content.push_str(PICTURE_NOT_TAKEN);
                 }
@@ -713,17 +727,24 @@ impl Turn<'_> {
 }
 
 fn has_pictures(messages: &[Message]) -> bool {
-    messages.iter().flat_map(|message| &message.blocks).any(|block| matches!(block, Block::ToolResult(result) if !result.images.is_empty()))
+    messages.iter().flat_map(|message| &message.blocks).any(|block| match block {
+        Block::ToolResult(result) => !result.images.is_empty(),
+        Block::Picture(_) => true,
+        _ => false,
+    })
 }
 
-/// Takes the pictures out of every tool result, and says so in their place.
-fn leave_out_pictures(messages: &mut [Message]) {
-    for block in messages.iter_mut().flat_map(|message| &mut message.blocks) {
-        if let Block::ToolResult(result) = block
-            && !result.images.is_empty()
-        {
-            result.images.clear();
-            result.content.push_str(PICTURE_REFUSED);
+/// Takes every picture out, and says why in its place.
+fn leave_out_pictures(messages: &mut [Message], why: &str) {
+    for message in messages {
+        message.replace_pictures(|_| why.to_owned());
+        for block in &mut message.blocks {
+            if let Block::ToolResult(result) = block
+                && !result.images.is_empty()
+            {
+                result.images.clear();
+                result.content.push_str(why);
+            }
         }
     }
 }

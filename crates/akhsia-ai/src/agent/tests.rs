@@ -3,6 +3,7 @@ use std::sync::Mutex;
 use serde_json::json;
 
 use super::*;
+use crate::model::Picture;
 use crate::steering::Steering;
 use crate::error::ErrorKind;
 use crate::scripted::{ScriptedProvider, Step};
@@ -660,6 +661,125 @@ async fn a_refused_picture_is_taken_out_and_the_conversation_goes_on() {
         assert!(!has_pictures(&history), "a later request must not be refused for the same picture");
         assert!(warned(&host), "the user is told");
     }
+}
+
+/// Runs a turn on a message that the user attached a picture to.
+async fn run_with_an_attached_picture(provider: &ScriptedProvider, host: &Fake, supports: Option<bool>) -> (TurnEnd, Vec<Message>) {
+    let (registry, switches, mut settings) = (registry(), ToolSwitches::default(), settings());
+    settings.model_info = Some(crate::provider::ModelInfo { supports_images: supports, ..crate::provider::ModelInfo::named("m") });
+    let mut history = vec![Message::user_with("what is this?", vec![Picture { id: "p1".into(), png: vec![1, 2, 3] }])];
+    let end = Turn { provider, registry: &registry, switches: &switches, host, settings: &settings, cancelled: cancellation().1, steering: Steering::default() }
+        .run(&mut history)
+        .await;
+    (end, history)
+}
+
+#[tokio::test]
+async fn an_attached_picture_goes_with_the_message_unless_the_model_is_known_not_to_take_any() {
+    for (supports, sent) in [(Some(true), true), (None, true), (Some(false), false)] {
+        let provider = ScriptedProvider::new([Step::text("a logo")]);
+        let host = Fake::default();
+        let (end, history) = run_with_an_attached_picture(&provider, &host, supports).await;
+        assert_eq!(end, TurnEnd::Completed);
+        let first = &provider.requests()[0].messages[0];
+        assert_eq!(first.pictures().count() == 1, sent, "{supports:?}");
+        assert_eq!(first.text().contains("this model does not take images"), !sent);
+        assert!(has_pictures(&history), "it stays for a model that can see");
+        assert!(!warned(&host));
+    }
+}
+
+#[tokio::test]
+async fn an_attached_picture_that_is_refused_is_left_out_and_the_message_is_sent_again() {
+    let provider = ScriptedProvider::new([refusal(ErrorKind::Rejected, "no images"), Step::text("I cannot see it")]);
+    let host = Fake::default();
+    let (end, history) = run_with_an_attached_picture(&provider, &host, None).await;
+    assert_eq!(end, TurnEnd::Completed);
+    let requests = provider.requests();
+    assert!(has_pictures(&requests[0].messages) && !has_pictures(&requests[1].messages));
+    assert!(requests[1].messages[0].text().contains("You have not seen it"));
+    assert!(!has_pictures(&history) && warned(&host));
+    // A model known to be blind was sent none, so a refusal is not about them.
+    let provider = ScriptedProvider::new([refusal(ErrorKind::Rejected, "no"), Step::text("never reached")]);
+    let (end, history) = run_with_an_attached_picture(&provider, &Fake::default(), Some(false)).await;
+    assert!(matches!(end, TurnEnd::Failed(_)) && has_pictures(&history));
+    assert_eq!(provider.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn every_kind_of_connection_sends_a_refused_message_again_without_the_picture_but_with_its_id() {
+    use crate::providers::fake_server::{Answer, FakeServer};
+    use crate::providers::{chat_completions::ChatCompletions, claude::Claude, ollama::Ollama, openai::{Auth, OpenAi}};
+    use crate::connection::Secret;
+
+    // As LocalAI refuses a picture for a model that only reads text.
+    let localai = json!({"error": {"code": 500, "message": "rpc error: code = InvalidArgument desc = image input is not supported - hint: if this is unexpected, you may need to provide the mmproj", "type": ""}});
+    type Connect = fn(&str) -> Box<dyn Provider>;
+    let chat: Connect = |url| Box::new(ChatCompletions::new(&format!("{url}/v1"), Secret::default()));
+    let ollama: Connect = |url| Box::new(Ollama::new(url, Secret::default()));
+    let claude: Connect = |url| Box::new(Claude::new(Some(url), Secret::default()));
+    let openai: Connect = |url| Box::new(OpenAi::new(Some(url), Secret::default(), Auth::ApiKey));
+    let said_by_chat = Answer::events(&[json!({"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]})]);
+    let said_by_ollama = Answer::lines(&[json!({"message": {"role": "assistant", "content": "ok"}, "done": true, "done_reason": "stop"})]);
+    let said_by_claude = Answer::events(&[
+        json!({"type": "message_start", "message": {"usage": {"input_tokens": 1, "output_tokens": 1}}}),
+        json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
+        json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "ok"}}),
+        json!({"type": "content_block_stop", "index": 0}),
+        json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 1}}),
+        json!({"type": "message_stop"}),
+    ]);
+    let said_by_openai = Answer::events(&[
+        json!({"type": "response.output_item.done", "item": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "ok"}]}}),
+        json!({"type": "response.completed", "response": {"usage": {"input_tokens": 1, "output_tokens": 1}}}),
+    ]);
+    let cases: Vec<(&str, Connect, Answer, Answer)> = vec![
+        ("LocalAI", chat, Answer::status(500, localai), said_by_chat.clone()),
+        ("a 400", chat, Answer::status(400, json!({"error": {"message": "This model does not support image input."}})), said_by_chat.clone()),
+        ("a 404, as routers give", chat, Answer::status(404, json!({"error": {"message": "No endpoints found that support image input"}})), said_by_chat.clone()),
+        ("a 413", chat, Answer::status(413, json!({"error": {"message": "Request entity too large"}})), said_by_chat.clone()),
+        ("an error in the stream", chat, Answer::events(&[json!({"error": {"message": "image input is not supported"}})]), said_by_chat.clone()),
+        ("too large for the model", chat, Answer::status(400, json!({"error": {"code": 400, "message": "request (32849 tokens) exceeds the available context size (32768 tokens), try increasing it", "type": "exceed_context_size_error"}})), said_by_chat),
+        ("Ollama", ollama, Answer::status(500, json!({"error": "this model is missing data required for image input"})), said_by_ollama),
+        ("Claude", claude, Answer::status(400, json!({"type": "error", "error": {"type": "invalid_request_error", "message": "Could not process image"}})), said_by_claude),
+        ("OpenAI", openai, Answer::status(400, json!({"error": {"code": "invalid_image", "message": "The image is not valid."}})), said_by_openai),
+    ];
+    let line = crate::model::picture_line("logo.png", "p1", 2, 3);
+    // Whether the server said nothing about pictures, or wrongly said that the model takes them.
+    for supports in [None, Some(true)] {
+        for (name, connect, refusal, answer) in &cases {
+            let server = FakeServer::start(vec![refusal.clone(), answer.clone()]).await;
+            let provider = connect(&server.url);
+            let (registry, switches, mut settings) = (registry(), ToolSwitches::default(), settings());
+            settings.model_info = Some(crate::provider::ModelInfo { supports_images: supports, context_window: Some(100_000), ..crate::provider::ModelInfo::named("m") });
+            let host = Fake::default();
+            let mut history = vec![Message::user_with(format!("what is this?\n{line}"), vec![Picture { id: "p1".into(), png: b"PICTURE".to_vec() }])];
+            let end = Turn { provider: provider.as_ref(), registry: &registry, switches: &switches, host: &host, settings: &settings, cancelled: cancellation().1, steering: Steering::default() }
+                .run(&mut history)
+                .await;
+            assert_eq!(end, TurnEnd::Completed, "{name}");
+            assert_eq!(history.last().unwrap().text(), "ok", "{name}");
+            let sent = server.received();
+            assert_eq!(sent.len(), 2, "{name}");
+            assert!(sent[0].text.contains("UElDVFVSRQ=="), "{name}: the picture is tried first");
+            assert!(!sent[1].text.contains("UElDVFVSRQ=="), "{name}: and not sent again");
+            assert!(sent[1].text.contains("attachment_id p1, 2x3") && sent[1].text.contains("You have not seen it"), "{name}: {}", sent[1].text);
+            assert!(warned(&host), "{name}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_picture_written_during_the_turn_reaches_the_model_with_its_message() {
+    let provider = ScriptedProvider::new([Step::text("seen")]);
+    let writer = Writer::default();
+    writer.steering.add(crate::steering::Written { words: "this".into(), shown: "this\n[image: a]".into(), text: "this, attached".into(), pictures: vec![Picture { id: "p1".into(), png: vec![1] }] });
+    let (_, _) = steered(&provider, &writer).await;
+    let sent = &provider.requests()[0].messages;
+    let last = sent.last().unwrap();
+    assert!(last.text().ends_with("this, attached"));
+    assert_eq!(last.pictures().map(|picture| picture.id.as_str()).collect::<Vec<_>>(), ["p1"]);
+    assert!(writer.host.events.lock().unwrap().iter().any(|event| matches!(event, Event::Steered(shown) if shown == "this\n[image: a]")));
 }
 
 #[tokio::test]

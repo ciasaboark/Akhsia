@@ -134,7 +134,10 @@ Point at a time for the full dates. Times are not sent to the AI provider, and a
 
 ## Pictures
 
-The assistant looks at images you attach, and at pictures of pages, only if the model you chose can see. If the model or
+Images you attach are sent along with your message. The latest four stay in the conversation. The assistant can still
+look at an older one again, for up to a day or until you start a new conversation.
+
+The assistant sees images you attach, and pictures of pages, only if the model you chose can see. If the model or
 its server does not take pictures, the picture is left out and the model is told so. When a server refuses a picture, the
 chat says so too, and the conversation carries on without it.
 
