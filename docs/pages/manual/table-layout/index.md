@@ -27,7 +27,12 @@ You can select data in the table to copy it:
 | One cell | Select the cell. |
 | A whole row | Select its row selector, on the left. |
 | A whole column | Select the thin strip above its heading. |
-| Everything | Select the cell in the top left corner, above the row selectors. |
+| All the data | Select the cell in the top left corner, above the row selectors. |
+| All the data and the headings | Select the cell in the top left corner twice. |
+
+You can also right-click the table. The menu has **Select** > **All** and **Select** > **All (with Headers)**, as well as the
+commands for copying, and shows the keyboard shortcuts for them. If you right-click outside the selection, what you
+clicked is selected first.
 
 ### Copying
 

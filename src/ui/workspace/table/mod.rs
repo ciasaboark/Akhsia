@@ -30,14 +30,11 @@ pub(crate) const CAPABILITIES: ReportViewCapabilities = ReportViewCapabilities {
     ..ReportViewCapabilities::NONE
 };
 
-/// Number of leading rows that should always be considered for column sizing.
 /// How long a copy may run before the progress popup appears, in milliseconds.
 pub(crate) const COPY_PROGRESS_DELAY_MS: u64 = 500;
-/// TEMPORARY, for testing the copy progress popup: each slice of a copy handles this many rows,
-/// then waits this long. Remove both, and the throttling in `copy_selection`, once testing is done (the copy then
-/// goes back to an idle callback that works in slices of a few milliseconds).
-pub(crate) const COPY_TEST_ROWS_PER_SLICE: usize = 500;
-pub(crate) const COPY_TEST_SLICE_PAUSE_MS: u64 = 60;
+/// How long one slice of a copy may run before the screen gets a turn, in milliseconds.
+pub(crate) const COPY_SLICE_MS: u64 = 8;
+/// Number of leading rows that should always be considered for column sizing.
 const COLUMN_WIDTH_LEADING_ROW_SAMPLE: usize = 250;
 /// Fraction of the remaining rows to sample for approximate column sizing.
 const COLUMN_WIDTH_REMAINING_ROW_SAMPLE_PERCENT: usize = 5;

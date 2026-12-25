@@ -10,7 +10,7 @@ use std::hash::{Hash, Hasher};
 use std::rc::{Rc, Weak};
 
 use relm4::gtk;
-use relm4::gtk::glib;
+use relm4::gtk::{gio, glib};
 use relm4::gtk::prelude::*;
 
 use super::super::zoom_bar::{ZoomActions, ZoomBar, ZoomMode};
@@ -21,7 +21,8 @@ use crate::formatting::FormatSettings;
 use super::CellFormats;
 use crate::state::{
     QueryResult, ReportSelection, TableSelectionMode, apply_table_selection, next_column_gutter_selection,
-    ClipboardCopyJob, CopyKind, next_select_all_target,
+    ClipboardCopyJob, CopyKind, column_is_selected, data_cell_is_selected, header_cell_is_selected, next_select_all_target,
+    row_is_selected,
 };
 
 /// How much one Ctrl + wheel notch changes the zoom.
@@ -172,6 +173,32 @@ pub(crate) fn set_freeze_header(enabled: bool) {
 /// Copies the selection of the table that is showing; returns whether there was one to copy.
 pub(crate) fn copy_selection(kind: CopyKind) -> bool {
     showing_view().is_some_and(|view| view.copy_selection(kind))
+}
+
+/// The menu's entries for copying.
+const COPY_ACTIONS: [(&str, CopyKind); 3] =
+    [("copy", CopyKind::Plain), ("copy-with-formatting", CopyKind::WithFormatting), ("copy-raw-values", CopyKind::RawValues)];
+
+/// The menu of the table: what the shortcuts and the Edit menu do too.
+fn menu_model() -> gio::Menu {
+    let entry = |menu: &gio::Menu, label: &str, action: &str, keys: Option<&str>| {
+        let item = gio::MenuItem::new(Some(label), Some(action));
+        if let Some(keys) = keys {
+            item.set_attribute_value("accel", Some(&keys.to_variant()));
+        }
+        menu.append_item(&item);
+    };
+    let select = gio::Menu::new();
+    entry(&select, "_All", "table.select-all", Some("<Primary>a"));
+    entry(&select, "All (with _Headers)", "table.select-all-with-headers", Some("<Primary><Shift>a"));
+    let copy_as = gio::Menu::new();
+    entry(&copy_as, "With _Formatting", "table.copy-with-formatting", Some("<Primary><Shift>c"));
+    entry(&copy_as, "_Raw Values", "table.copy-raw-values", None);
+    let menu = gio::Menu::new();
+    menu.append_submenu(Some("_Select"), &select);
+    entry(&menu, "_Copy", "table.copy", Some("<Primary>c"));
+    menu.append_submenu(Some("Copy _As"), &copy_as);
+    menu
 }
 
 fn copy_progress_text(done: usize, total: usize) -> String {
@@ -387,6 +414,8 @@ struct TableCanvas {
     scroll_scheduled: Cell<bool>,
     /// The copy under way, if any.
     copying: RefCell<Option<Rc<CopyRun>>>,
+    /// What the entries of the menu do.
+    menu_actions: RefCell<Option<gio::SimpleActionGroup>>,
 }
 
 /// A copy to the clipboard running a slice at a time between screen updates.
@@ -462,6 +491,10 @@ pub(super) fn build(
     spacer.set_hexpand(true);
     spacer.set_vexpand(true);
     scroller.set_child(Some(&spacer));
+    // The table is one widget to GTK, and would be scrolled to its top each time it gets the keyboard.
+    if let Some(viewport) = scroller.child().and_downcast::<gtk::Viewport>() {
+        viewport.set_scroll_to_focus(false);
+    }
 
     // The minimap has a panel of its own beside the table, so the table needs no room for it.
     let right_margin = 0.0;
@@ -520,6 +553,7 @@ pub(super) fn build(
         pending_scroll: Cell::new(None),
         scroll_scheduled: Cell::new(false),
         copying: RefCell::new(None),
+        menu_actions: RefCell::new(None),
         suppress_scroll_redraw: Cell::new(false),
     });
     VIEWS.with(|views| {
@@ -560,6 +594,7 @@ pub(super) fn build(
     overlay.set_child(Some(&paint));
     overlay.add_overlay(&scroller);
     canvas.install_pinch(&overlay);
+    canvas.install_menu(&overlay);
     {
         // Keep the zoom that fits the window right as the window changes size, and when this
         // query's table is shown again.
@@ -820,6 +855,14 @@ impl TableCanvas {
                     }
                     glib::Propagation::Proceed
                 }
+                Key::Menu => {
+                    canvas.show_menu_from_keyboard();
+                    glib::Propagation::Stop
+                }
+                Key::F10 if modifiers.contains(gtk::gdk::ModifierType::SHIFT_MASK) => {
+                    canvas.show_menu_from_keyboard();
+                    glib::Propagation::Stop
+                }
                 Key::plus | Key::equal | Key::KP_Add => {
                     canvas.zoom_by(KEY_ZOOM_STEP, canvas.pointer_anchor());
                     glib::Propagation::Stop
@@ -950,10 +993,19 @@ impl TableCanvas {
 
     fn hit(&self, x: f64, y: f64) -> GridHit {
         let state = self.state.borrow();
-        // A frozen header is drawn over the top of the view, wherever the rows have scrolled to.
+        state.layout.hit_test(x, self.height_in_grid(&state, y), &state.selection)
+    }
+
+    /// The cell at a point, for what has nothing to do with the edges that can be dragged.
+    fn cell_at(&self, x: f64, y: f64) -> GridHit {
+        let state = self.state.borrow();
+        state.layout.cell_at(x, self.height_in_grid(&state, y))
+    }
+
+    /// Where a point is in the grid. A frozen header is drawn over the top of the view, wherever the rows have scrolled to.
+    fn height_in_grid(&self, state: &CanvasState, y: f64) -> f64 {
         let top = self.scroller.vadjustment().value();
-        let y = if state.freeze_header && y >= top && y - top < state.layout.header_height() { y - top } else { y };
-        state.layout.hit_test(x, y, &state.selection)
+        if state.freeze_header && y >= top && y - top < state.layout.header_height() { y - top } else { y }
     }
 
     fn on_motion(&self, x: f64, y: f64) {
@@ -1008,11 +1060,130 @@ impl TableCanvas {
             GridHit::DataCell { row, column } => self.apply(&mut state, ReportSelection::DataCell { row, column }, mode),
             _ => return,
         };
-        state.selection = next.clone();
         drop(state);
+        self.select(next);
+    }
+
+    /// Shows a selection and tells the application of it.
+    fn select(&self, selection: Vec<ReportSelection>) {
+        self.state.borrow_mut().selection = selection.clone();
         self.paint.queue_draw();
-        self.announce_selection(&next);
-        self.input_sender.emit(WorkspaceInput::SelectReportElements(next));
+        self.announce_selection(&selection);
+        self.input_sender.emit(WorkspaceInput::SelectReportElements(selection));
+    }
+
+    // ---- menu ----
+
+    /// Sets up the menu for selecting and copying, and what its entries do.
+    fn install_menu(self: &Rc<Self>, overlay: &gtk::Overlay) {
+        let actions = gio::SimpleActionGroup::new();
+        for (name, all) in [("select-all", ReportSelection::All), ("select-all-with-headers", ReportSelection::AllWithHeaders)] {
+            let action = gio::SimpleAction::new(name, None);
+            action.set_enabled(!self.result.rows.is_empty());
+            let canvas = Rc::downgrade(self);
+            action.connect_activate(move |_, _| {
+                if let Some(canvas) = canvas.upgrade() {
+                    canvas.state.borrow_mut().anchor = Some(all.clone());
+                    canvas.select(vec![all.clone()]);
+                }
+            });
+            actions.add_action(&action);
+        }
+        for (name, kind) in COPY_ACTIONS {
+            let action = gio::SimpleAction::new(name, None);
+            let canvas = Rc::downgrade(self);
+            action.connect_activate(move |_, _| {
+                if let Some(canvas) = canvas.upgrade() {
+                    canvas.copy_selection(kind);
+                }
+            });
+            actions.add_action(&action);
+        }
+        overlay.insert_action_group("table", Some(&actions));
+        *self.menu_actions.borrow_mut() = Some(actions);
+
+        let click = gtk::GestureClick::new();
+        click.set_button(gtk::gdk::BUTTON_SECONDARY);
+        let canvas = Rc::downgrade(self);
+        click.connect_pressed(move |_, _, x, y| {
+            if let Some(canvas) = canvas.upgrade() {
+                let _ = canvas.spacer.grab_focus();
+                canvas.select_for_menu(canvas.cell_at(x, y));
+                canvas.show_menu(x, y);
+            }
+        });
+        self.spacer.add_controller(click);
+    }
+
+    /// Selects what the menu was opened on, unless it is part of the selection already.
+    fn select_for_menu(&self, hit: GridHit) {
+        let is_selected = {
+            let state = self.state.borrow();
+            let selection = &state.selection;
+            match hit {
+                GridHit::Corner => selection.iter().any(|selected| matches!(selected, ReportSelection::All | ReportSelection::AllWithHeaders)),
+                GridHit::ColumnStrip(column) => column_is_selected(selection, column),
+                GridHit::HeaderCell(column) => header_cell_is_selected(selection, 0, column),
+                GridHit::RowSelector(row) => row_is_selected(selection, row),
+                GridHit::DataCell { row, column } => data_cell_is_selected(selection, row, column),
+                // Nothing to select there.
+                _ => true,
+            }
+        };
+        if !is_selected {
+            self.on_press(hit, gtk::gdk::ModifierType::empty());
+        }
+    }
+
+    /// Opens the menu at the cell that was selected last, or as near to it as is in view.
+    fn show_menu_from_keyboard(&self) {
+        let (left, top, right, bottom) = {
+            let (h, v) = (self.scroller.hadjustment(), self.scroller.vadjustment());
+            (h.value(), v.value(), h.value() + h.page_size(), v.value() + v.page_size())
+        };
+        let (x, y) = {
+            let state = self.state.borrow();
+            let layout = &state.layout;
+            let middle_of = |column: usize| (layout.column_left(column) + layout.column_right(column)) / 2.0;
+            let header = layout.header_height() / 2.0;
+            match state.selection.last() {
+                Some(ReportSelection::DataCell { row, column }) => (middle_of(*column), layout.row_bottom(*row)),
+                Some(ReportSelection::Row { row }) => (left, layout.row_bottom(*row)),
+                Some(ReportSelection::Column { column } | ReportSelection::HeaderCell { column, .. }) => (middle_of(*column), header),
+                Some(ReportSelection::All | ReportSelection::AllWithHeaders) | None => ((left + right) / 2.0, (top + bottom) / 2.0),
+            }
+        };
+        self.show_menu(x.min(right).max(left), y.min(bottom).max(top));
+    }
+
+    /// Opens the menu at a point of the table.
+    fn show_menu(&self, x: f64, y: f64) {
+        let has_selection = !self.state.borrow().selection.is_empty();
+        if let Some(actions) = self.menu_actions.borrow().as_ref() {
+            for (name, _) in COPY_ACTIONS {
+                if let Some(action) = actions.lookup_action(name).and_downcast::<gio::SimpleAction>() {
+                    action.set_enabled(has_selection);
+                }
+            }
+        }
+        let popover = gtk::PopoverMenu::from_model_full(&menu_model(), gtk::PopoverMenuFlags::NESTED);
+        popover.set_has_arrow(false);
+        popover.set_halign(gtk::Align::Start);
+        popover.set_position(gtk::PositionType::Bottom);
+        #[allow(clippy::cast_possible_truncation)]
+        popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+        // On what takes the keyboard for the table, which has it back when the menu closes.
+        popover.set_parent(&self.spacer);
+        let spacer = self.spacer.clone();
+        popover.connect_closed(move |popover| {
+            // After the entry that closed it has done its work, which it finds through the table.
+            let (popover, spacer) = (popover.clone(), spacer.clone());
+            glib::idle_add_local_once(move || {
+                popover.unparent();
+                drop(spacer);
+            });
+        });
+        popover.popup();
     }
 
     /// Tells assistive tools what is selected now.
@@ -1082,13 +1253,17 @@ impl TableCanvas {
             });
         }
         let canvas = self.clone();
-        // TEMPORARY: a timeout with a small slice instead of an idle callback, to slow big copies.
-        glib::timeout_add_local(std::time::Duration::from_millis(super::COPY_TEST_SLICE_PAUSE_MS), move || {
+        glib::idle_add_local(move || {
             if run.cancelled.get() {
                 canvas.end_copy(&run);
                 return glib::ControlFlow::Break;
             }
-            let finished = job.step(&canvas.result, super::COPY_TEST_ROWS_PER_SLICE);
+            let started = std::time::Instant::now();
+            let slice = std::time::Duration::from_millis(super::COPY_SLICE_MS);
+            let mut finished = false;
+            while started.elapsed() < slice && !finished {
+                finished = job.step(&canvas.result, 256);
+            }
             run.done.set(job.done_rows());
             if let Some((_, label)) = run.popup.borrow().as_ref() {
                 label.set_text(&copy_progress_text(run.done.get(), run.total));
@@ -1362,5 +1537,163 @@ impl TableCanvas {
         SIZES.with(|memory| {
             memory.borrow_mut().insert(self.size_key, sizes);
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{ResultCell, ResultRow};
+
+    fn table(rows: usize) -> (Rc<TableCanvas>, gtk::Widget, relm4::Receiver<WorkspaceInput>) {
+        relm4::adw::init().unwrap();
+        let columns = ["a", "b"].map(|name| crate::state::ResultColumn { name: name.into(), source: None, kind: crate::formatting::DataKind::Unknown }).to_vec();
+        let mut result = QueryResult::started(columns);
+        result.rows = (0..rows).map(|row| ResultRow { values: ["x", "y"].map(|name| ResultCell::value(format!("{name}{row}"))).to_vec() }).collect();
+        result.row_count = rows;
+        let (sender, receiver) = relm4::channel();
+        let widget = build(&result, &FormatSettings::default(), &TableTextStylePreference::default(), &TableTextStylePreference::default(), false, TableMinimapMode::default(), false, 0.5, &[], sender);
+        (all_views().pop().unwrap(), widget, receiver)
+    }
+
+    #[gtk::test]
+    fn the_menu_keeps_a_selection_it_is_opened_in_and_else_selects_what_is_there() {
+        let (canvas, _widget, _receiver) = table(3);
+        let selected = || canvas.state.borrow().selection.clone();
+        let cell = |row, column| ReportSelection::DataCell { row, column };
+        canvas.select_for_menu(GridHit::DataCell { row: 1, column: 0 });
+        assert_eq!(selected(), [cell(1, 0)]);
+        canvas.select(vec![cell(0, 0), cell(1, 0), ReportSelection::Column { column: 1 }]);
+        for hit in [GridHit::DataCell { row: 0, column: 0 }, GridHit::DataCell { row: 2, column: 1 }, GridHit::ColumnStrip(1), GridHit::Nothing] {
+            canvas.select_for_menu(hit);
+            assert_eq!(selected().len(), 3);
+        }
+        // On the edge of a selected row, which could be dragged there.
+        canvas.select(vec![cell(1, 0)]);
+        let (x, y) = {
+            let layout = &canvas.state.borrow().layout;
+            (layout.column_left(1) + 20.0, layout.row_bottom(1) - 1.0)
+        };
+        assert!(matches!(canvas.hit(x, y), GridHit::RowEdge { .. }));
+        canvas.select_for_menu(canvas.cell_at(x, y));
+        assert_eq!(selected(), [cell(1, 1)]);
+        canvas.select_for_menu(GridHit::RowSelector(2));
+        assert_eq!(selected(), [ReportSelection::Row { row: 2 }]);
+        canvas.select_for_menu(GridHit::HeaderCell(0));
+        assert_eq!(selected(), [ReportSelection::HeaderCell { row: 0, column: 0 }]);
+        canvas.select_for_menu(GridHit::Corner);
+        assert_eq!(selected(), [ReportSelection::All]);
+        canvas.select_for_menu(GridHit::Corner);
+        assert_eq!(selected(), [ReportSelection::All], "it does not go on to the headers");
+    }
+
+    #[gtk::test]
+    fn the_entries_of_the_menu_select_and_copy() {
+        let (canvas, widget, _receiver) = table(2);
+        let window = gtk::Window::builder().child(&widget).default_width(400).default_height(300).build();
+        window.present();
+        let settle = || {
+            let until = std::time::Instant::now() + std::time::Duration::from_millis(300);
+            while std::time::Instant::now() < until {
+                glib::MainContext::default().iteration(false);
+            }
+        };
+        settle();
+        let enabled = |name: &str| canvas.menu_actions.borrow().as_ref().unwrap().is_action_enabled(name);
+        canvas.show_menu_from_keyboard();
+        assert!(!enabled("copy") && !enabled("copy-raw-values") && enabled("select-all"));
+        settle();
+        let menu = || canvas.spacer.first_child().and_downcast::<gtk::PopoverMenu>();
+        menu().unwrap().popdown();
+        settle();
+        assert!(menu().is_none() && canvas.spacer.has_focus(), "the keyboard is back in the table");
+        let activate = |name: &str| canvas.spacer.activate_action(name, None).unwrap();
+        let copied = || {
+            settle();
+            let got = Rc::new(RefCell::new(String::new()));
+            let into = got.clone();
+            canvas.spacer.clipboard().read_text_async(gio::Cancellable::NONE, move |text| {
+                into.replace(text.ok().flatten().map(|text| text.to_string()).unwrap_or_default());
+            });
+            settle();
+            got.take()
+        };
+        activate("table.select-all-with-headers");
+        assert_eq!(canvas.state.borrow().selection, [ReportSelection::AllWithHeaders]);
+        canvas.show_menu_from_keyboard();
+        assert!(enabled("copy") && enabled("copy-with-formatting") && enabled("copy-raw-values"));
+        activate("table.copy");
+        assert_eq!(copied(), "a\tb\nx0\ty0\nx1\ty1");
+        activate("table.select-all");
+        activate("table.copy-raw-values");
+        assert_eq!(copied(), "x0\ty0\nx1\ty1");
+        window.destroy();
+    }
+
+    #[gtk::test]
+    fn the_table_stays_where_it_is_scrolled_to_when_it_gets_the_keyboard() {
+        let (canvas, widget, _receiver) = table(200);
+        let other = gtk::Button::new();
+        let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        column.append(&other);
+        column.append(&widget);
+        let window = gtk::Window::builder().child(&column).default_width(400).default_height(300).build();
+        window.present();
+        let settle = || {
+            let until = std::time::Instant::now() + std::time::Duration::from_millis(300);
+            while std::time::Instant::now() < until {
+                glib::MainContext::default().iteration(false);
+            }
+        };
+        settle();
+        other.grab_focus();
+        canvas.scroller.vadjustment().set_value(1000.0);
+        settle();
+        canvas.spacer.grab_focus();
+        settle();
+        assert!(canvas.spacer.has_focus());
+        assert_eq!(canvas.scroller.vadjustment().value(), 1000.0);
+        window.destroy();
+    }
+
+    #[gtk::test]
+    fn a_big_copy_is_complete_and_lets_the_window_go_on() {
+        const ROWS: usize = 100_000;
+        let (canvas, _widget, _receiver) = table(ROWS);
+        canvas.select(vec![ReportSelection::All]);
+        let turns = Rc::new(Cell::new(0));
+        let ticking = {
+            let turns = turns.clone();
+            glib::timeout_add_local(std::time::Duration::from_millis(1), move || {
+                turns.set(turns.get() + 1);
+                glib::ControlFlow::Continue
+            })
+        };
+        let started = std::time::Instant::now();
+        assert!(canvas.copy_selection(CopyKind::Plain));
+        while canvas.copying.borrow().is_some() && started.elapsed().as_secs() < 60 {
+            glib::MainContext::default().iteration(true);
+        }
+        println!("MEASURED {ROWS} rows copied in {:?}, with {} turns for the window", started.elapsed(), turns.get());
+        assert!(turns.get() > 0, "nothing else had a turn");
+        ticking.remove();
+        let copied = Rc::new(RefCell::new(None));
+        let into = copied.clone();
+        canvas.spacer.clipboard().read_text_async(gio::Cancellable::NONE, move |text| {
+            into.replace(text.ok().flatten().map(|text| text.to_string()));
+        });
+        let started = std::time::Instant::now();
+        while copied.borrow().is_none() && started.elapsed().as_secs() < 20 {
+            glib::MainContext::default().iteration(false);
+        }
+        let copied = copied.take().unwrap();
+        assert_eq!(copied.lines().count(), ROWS);
+        assert!(copied.starts_with("x0\ty0\n") && copied.ends_with("x99999\ty99999"));
+    }
+
+    #[gtk::test]
+    fn an_empty_table_has_nothing_to_select() {
+        let (canvas, _widget, _receiver) = table(0);
+        assert!(!canvas.menu_actions.borrow().as_ref().unwrap().is_action_enabled("select-all"));
     }
 }
