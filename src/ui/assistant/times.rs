@@ -78,6 +78,18 @@ pub(super) fn duration(took: Duration) -> String {
     }
 }
 
+/// The times of a message in a copy of it. They are written out, as "5 minutes ago" says nothing later on.
+pub(super) fn copied(times: &ItemTimes, showing: Showing) -> Option<String> {
+    let shown: Vec<String> = [
+        showing.timestamps.then(|| clock_text(&local(times.at.wall), ClockText::Full)),
+        times.took().filter(|took| showing.durations && took.as_secs() > 0).map(|took| format!("took {}", duration(took))),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    (!shown.is_empty()).then(|| shown.join(" · "))
+}
+
 /// What is shown at a message, and the tooltip of it. `None` when there is nothing to show.
 pub(super) fn item(times: &ItemTimes, showing: Showing, now: Moment) -> Option<(String, String)> {
     // Next to nothing is not worth telling.
@@ -165,6 +177,11 @@ mod tests {
         let response = ItemTimes { at: start, began: Some(start), ended: Some(after(3)) };
         assert!(item(&response, showing, after(70)).unwrap().1.starts_with("Started: "));
         assert!(item(&response, Showing::default(), after(70)).is_none());
+        // In a copy the time is written out, however recent it is.
+        let full = clock_text(&local(start.wall), ClockText::Full);
+        assert_eq!(copied(&response, showing), Some(format!("{full} · took 3s")));
+        assert_eq!(copied(&response, Showing { timestamps: true, durations: false }), Some(full));
+        assert_eq!(copied(&response, Showing::default()), None);
     }
 
     #[test]

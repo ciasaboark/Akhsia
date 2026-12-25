@@ -9,6 +9,7 @@ use relm4::gtk::prelude::*;
 use relm4::gtk::subclass::prelude::*;
 
 use super::heights::{Height, Measured};
+use super::selecting::Selecting;
 
 /// The space around the conversation, and between its items.
 const GAP: i32 = 12;
@@ -64,7 +65,14 @@ mod sheet {
     }
 
     /// The view gives the items their places.
-    impl WidgetImpl for Sheet {}
+    impl WidgetImpl for Sheet {
+        fn snapshot(&self, snapshot: &gtk::Snapshot) {
+            if let Some(view) = self.obj().parent().and_downcast::<ChatView>() {
+                view.draw_selection(snapshot);
+            }
+            self.parent_snapshot(snapshot);
+        }
+    }
 }
 
 glib::wrapper! {
@@ -89,7 +97,7 @@ mod imp {
         vscroll_policy: Cell<gtk::ScrollablePolicy>,
         scrolled: RefCell<Option<glib::SignalHandlerId>>,
         slots: RefCell<Vec<Slot>>,
-        pub(super) sheet: super::Sheet,
+        pub(in super::super) sheet: super::Sheet,
         /// Shown instead of a conversation while there is none.
         pub(super) empty: RefCell<Option<gtk::Widget>>,
         /// Shown after the last item.
@@ -106,6 +114,7 @@ mod imp {
         pub(super) size: Cell<Option<(i32, i32)>>,
         /// The height of a line of text, which tells when the font or its size changes.
         line: Cell<i32>,
+        pub(in super::super) selecting: Selecting,
     }
 
     impl Default for ChatView {
@@ -129,6 +138,7 @@ mod imp {
                 load_due: RefCell::default(),
                 size: Cell::default(),
                 line: Cell::default(),
+                selecting: Selecting::default(),
             }
         }
     }
@@ -147,6 +157,7 @@ mod imp {
             self.parent_constructed();
             self.obj().set_overflow(gtk::Overflow::Hidden);
             self.sheet.set_parent(&*self.obj());
+            self.obj().listen();
         }
 
         fn dispose(&self) {
@@ -154,6 +165,7 @@ mod imp {
                 due.remove();
             }
             self.set_vadjustment(None);
+            self.selecting.dispose();
             self.sheet.unparent();
         }
     }
@@ -198,8 +210,10 @@ mod imp {
             }
 
             let (tops, end) = self.tops(inner);
-            let total = f64::from(end.max(height));
+            let mut total = f64::from(end.max(height));
             let value = self.wanted(&tops, total, f64::from(height));
+            // Past the end only while the user selects.
+            total = total.max(value + f64::from(height));
             if let Some(adjustment) = self.vadjustment.borrow().clone() {
                 self.placing.set(true);
                 adjustment.configure(value, 0.0, total, f64::from(height) * 0.1, f64::from(height) * 0.9, f64::from(height));
@@ -230,6 +244,7 @@ mod imp {
             if let Some(widget) = self.tail.borrow().as_ref().filter(|widget| widget.should_layout()) {
                 place(widget, end - GAP - tail, tail);
             }
+            self.selecting.present_menu();
             if !self.is_settled() {
                 self.load_soon();
             }
@@ -262,15 +277,47 @@ mod imp {
             if self.placing.get() {
                 return;
             }
-            let (inner, _) = self.size.get().unwrap_or(UNSIZED);
-            let (tops, _) = self.tops(inner);
-            let index = tops.partition_point(|top| f64::from(*top) <= value).saturating_sub(1);
-            self.anchor.set(Anchor { index, below: value - tops.get(index).map_or(0.0, |top| f64::from(*top)) });
+            self.anchor_at(value);
             // Whoever decides whether the view stays at the end hears of the move after this.
             self.at_end.set(false);
             // Loaded at once, so that the next frame has it.
             self.load(AHEAD_URGENT);
             self.obj().queue_allocate();
+        }
+
+        fn anchor_at(&self, value: f64) {
+            let (inner, _) = self.size.get().unwrap_or(UNSIZED);
+            let (tops, _) = self.tops(inner);
+            let index = tops.partition_point(|top| f64::from(*top) <= value).saturating_sub(1);
+            self.anchor.set(Anchor { index, below: value - tops.get(index).map_or(0.0, |top| f64::from(*top)) });
+        }
+
+        /// Keeps the text where it is while the user selects, also at the end.
+        pub(in super::super) fn hold_here(&self) {
+            if let Some(adjustment) = self.vadjustment.borrow().clone() {
+                self.anchor_at(adjustment.value());
+            }
+        }
+
+        /// The user is done selecting. With something selected the view stays where it is, and whoever keeps it at the
+        /// end is told when it no longer is there.
+        pub(in super::super) fn let_go_of_hold(&self, selected: bool) {
+            self.obj().queue_allocate();
+            let adjustment = self.vadjustment.borrow().clone();
+            if let Some(adjustment) = adjustment.filter(|_| selected && self.at_end.get()) {
+                self.placing.set(true);
+                adjustment.emit_by_name::<()>("value-changed", &[]);
+                self.placing.set(false);
+            }
+        }
+
+        /// The widgets of the items that have one, by index.
+        pub(in super::super) fn widgets(&self) -> Vec<(usize, gtk::Widget)> {
+            self.slots.borrow().iter().enumerate().filter_map(|(index, slot)| Some((index, slot.widget.clone()?))).collect()
+        }
+
+        pub(in super::super) fn count(&self) -> usize {
+            self.slots.borrow().len()
         }
 
         /// Where the top of each item is, and where the conversation ends.
@@ -299,12 +346,15 @@ mod imp {
         /// How far down the view belongs.
         fn wanted(&self, tops: &[i32], total: f64, height: f64) -> f64 {
             let last = (total - height).max(0.0);
-            if self.at_end.get() {
+            if self.at_end.get() && !self.selecting.is_held() {
                 return last;
             }
             let anchor = self.anchor.get();
             // The space above the first item belongs to it.
-            tops.get(anchor.index).map_or(0.0, |top| f64::from(*top) + anchor.below).clamp(0.0, last)
+            let value = tops.get(anchor.index).map_or(0.0, |top| f64::from(*top) + anchor.below).max(0.0);
+            // The view can become taller, or what is below the last item go, while the user selects near the end. The
+            // text must not move under the pointer for it.
+            if self.selecting.is_held() { value } else { value.min(last) }
         }
 
         /// Notes when the font or its size changes, which makes the heights of all items out of date. Returns whether
@@ -345,15 +395,15 @@ mod imp {
             let slots = self.slots.borrow();
             let last = slots.len().saturating_sub(1);
             slots.iter().enumerate().all(|(index, slot)| match &slot.widget {
-                Some(widget) => index == last || kept.contains(&index) || self.is_in_use(widget),
+                Some(widget) => index == last || kept.contains(&index) || self.is_in_use(index, widget),
                 None => index != last && !near.contains(&index),
             })
         }
 
         /// Whether the user has something in it that would be lost with the widget.
-        fn is_in_use(&self, widget: &gtk::Widget) -> bool {
+        fn is_in_use(&self, index: usize, widget: &gtk::Widget) -> bool {
             let focused = self.obj().root().and_then(|root| root.focus());
-            focused.is_some_and(|focused| focused == *widget || focused.is_ancestor(widget)) || has_selection(widget)
+            focused.is_some_and(|focused| focused == *widget || focused.is_ancestor(widget)) || self.selecting.holds(index) || has_selection(widget)
         }
 
         fn load_soon(&self) {
@@ -389,7 +439,7 @@ mod imp {
                 let far = slots.iter().enumerate().filter(|(index, slot)| {
                     // How its text wraps is known only once an item has been laid out, which it is not out of sight.
                     let ready = |widget: &gtk::Widget| widget.width() > 0 || !self.obj().is_mapped();
-                    Some(*index) != last && !kept.contains(index) && slot.widget.as_ref().is_some_and(|widget| ready(widget) && !self.is_in_use(widget))
+                    Some(*index) != last && !kept.contains(index) && slot.widget.as_ref().is_some_and(|widget| ready(widget) && !self.is_in_use(*index, widget))
                 });
                 far.map(|(index, _)| index).collect()
             };
@@ -443,6 +493,7 @@ mod imp {
                 widget.unparent();
             }
             self.anchor.set(Anchor::default());
+            self.obj().forget_selection();
             self.obj().queue_resize();
         }
 

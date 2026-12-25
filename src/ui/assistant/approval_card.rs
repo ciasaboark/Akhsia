@@ -390,10 +390,9 @@ fn approve_button(preview: &Preview) -> gtk::Button {
 
 const NEW_REPORT: &str = "Create and Allow Edits";
 
-/// Builds the card for `preview` in `state`. `decide` is called with the user's answer.
-pub(super) fn build(preview: &Preview, state: &ApprovalState, extra: &Extra, decide: Decide) -> gtk::Box {
-    let card = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).css_classes(["card", "ai-approval"]).build();
-    let (class, verdict) = match state {
+/// The style and the words for how a request was answered. None while it waits.
+pub(super) fn verdict(state: &ApprovalState) -> (Option<&'static str>, Option<String>) {
+    match state {
         ApprovalState::Pending => (None, None),
         ApprovalState::Approved => (Some("approved"), Some("Approved by user".to_owned())),
         ApprovalState::AutoApproved(gate) => (Some("approved"), Some(format!("Auto-approved ({gate})"))),
@@ -403,7 +402,13 @@ pub(super) fn build(preview: &Preview, state: &ApprovalState, extra: &Extra, dec
         ApprovalState::Cancelled => (Some("expired"), Some("Cancelled".to_owned())),
         ApprovalState::Superseded => (Some("expired"), Some("Cancelled by your message".to_owned())),
         ApprovalState::Reverted => (Some("expired"), Some("Reverted".to_owned())),
-    };
+    }
+}
+
+/// Builds the card for `preview` in `state`. `decide` is called with the user's answer.
+pub(super) fn build(preview: &Preview, state: &ApprovalState, extra: &Extra, decide: Decide) -> gtk::Box {
+    let card = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).css_classes(["card", "ai-approval"]).build();
+    let (class, verdict) = verdict(state);
     if let Some(class) = class {
         card.add_css_class(class);
     }

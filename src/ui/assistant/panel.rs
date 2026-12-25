@@ -11,6 +11,7 @@ use relm4::gtk;
 use relm4::gtk::{gdk, gio, glib, pango};
 
 use super::chat_view::ChatView;
+use super::copied::CopiedNote;
 use super::completion;
 use super::items::{Actions, ItemView, Kept};
 use super::times::{self, Showing};
@@ -445,6 +446,7 @@ impl Panel {
             }
             Change::Updated(index) => {
                 // One that is not loaded is built from the item's newest form when it is.
+                self.widgets.items.adopt(index);
                 if let Some(view) = self.views.borrow_mut().get_mut(&index)
                     && let (Some(item), Some(actions)) = (self.session.item(index), self.actions.borrow().clone())
                 {
@@ -745,6 +747,23 @@ impl Panel {
         self.widgets.staged.set_visible(!staged.is_empty());
     }
 
+    /// An item, or a part of it, as Markdown that says what it is.
+    fn formatted(&self, index: usize, part: super::formatted::Part) -> Option<String> {
+        let times = self.session.times(index).and_then(|times| times::copied(&times, self.showing.get()));
+        Some(super::formatted::item(&self.session.item(index)?, self.kept.borrow().get(index)?, part, times.as_deref()))
+    }
+
+    /// Copies what is selected in the message being written when the keyboard is there, and else in the chat. The chat's
+    /// selection can be copied from the message too, as long as nothing is selected in it.
+    fn copy(&self, formatted: bool) {
+        let input = &self.widgets.input;
+        if input.has_focus() && input.buffer().has_selection() {
+            input.emit_copy_clipboard();
+        } else {
+            self.widgets.items.copy(formatted);
+        }
+    }
+
     /// Pastes from the clipboard into the message. A picture is attached, files, or paths to files, are added, and
     /// anything else is pasted as text. Returns whether the paste was taken over, so the composer does not paste it too.
     fn paste_from_clipboard(self: &Rc<Self>) -> bool {
@@ -820,6 +839,7 @@ impl Panel {
                 Some(text) => {
                     if let Some(display) = gdk::Display::default() {
                         display.clipboard().set_text(&text);
+                        super::selecting::tell_copied(&self.widgets.items, &text);
                     }
                 }
                 None => session.information("There is no reply to copy yet."),
@@ -1555,6 +1575,8 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
     let layers = gtk::Overlay::new();
     layers.set_child(Some(&scrolled));
     layers.add_overlay(&jump);
+    let copied = CopiedNote::new();
+    layers.add_overlay(&copied.widget);
     column.append(&layers);
     column.append(&queued);
     column.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
@@ -1576,6 +1598,16 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
         }
     });
     actions_group.add_action(&changes_action);
+    let copied_action = gio::SimpleAction::new("copied", Some(glib::VariantTy::UINT64));
+    copied_action.connect_activate({
+        let (jump, jump_button) = (jump.clone(), jump_button.clone());
+        move |_, characters| {
+            // Over the control at the bottom rather than on it.
+            let above = if jump.reveals_child() { jump_button.height() + jump_button.margin_bottom() } else { 0 };
+            copied.show(characters.and_then(glib::Variant::get).unwrap_or_default(), above);
+        }
+    });
+    actions_group.add_action(&copied_action);
     column.insert_action_group("chat", Some(&actions_group));
 
     let panel = Rc::new(Panel {
@@ -1643,6 +1675,27 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
             }
         },
     );
+    panel.widgets.items.set_texts({
+        let panel = Rc::downgrade(&panel);
+        move |index| panel.upgrade().and_then(|panel| Some(super::items::pieces(&panel.session.item(index)?, panel.kept.borrow().get(index)?))).unwrap_or_default()
+    });
+    panel.widgets.items.set_formatted({
+        let panel = Rc::downgrade(&panel);
+        move |index, part| panel.upgrade().and_then(|panel| panel.formatted(index, part)).unwrap_or_default()
+    });
+    // For the app's own shortcuts for copying, which are different ones from those of the chat's widgets.
+    for (name, formatted) in [("copy", false), ("copy-formatted", true)] {
+        let action = gio::SimpleAction::new(name, None);
+        action.connect_activate({
+            let panel = Rc::downgrade(&panel);
+            move |_, _| {
+                if let Some(panel) = panel.upgrade() {
+                    panel.copy(formatted);
+                }
+            }
+        });
+        actions_group.add_action(&action);
+    }
     let adjustment = scrolled.vadjustment();
     adjustment.connect_value_changed({
         let panel = Rc::downgrade(&panel);
@@ -1733,6 +1786,13 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
                 && let Some(panel) = panel.upgrade()
                 && panel.paste_from_clipboard()
             {
+                return glib::Propagation::Stop;
+            }
+            if key.to_lower() == gdk::Key::c
+                && modifiers.contains(gdk::ModifierType::CONTROL_MASK)
+                && let Some(panel) = panel.upgrade()
+            {
+                panel.copy(modifiers.contains(gdk::ModifierType::SHIFT_MASK));
                 return glib::Propagation::Stop;
             }
             // Enter sends; with Shift it starts a new line.
@@ -2219,6 +2279,60 @@ mod tests {
         let control = first_where::<gtk::Button>(&panel, &|button| button.has_css_class("ai-jump")).unwrap();
         let reveal = control.ancestor(gtk::Revealer::static_type()).and_downcast::<gtk::Revealer>().unwrap();
         (fixture, panel, window, control, reveal)
+    }
+
+    #[gtk::test]
+    fn copying_from_the_chat_is_told_in_a_note_that_goes_again() {
+        adw::init().unwrap();
+        let fixture = Fixture::scripted(glib::MainContext::default(), vec![Step::text("One **two**.\n\n- three")]);
+        let panel = build(fixture.session.clone(), Rc::new(|| {}), Rc::new(|| {}), crate::ui::assistant::dock::AttachFolder::none(), &super::Chrome::new());
+        let window = gtk::Window::new();
+        window.set_child(Some(&panel));
+        window.set_default_size(super::super::dock::OPEN_WIDTH, 500);
+        window.present();
+        assert!(fixture.session.send("Count"));
+        fixture.rest();
+        settle();
+        let note = first_where::<gtk::Label>(&panel, &|label| label.has_css_class("ai-copied")).unwrap();
+        let reveal = note.ancestor(gtk::Revealer::static_type()).and_downcast::<gtk::Revealer>().unwrap();
+        let copied = || {
+            let got = Rc::new(RefCell::new(String::new()));
+            let into = got.clone();
+            panel.clipboard().read_text_async(gio::Cancellable::NONE, move |text| {
+                into.replace(text.ok().flatten().map(|text| text.to_string()).unwrap_or_default());
+            });
+            settle();
+            got.take()
+        };
+        // From the message box there is nothing to copy yet, and nothing is said.
+        let input = first_where::<gtk::TextView>(&panel, &|_| true).unwrap();
+        input.grab_focus();
+        input.activate_action("chat.copy", None).unwrap();
+        assert!(!reveal.reveals_child());
+
+        let chat = first_where::<ChatView>(&panel, &|_| true).unwrap();
+        chat.activate_action("text.select-all", None).unwrap();
+        chat.activate_action("chat.copy", None).unwrap();
+        assert!(reveal.reveals_child() && !reveal.can_target());
+        assert_eq!(note.text(), "Copied 24 characters to clipboard");
+        assert_eq!(copied(), "Count\n\nOne two.\n\n• three");
+
+        chat.activate_action("chat.copy-formatted", None).unwrap();
+        assert_eq!(copied(), "## User\n\nCount\n\n## Assistant\n\nOne **two**.\n\n- three");
+
+        // Text selected in the message comes before the chat's, and the button of a response copies its Markdown.
+        input.buffer().set_text("Written");
+        input.grab_focus();
+        input.buffer().select_range(&input.buffer().start_iter(), &input.buffer().end_iter());
+        input.activate_action("chat.copy", None).unwrap();
+        assert_eq!(copied(), "Written");
+        first_where::<gtk::Button>(&panel, &|button| button.tooltip_text().is_some_and(|text| text == "Copy response")).unwrap().emit_clicked();
+        assert_eq!(note.text(), "Copied 21 characters to clipboard");
+        for _ in 0..4 {
+            settle();
+        }
+        assert!(!reveal.reveals_child(), "it goes by itself");
+        window.close();
     }
 
     #[gtk::test]
