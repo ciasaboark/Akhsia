@@ -638,8 +638,11 @@ async fn run_with_a_picture(provider: &ScriptedProvider, host: &Fake) -> (TurnEn
     (end, history)
 }
 
-fn warned(host: &Fake) -> bool {
-    host.events.lock().unwrap().iter().any(|event| matches!(event, Event::Warning(text) if text.contains("did not accept a picture")))
+/// Whether the refusal was noted for the records, without a word of it to the user.
+fn noted(host: &Fake) -> bool {
+    let events = host.events.lock().unwrap();
+    assert!(!events.iter().any(|event| matches!(event, Event::Warning(_))), "the user is not bothered with it");
+    events.iter().any(|event| matches!(event, Event::PicturesRefused(_)))
 }
 
 fn refusal(kind: ErrorKind, detail: &str) -> Step {
@@ -659,7 +662,7 @@ async fn a_refused_picture_is_taken_out_and_the_conversation_goes_on() {
         let Block::ToolResult(told) = &requests[1].messages[2].blocks[0] else { panic!("a tool result") };
         assert!(told.content.starts_with("a page") && told.content.contains("You have not seen it"), "{}", told.content);
         assert!(!has_pictures(&history), "a later request must not be refused for the same picture");
-        assert!(warned(&host), "the user is told");
+        assert!(noted(&host));
     }
 }
 
@@ -685,7 +688,7 @@ async fn an_attached_picture_goes_with_the_message_unless_the_model_is_known_not
         assert_eq!(first.pictures().count() == 1, sent, "{supports:?}");
         assert_eq!(first.text().contains("this model does not take images"), !sent);
         assert!(has_pictures(&history), "it stays for a model that can see");
-        assert!(!warned(&host));
+        assert!(!noted(&host));
     }
 }
 
@@ -698,7 +701,7 @@ async fn an_attached_picture_that_is_refused_is_left_out_and_the_message_is_sent
     let requests = provider.requests();
     assert!(has_pictures(&requests[0].messages) && !has_pictures(&requests[1].messages));
     assert!(requests[1].messages[0].text().contains("You have not seen it"));
-    assert!(!has_pictures(&history) && warned(&host));
+    assert!(!has_pictures(&history) && noted(&host));
     // A model known to be blind was sent none, so a refusal is not about them.
     let provider = ScriptedProvider::new([refusal(ErrorKind::Rejected, "no"), Step::text("never reached")]);
     let (end, history) = run_with_an_attached_picture(&provider, &Fake::default(), Some(false)).await;
@@ -764,7 +767,7 @@ async fn every_kind_of_connection_sends_a_refused_message_again_without_the_pict
             assert!(sent[0].text.contains("UElDVFVSRQ=="), "{name}: the picture is tried first");
             assert!(!sent[1].text.contains("UElDVFVSRQ=="), "{name}: and not sent again");
             assert!(sent[1].text.contains("attachment_id p1, 2x3") && sent[1].text.contains("You have not seen it"), "{name}: {}", sent[1].text);
-            assert!(warned(&host), "{name}");
+            assert!(noted(&host), "{name}");
         }
     }
 }
@@ -790,7 +793,7 @@ async fn pictures_are_kept_when_the_request_fails_without_them_too() {
     assert!(matches!(&end, TurnEnd::Failed(error) if error.full_message().ends_with("\n\nno such model")), "{end:?}");
     assert_eq!(provider.requests().len(), 2, "it is tried once without them");
     assert!(has_pictures(&history));
-    assert!(!warned(&host));
+    assert!(!noted(&host));
 }
 
 #[tokio::test]

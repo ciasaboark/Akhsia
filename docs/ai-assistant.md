@@ -139,7 +139,7 @@ look at an older one again, for up to a day or until you start a new conversatio
 
 The assistant sees images you attach, and pictures of pages, only if the model you chose can see. If the model or
 its server does not take pictures, the picture is left out and the model is told so. When a server refuses a picture, the
-chat says so too, and the conversation carries on without it.
+message is sent again without it, and the conversation carries on.
 
 Some servers drop pictures without saying so. If you are not sure that a model can see, attach a photo and ask what is
 in it.

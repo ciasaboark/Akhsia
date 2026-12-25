@@ -191,6 +191,9 @@ pub enum Event {
     /// What the model was told to do next, along with how a call ended.
     ToolAdvice { call: ToolCall, text: String },
     Warning(String),
+    /// The provider refused a request until its pictures were left out. For the records only: the turn goes on, and the
+    /// model says itself that it cannot see them.
+    PicturesRefused(ProviderError),
     Compacted(Compacted),
     /// The message the user wrote during the turn is on its way to the model. This is how the user is shown it.
     Steered(String),
@@ -307,9 +310,6 @@ const PICTURE_NOT_TAKEN: &str = "\n(The picture was left out: this model does no
 /// Added in place of a picture, when the request was only accepted without it.
 const PICTURE_REFUSED: &str = "\n(The picture was left out: the server did not accept it. You have not seen it, so do not describe it.)";
 
-/// What the user is told when that happens.
-const PICTURE_REFUSED_NOTICE: &str = "The AI provider did not accept a picture, so the model carries on without seeing it. The model may not support images.";
-
 /// The result given to the model for a call that was not carried out because the turn ended.
 const NOT_RUN: &str = "This tool call was not carried out because the response ended first.";
 
@@ -401,9 +401,9 @@ impl Turn<'_> {
             let response = match response {
                 Some(Ok(response)) => {
                     // The pictures were what was wrong. They would be refused again with every later request.
-                    if refused.take().is_some() {
+                    if let Some(error) = refused.take() {
                         leave_out_pictures(history, PICTURE_REFUSED);
-                        self.host.event(Event::Warning(PICTURE_REFUSED_NOTICE.to_owned()));
+                        self.host.event(Event::PicturesRefused(error));
                     }
                     response
                 }

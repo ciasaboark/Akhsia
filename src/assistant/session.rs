@@ -1523,6 +1523,10 @@ impl ChatSession {
                 self.show(|transcript| transcript.push(Item::User(text)));
                 self.tell(Update::Steering);
             }
+            Event::PicturesRefused(error) => {
+                log::warn!("The AI provider did not accept a picture, so the request was sent without it: {}", error.short_message());
+                self.audit("error", "", "picture_refused", &error.full_message());
+            }
             Event::Warning(text) => self.notice(NoticeKind::Warning, text),
             Event::Compacted(outcome) => self.notice(
                 NoticeKind::Information,

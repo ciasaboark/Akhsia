@@ -1039,3 +1039,18 @@ fn only_the_settings_that_were_shown_are_read_without_asking() {
     assert_eq!(fixture.ask(), Seen::Through("Read settings"));
     fixture.asked_for(Gate::ReadSettings, Reply::Deny);
 }
+
+#[test]
+fn a_refused_picture_is_recorded_and_the_chat_shows_only_the_answer() {
+    use akhsia_ai::error::{ErrorKind, ProviderError};
+    let refusal = ProviderError::new(ErrorKind::ServiceDown, "image input is not supported", &[]);
+    let fixture = Fixture::scripted(glib::MainContext::new(), vec![Step::Fail(refusal), Step::text("I cannot see it")]);
+    let image = fixture.within(|session| session.add_image("logo.png", "original", b"\x89PNG\r\n\x1a\nbytes", 2, 3)).unwrap();
+    fixture.within(|session| assert!(session.send_with("what is this?", std::slice::from_ref(&image))));
+    fixture.rest();
+    let items = fixture.items();
+    assert!(matches!(items.as_slice(), [Item::User(_), Item::Response(text)] if text == "I cannot see it"), "{items:?}");
+    let database = fixture.session.service().database();
+    let records = fixture.session.service().block(async { database.lock().await.ai_audit(&AuditFilter { limit: 200, ..AuditFilter::default() }).await }).unwrap();
+    assert!(records.iter().any(|record| record.status == "picture_refused" && record.content.contains("image input is not supported")));
+}
