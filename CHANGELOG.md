@@ -27,6 +27,9 @@ What has changed in each version of Akhsia.
 - Fixed a bug where a number in a list could be split over two lines in the AI assistant's chat.
 - You can now select and copy text across several messages in the AI assistant's chat, your own included.
 - Added "Copy with Formatting" to the AI assistant's chat. It copies as Markdown, says who wrote what, and includes the tool calls in between.
+- Added a right-click menu to the table layout for selecting and copying.
+- Ctrl+Shift+A now selects a whole table with its headers.
+- Fixed a bug where a scrolled table could jump back to the top when you clicked it.
 - The AI assistant's chat now shows how many characters were copied.
 - Fixed a bug where Ctrl+C and Ctrl+A in the docked AI assistant's chat copied and selected the report's cells instead of the chat's text.
 

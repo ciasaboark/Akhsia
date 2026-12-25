@@ -304,15 +304,19 @@ impl GridLayout {
                 }
             }
         }
+        self.cell_at(x, y)
+    }
 
-        if in_header {
+    /// Finds the cell, heading or selector at a point, also where an edge could be dragged.
+    pub(super) fn cell_at(&self, x: f64, y: f64) -> GridHit {
+        if y >= 0.0 && y < self.header_height() {
             if x < self.selector_width() {
                 return GridHit::Corner;
             }
             let Some(column) = self.column_at(x) else { return GridHit::Nothing };
             return if y < self.strip_height() { GridHit::ColumnStrip(column) } else { GridHit::HeaderCell(column) };
         }
-        let Some(row) = data_row else { return GridHit::Nothing };
+        let Some(row) = self.row_at(y) else { return GridHit::Nothing };
         if x < self.selector_width() {
             return GridHit::RowSelector(row);
         }

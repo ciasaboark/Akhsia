@@ -471,7 +471,10 @@ pub(crate) enum AppInput {
     /// Clears the active report table selection.
     ClearReportSelection,
     /// Selects every data cell in the active table-view report.
-    SelectAllReportData,
+    SelectAllReportData {
+        /// Always with the headers. Otherwise they are added when all the data is selected already.
+        with_headers: bool,
+    },
     /// Applies one Ctrl-mouse-wheel zoom movement from the main window.
     /// Applies one preference change from the Preferences window.
     PreferenceChanged { key: String, value: PreferenceValue },
@@ -2598,10 +2601,13 @@ impl SimpleComponent for AppModel {
                     self.sync_accelerators();
                 }
             }
-            AppInput::SelectAllReportData => {
+            AppInput::SelectAllReportData { with_headers } => {
                 if self.active_table_data_can_select_all() {
-                    let selection =
-                        vec![next_select_all_target(&self.state.selected_report_elements)];
+                    let selection = vec![if with_headers {
+                        ReportSelection::AllWithHeaders
+                    } else {
+                        next_select_all_target(&self.state.selected_report_elements)
+                    }];
                     self.apply_active_report_selection(selection);
                     self.force_active_report_view_rebind();
                     self.sync_shell_state();
@@ -6207,7 +6213,7 @@ fn install_main_window_keyboard_handler(
                 .widget()
                 .is_some_and(|widget| !focused_widget_accepts_text(&widget) && !crate::ui::assistant::has_keyboard_in_chat(&widget))
         {
-            input_sender.emit(AppInput::SelectAllReportData);
+            input_sender.emit(AppInput::SelectAllReportData { with_headers: modifiers.contains(gdk::ModifierType::SHIFT_MASK) });
             glib::Propagation::Stop
         } else {
             glib::Propagation::Proceed
