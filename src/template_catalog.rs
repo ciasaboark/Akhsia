@@ -3,13 +3,20 @@
 //!
 //! Saving writes the file beside its place, records it in the catalog in one transaction, and only
 //! then puts the file in place, so a save the catalog refuses (for a name that is taken) changes
-//! nothing. The methods block until the database answers: the application database is local and
-//! quick, and the window code that uses them is not asynchronous.
+//! nothing.
+//!
+//! The methods of the catalog wait for the database and the disk, which can take a while when
+//! something else is using them, so a window never calls them itself: it hands the work to
+//! [`in_background`] and carries on when the answer arrives.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use relm4::gtk::{self, glib};
 
 use relm4::tokio::runtime::{Handle, Runtime};
 
@@ -38,6 +45,56 @@ pub(crate) fn current() -> Result<TemplateCatalog, String> {
         .ok_or_else(|| String::from("The template catalog is not available."))
 }
 
+/// Does some work with the catalog on another thread, and waits for it without holding up the window.
+pub(crate) async fn in_background<T: Send + 'static>(
+    work: impl FnOnce(&TemplateCatalog) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let catalog = current()?;
+    relm4::spawn_blocking(move || work(&catalog))
+        .await
+        .unwrap_or_else(|_| Err(String::from("The templates could not be reached.")))
+}
+
+/// How long typing has to pause before a name is looked up.
+pub(crate) const TYPING_PAUSE: Duration = Duration::from_millis(200);
+
+/// Looks up whether another template has a name, for a window that shows it. Only the answer for
+/// the newest name is given: one that arrives for an older name is dropped.
+#[derive(Clone, Default)]
+pub(crate) struct TitleCheck {
+    newest: Rc<Cell<u64>>,
+}
+
+impl TitleCheck {
+    /// Drops the answer that is still to come, if any.
+    pub(crate) fn cancel(&self) {
+        self.newest.set(self.newest.get() + 1);
+    }
+
+    /// Looks up, after `pause`, whether a live template other than `except` has `title`. Nothing is
+    /// answered when that cannot be told: saving checks the name again and asks before replacing.
+    pub(crate) fn look_up(&self, title: String, except: Option<String>, pause: Duration, answer: impl FnOnce(bool) + 'static) {
+        self.cancel();
+        let (newest, asked) = (self.newest.clone(), self.newest.get());
+        glib::spawn_future_local(async move {
+            if !pause.is_zero() {
+                glib::timeout_future(pause).await;
+                if newest.get() != asked {
+                    return;
+                }
+            }
+            let holder = in_background(move |catalog| catalog.title_holder(&title, except.as_deref())).await;
+            if newest.get() != asked {
+                return;
+            }
+            match holder {
+                Ok(holder) => answer(holder.is_some()),
+                Err(message) => log::warn!("Whether the name of a template is taken could not be looked up: {message}"),
+            }
+        });
+    }
+}
+
 /// What a save did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SavedTemplate {
@@ -61,6 +118,8 @@ pub(crate) struct TemplateCatalog {
     database: SharedDatabase,
     runtime: Handle,
     directory: PathBuf,
+    /// Held while templates are written, so one save, copy, deletion or clean-up runs at a time.
+    writing: Arc<Mutex<()>>,
     /// Keeps a runtime this catalog created for itself alive (tests).
     _owned_runtime: Option<Arc<Runtime>>,
 }
@@ -72,7 +131,7 @@ fn now_seconds() -> i64 {
 impl TemplateCatalog {
     /// The catalog of the application database `database`, with the files in `directory`.
     pub(crate) fn new(database: SharedDatabase, runtime: Handle, directory: PathBuf) -> Self {
-        Self { database, runtime, directory, _owned_runtime: None }
+        Self { database, runtime, directory, writing: Arc::default(), _owned_runtime: None }
     }
 
     /// A catalog with a database of its own in `directory`, for tests.
@@ -86,12 +145,22 @@ impl TemplateCatalog {
             database: Arc::new(relm4::tokio::sync::Mutex::new(database)),
             runtime: runtime.handle().clone(),
             directory: directory.join("templates"),
+            writing: Arc::default(),
             _owned_runtime: Some(runtime),
         }
     }
 
     fn block<T>(&self, future: impl std::future::Future<Output = T>) -> T {
         self.runtime.block_on(future)
+    }
+
+    fn write_lock(&self) -> MutexGuard<'_, ()> {
+        self.writing.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Waits until a save that has started is finished, so quitting does not cut it short.
+    pub(crate) fn finish_writing(&self) {
+        drop(self.write_lock());
     }
 
     /// The folder of the template files.
@@ -112,46 +181,45 @@ impl TemplateCatalog {
     }
 
     /// The live templates, by name.
-    pub(crate) fn list(&self) -> Vec<TemplateEntry> {
+    pub(crate) fn list(&self) -> Result<Vec<TemplateEntry>, String> {
         let records = self.block(async { self.database.lock().await.live_templates().await });
         match records {
-            Ok(records) => records
+            Ok(records) => Ok(records
                 .iter()
                 .map(|record| TemplateEntry {
                     id: record.id.clone(),
                     path: self.path_of(&record.id),
                     summary: Ok(TemplateSummary::of(record)),
                 })
-                .collect(),
+                .collect()),
             Err(message) => {
                 log::error!("The template list could not be read: {message}");
                 crate::crash_reporting::report("templates.list", "unreadable");
-                Vec::new()
+                Err(message)
             }
         }
     }
 
     /// The titles of the live templates.
-    pub(crate) fn titles(&self) -> Vec<String> {
+    pub(crate) fn titles(&self) -> Result<Vec<String>, String> {
         self.block(async { self.database.lock().await.live_templates().await })
             .map(|records| records.into_iter().map(|record| record.title).collect())
-            .unwrap_or_default()
     }
 
     /// The live template that has `title`, other than `except`.
-    pub(crate) fn title_holder(&self, title: &str, except: Option<&str>) -> Option<String> {
-        self.block(async { self.database.lock().await.title_holder(title, except).await }).ok().flatten()
+    pub(crate) fn title_holder(&self, title: &str, except: Option<&str>) -> Result<Option<String>, String> {
+        self.block(async { self.database.lock().await.title_holder(title, except).await })
     }
 
     /// The catalog's row of a template, live or deleted.
-    pub(crate) fn record(&self, id: &str) -> Option<TemplateRecord> {
-        self.block(async { self.database.lock().await.template_record(id).await }).ok().flatten()
+    pub(crate) fn record(&self, id: &str) -> Result<Option<TemplateRecord>, String> {
+        self.block(async { self.database.lock().await.template_record(id).await })
     }
 
     /// Reads a template from its file. A file that has changed since it was saved (its hash is not
     /// the catalog's) is taken as it is, and the catalog is brought up to date with it.
     pub(crate) fn open(&self, id: &str) -> Result<OpenedTemplate, String> {
-        let record = self.record(id).ok_or_else(|| String::from("This template no longer exists."))?;
+        let record = self.record(id)?.ok_or_else(|| String::from("This template no longer exists."))?;
         let path = self.path_of(id);
         if !path.exists() {
             return Err(String::from("The file of this template is missing."));
@@ -205,6 +273,16 @@ impl TemplateCatalog {
         file: &AktFileV1,
         overwrite: bool,
     ) -> Result<SavedTemplate, TemplateSaveError> {
+        let _writing = self.write_lock();
+        self.save_locked(existing, file, overwrite)
+    }
+
+    fn save_locked(
+        &self,
+        existing: Option<(&str, i64)>,
+        file: &AktFileV1,
+        overwrite: bool,
+    ) -> Result<SavedTemplate, TemplateSaveError> {
         let id = existing.map_or_else(|| uuid::Uuid::new_v4().to_string(), |(id, _)| id.to_owned());
         let now = now_seconds();
         let mut file = file.clone();
@@ -232,15 +310,17 @@ impl TemplateCatalog {
 
     /// Makes a copy of a template under a new name ("… (Copy 1)"), as a template made now.
     pub(crate) fn clone_template(&self, id: &str) -> Result<SavedTemplate, String> {
+        let _writing = self.write_lock();
         let opened = self.open(id)?;
         let mut file = opened.file;
-        file.template.title = copy_title(&file.template.title, &self.titles());
+        file.template.title = copy_title(&file.template.title, &self.titles()?);
         file.template.created_ms = 0;
-        self.save(None, &file, false).map_err(|error| error.to_string())
+        self.save_locked(None, &file, false).map_err(|error| error.to_string())
     }
 
     /// Deletes a template: it leaves the list at once, and its file goes when it is purged.
     pub(crate) fn delete(&self, id: &str) -> Result<(), String> {
+        let _writing = self.write_lock();
         self.block(async { self.database.lock().await.delete_template(id, now_seconds()).await }).map(|_| ())
     }
 
@@ -248,6 +328,7 @@ impl TemplateCatalog {
     /// and the files of the template folder that the catalog does not know. Returns how many files
     /// were removed.
     pub(crate) fn purge(&self, keep: &HashSet<String>) -> Result<usize, String> {
+        let _writing = self.write_lock();
         let purged = self.block(async { self.database.lock().await.purge_templates(now_seconds(), keep).await })?;
         let mut removed = 0;
         for id in &purged {
@@ -289,6 +370,73 @@ pub(crate) mod tests {
         (TemplateCatalog::for_test(&dir), dir)
     }
 
+    /// Runs the windows until `done`, which something in the background brings about.
+    pub(crate) fn wait_until(done: impl Fn() -> bool) {
+        let started = std::time::Instant::now();
+        while !done() {
+            assert!(started.elapsed() < Duration::from_secs(20), "it never happened");
+            while glib::MainContext::default().iteration(false) {}
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn run(catalog: &TemplateCatalog, sql: &str) {
+        catalog.block(async { catalog.database.lock().await.connection().execute_unprepared(sql).await }).unwrap();
+    }
+
+    /// Makes everything that is asked of the catalog fail, until [`mend_catalog`].
+    pub(crate) fn break_catalog(catalog: &TemplateCatalog) {
+        run(catalog, "ALTER TABLE templates RENAME TO templates_away");
+    }
+
+    pub(crate) fn mend_catalog(catalog: &TemplateCatalog) {
+        run(catalog, "ALTER TABLE templates_away RENAME TO templates");
+    }
+
+    /// Keeps the database busy, as a long job would, until the answer is dropped.
+    pub(crate) fn hold_database(catalog: &TemplateCatalog) -> relm4::tokio::sync::OwnedMutexGuard<crate::application_database::ApplicationDatabase> {
+        catalog.block(catalog.database.clone().lock_owned())
+    }
+
+    /// A failure is not an empty catalog.
+    #[test]
+    fn a_catalog_that_cannot_be_read_says_so() {
+        let (catalog, dir) = catalog("broken");
+        let saved = catalog.save(None, &template("Invoice", 0, 0), false).unwrap();
+        break_catalog(&catalog);
+        assert!(catalog.list().is_err() && catalog.titles().is_err());
+        assert!(catalog.title_holder("Invoice", None).is_err());
+        assert_ne!(catalog.open(&saved.id).unwrap_err(), "This template no longer exists.");
+        mend_catalog(&catalog);
+        assert_eq!(catalog.list().unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Of several names asked about, only the newest is answered.
+    #[gtk::test]
+    fn only_the_newest_name_is_answered() {
+        let (catalog, dir) = catalog("newest-name");
+        install(catalog.clone());
+        catalog.save(None, &template("Invoice", 0, 0), false).unwrap();
+        let check = TitleCheck::default();
+        let answers = Rc::new(RefCell::new(Vec::new()));
+        let busy = hold_database(&catalog);
+        for (title, pause) in [("Invoice", Duration::ZERO), ("Invoic", Duration::from_millis(30)), ("Draft", Duration::ZERO)] {
+            let answers = answers.clone();
+            check.look_up(title.to_string(), None, pause, move |taken| answers.borrow_mut().push((title, taken)));
+            // Lets the first one get as far as waiting for the database.
+            while glib::MainContext::default().iteration(false) {}
+        }
+        drop(busy);
+        wait_until(|| !answers.borrow().is_empty());
+        for _ in 0..30 {
+            while glib::MainContext::default().iteration(false) {}
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(*answers.borrow(), [("Draft", false)]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_saved_template_is_listed_opened_and_counted() {
         let (catalog, dir) = catalog("save");
@@ -297,7 +445,7 @@ pub(crate) mod tests {
         assert!(first.path.is_file() && first.path == catalog.path_of(&first.id));
         assert_eq!(catalog.id_of(&first.path), Ok(first.id.clone()));
 
-        let listed = catalog.list();
+        let listed = catalog.list().unwrap();
         assert_eq!(listed.len(), 1);
         let summary = listed[0].summary.as_ref().unwrap();
         assert_eq!((summary.title.as_str(), summary.page_size.as_str()), ("Quarterly Sales", "Letter"));
@@ -313,7 +461,7 @@ pub(crate) mod tests {
         changed.template.description = String::from("Changed");
         let second = catalog.save(Some((&first.id, 1)), &changed, false).expect("saved again");
         assert_eq!((second.id.as_str(), second.revision), (first.id.as_str(), 2));
-        assert_eq!(catalog.record(&first.id).unwrap().description, "Changed");
+        assert_eq!(catalog.record(&first.id).unwrap().unwrap().description, "Changed");
         assert_eq!(catalog.save(Some((&first.id, 1)), &changed, false), Err(TemplateSaveError::Stale));
         assert_eq!(std::fs::read_dir(catalog.directory()).unwrap().count(), 1, "no temporary file left behind");
         let _ = std::fs::remove_dir_all(&dir);
@@ -334,15 +482,15 @@ pub(crate) mod tests {
             Err(TemplateSaveError::TitleTaken { holder: invoice.id.clone() })
         );
         assert_eq!(std::fs::read(&draft.path).unwrap(), before, "a refused save changes no file");
-        assert_eq!(catalog.record(&draft.id).unwrap().revision, 1);
+        assert_eq!(catalog.record(&draft.id).unwrap().unwrap().revision, 1);
         assert_eq!(std::fs::read_dir(catalog.directory()).unwrap().count(), 2, "and leaves no temporary file");
 
         let saved = catalog.save(Some((&draft.id, 1)), &renamed, true).expect("overwritten");
         assert_eq!(saved.replaced.as_deref(), Some(invoice.id.as_str()));
-        let listed: Vec<_> = catalog.list().into_iter().map(|entry| entry.id).collect();
+        let listed: Vec<_> = catalog.list().unwrap().into_iter().map(|entry| entry.id).collect();
         assert_eq!(listed, [draft.id.clone()]);
         assert!(invoice.path.is_file(), "the replaced template keeps its file until it is purged");
-        assert!(catalog.record(&invoice.id).unwrap().deleted_at.is_some());
+        assert!(catalog.record(&invoice.id).unwrap().unwrap().deleted_at.is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -353,12 +501,12 @@ pub(crate) mod tests {
         let first = catalog.clone_template(&original.id).expect("cloned");
         let second = catalog.clone_template(&original.id).expect("cloned again");
         let third = catalog.clone_template(&first.id).expect("a copy of a copy");
-        let title = |id: &str| catalog.record(id).unwrap().title;
+        let title = |id: &str| catalog.record(id).unwrap().unwrap().title;
         assert_eq!(title(&first.id), "Invoice (Copy 1)");
         assert_eq!(title(&second.id), "Invoice (Copy 2)");
         assert_eq!(title(&third.id), "Invoice (Copy 3)");
         assert_eq!(title(&original.id), "Invoice");
-        assert_eq!(catalog.list().len(), 4);
+        assert_eq!(catalog.list().unwrap().len(), 4);
         assert_ne!(first.id, original.id);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -373,7 +521,7 @@ pub(crate) mod tests {
         stage_template(&saved.path, &other).unwrap().commit().unwrap();
         let opened = catalog.open(&saved.id).expect("opened");
         assert_eq!(opened.file.template.description, "Edited elsewhere");
-        let record = catalog.record(&saved.id).unwrap();
+        let record = catalog.record(&saved.id).unwrap().unwrap();
         assert_eq!(record.description, "Edited elsewhere", "the catalog follows the file");
         assert_eq!(record.file_hash, file_hash(&saved.path).unwrap());
         assert_eq!(record.revision, 2);
@@ -387,7 +535,7 @@ pub(crate) mod tests {
         std::fs::remove_file(&saved.path).unwrap();
         assert_eq!(catalog.open(&saved.id).unwrap_err(), "The file of this template is missing.");
         assert_eq!(catalog.open("nothing").unwrap_err(), "This template no longer exists.");
-        assert_eq!(catalog.list().len(), 1, "the template stays in the list");
+        assert_eq!(catalog.list().unwrap().len(), 1, "the template stays in the list");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -399,7 +547,7 @@ pub(crate) mod tests {
         let kept = catalog.save(None, &template("Kept", 0, 0), false).unwrap();
         catalog.delete(&gone.id).unwrap();
         catalog.delete(&open.id).unwrap();
-        assert_eq!(catalog.list().len(), 1);
+        assert_eq!(catalog.list().unwrap().len(), 1);
         // Nothing is old enough yet.
         assert_eq!(catalog.purge(&HashSet::new()).unwrap(), 0);
         assert!(gone.path.is_file() && open.path.is_file());

@@ -178,6 +178,9 @@ impl ApplicationServices {
                 }
             });
         }
+        if let Ok(catalog) = crate::template_catalog::current() {
+            catalog.finish_writing();
+        }
         if let Some(database) = self.database.get() {
             let result = self
                 .runtime
@@ -204,14 +207,14 @@ fn install_template_catalog(services: &Rc<ApplicationServices>, directory: std::
     gtk::glib::timeout_add_seconds_local_once(delay, move || {
         // A template with an editor open is kept, however long ago it was deleted.
         let open = crate::ui::template_editor_window::open_template_ids();
-        match catalog.purge(&open) {
+        relm4::spawn_blocking(move || match catalog.purge(&open) {
             Ok(0) => (),
             Ok(removed) => log::info!("Removed {removed} deleted template file(s)."),
             Err(error) => {
                 log::warn!("Deleted templates could not be cleared out: {error}");
                 crate::crash_reporting::report("templates.purge", "failed");
             }
-        }
+        });
     });
 }
 

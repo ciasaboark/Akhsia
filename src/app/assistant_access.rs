@@ -245,6 +245,7 @@ impl AppAccess for MainWindow<'_> {
         let open = crate::ui::template_editor_window::open_template_ids();
         catalog
             .list()
+            .unwrap_or_default()
             .into_iter()
             .filter_map(|entry| {
                 let summary = entry.summary.ok()?;
@@ -269,7 +270,7 @@ impl AppAccess for MainWindow<'_> {
     fn write_template(&mut self, id: &str, file: Option<AktFileV1>) -> Result<String, String> {
         let catalog = crate::template_catalog::current()?;
         // The catalog also knows deleted templates, which saving brings back.
-        let record = (!id.is_empty()).then(|| catalog.record(id)).flatten();
+        let record = if id.is_empty() { None } else { catalog.record(id)? };
         if !id.is_empty() && record.is_none() {
             return Err(String::from("The template no longer exists."));
         }
