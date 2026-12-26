@@ -21,6 +21,7 @@ pub(crate) const TAKES_ESCAPE: &str = "ai-takes-escape";
 mod items;
 mod markdown;
 mod panel;
+mod reading;
 mod selecting;
 pub(crate) mod settings_page;
 mod signin_rows;

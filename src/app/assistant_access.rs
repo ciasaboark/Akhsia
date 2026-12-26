@@ -8,16 +8,19 @@ use relm4::ComponentSender;
 use relm4::gtk::glib;
 use relm4::gtk::prelude::GtkWindowExt;
 use relm4::tokio::sync::oneshot;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::{AppInput, AppModel, RunScope, all_query_indices, execution_context_review_reason};
-use crate::assistant::tools::{AppAccess, JobFacts, Link, Pending, Screen, TemplateFacts, hide_folders, run_outcome};
+use crate::assistant::service::AssistantService;
+use crate::assistant::service::queue::{Asked, DatabaseQueue};
+use crate::assistant::tools::stored::{SavedTemplate, Stored};
+use crate::assistant::tools::{AppAccess, JobFacts, Link, Pending, Screen, TemplateFacts, run_outcome};
 use crate::assistant::window_tools::{Errand, WindowTools};
 use crate::prompt_validation::validate_report_prompts;
-use crate::application_database::ApplicationDatabase;
 use crate::assistant::tools::{JobRecord, JobValue};
 use crate::state::ConnectionProfile;
 use crate::state::template::AktFileV1;
+use crate::template_catalog::TemplateCatalog;
 use crate::ui::workspace::page_layout::template_preview::make_thumbnail;
 use crate::state::{AppState, OpenReportState, ReportDefinition};
 use crate::ui::ShellCommand;
@@ -38,10 +41,14 @@ impl AssistantErrand {
 }
 
 /// The tools of the assistant, posting their work to the window that receives `input`.
-pub(super) fn toolbox(input: relm4::Sender<AppInput>) -> WindowTools {
-    WindowTools::new(Box::new(move |errand| {
-        input.emit(AppInput::Assistant(AssistantErrand(errand)));
-    }))
+pub(super) fn toolbox(service: &AssistantService, input: relm4::Sender<AppInput>) -> WindowTools {
+    let stored = AppStored { queue: service.queue().clone(), catalog: crate::template_catalog::current().ok() };
+    WindowTools::new(
+        Box::new(move |errand| {
+            input.emit(AppInput::Assistant(AssistantErrand(errand)));
+        }),
+        Arc::new(stored),
+    )
 }
 
 /// How often a run the assistant waits for is looked at.
@@ -75,17 +82,193 @@ fn watch_run(report_id: u64, input: relm4::Sender<AppInput>) -> Pending<Result<V
     Box::pin(async { answer.await.unwrap_or_else(|_| Err(String::from("The run could not be followed."))) })
 }
 
-type DatabaseWork<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = Result<T, String>> + 'a>>;
+/// The templates and scheduled jobs of the app, for the assistant.
+struct AppStored {
+    queue: DatabaseQueue,
+    /// Nothing when the folder of the templates cannot be used.
+    catalog: Option<TemplateCatalog>,
+}
 
-/// Does some work in the application database and waits for it, as the windows of the app do for their own small reads
-/// and writes.
-fn with_database<T>(work: impl for<'a> FnOnce(&'a mut ApplicationDatabase) -> DatabaseWork<'a, T>) -> Result<T, String> {
-    let service = crate::assistant::service::current().ok_or("The scheduled jobs cannot be reached.")?;
-    let database = service.database();
-    service.runtime().block_on(async {
-        let mut database = database.lock().await;
-        work(&mut database).await
+impl AppStored {
+    /// Does some work with the template catalog on another thread.
+    fn with_catalog<T: Send + 'static>(&self, work: impl FnOnce(&TemplateCatalog) -> Result<T, String> + Send + 'static) -> Asked<T> {
+        let catalog = self.catalog.clone();
+        let done = relm4::spawn_blocking(move || work(&catalog.ok_or("The template catalog is not available.")?));
+        Box::pin(async { done.await.unwrap_or_else(|_| Err(String::from("The templates could not be reached."))) })
+    }
+}
+
+/// Reads the kept copy of a job's report on a thread that may wait for the disk.
+async fn read_snapshot(path: std::path::PathBuf) -> Result<ReportDefinition, String> {
+    relm4::spawn_blocking(move || crate::report_storage::import_report(&path)).await.unwrap_or_else(|_| Err(String::from("The report of the job could not be read.")))
+}
+
+fn job_value(job: &crate::application_database::jobs::Model) -> Result<JobValue, String> {
+    Ok(JobValue {
+        name: job.name.clone(),
+        enabled: job.enabled,
+        configuration: serde_json::from_str(&job.configuration_json).map_err(|_| String::from("The job cannot be read."))?,
+        snapshot_id: job.snapshot_id.clone(),
+        source_path: job.source_path.clone(),
+        source_filename: job.source_filename.clone(),
+        report_title: job.report_title.clone(),
+        file_hash: job.file_hash.clone(),
+        imported_at: job.imported_at,
     })
+}
+
+impl Stored for AppStored {
+    fn templates(&self) -> Asked<Vec<TemplateFacts>> {
+        self.with_catalog(|catalog| {
+            let facts = catalog.list()?.into_iter().filter_map(|entry| {
+                let summary = entry.summary.ok()?;
+                Some(TemplateFacts { id: entry.id, title: summary.title, description: summary.description, page_size: summary.page_size, open_in_editor: false })
+            });
+            Ok(facts.collect())
+        })
+    }
+
+    fn template(&self, id: &str) -> Asked<Option<SavedTemplate>> {
+        let id = id.to_owned();
+        self.with_catalog(move |catalog| {
+            // The catalog is asked first, so that an id can never name a file of its own choosing.
+            if catalog.record(&id)?.is_none_or(|record| record.deleted_at.is_some()) {
+                return Ok(None);
+            }
+            let opened = catalog.open(&id)?;
+            Ok(Some(SavedTemplate { file: opened.file, revision: opened.record.revision }))
+        })
+    }
+
+    fn write_template(&self, id: &str, revision: Option<i64>, file: Option<AktFileV1>) -> Asked<String> {
+        let id = id.to_owned();
+        self.with_catalog(move |catalog| {
+            // The catalog also knows deleted templates, which saving brings back.
+            let record = if id.is_empty() { None } else { Some(catalog.record(&id)?.ok_or("The template no longer exists.")?) };
+            let Some(mut file) = file else {
+                catalog.delete(&id)?;
+                return Ok(id);
+            };
+            file.thumbnail = Some(make_thumbnail(&file)?);
+            let existing = record.as_ref().map(|record| (record.id.as_str(), revision.unwrap_or(record.revision)));
+            catalog.save(existing, &file, false).map(|saved| saved.id).map_err(|error| error.to_string())
+        })
+    }
+
+    fn jobs(&self) -> Asked<Vec<JobFacts>> {
+        self.queue.ask(|database| async move {
+            let jobs = database.lock().await.jobs().await?;
+            Ok(jobs
+                .into_iter()
+                .map(|job| JobFacts {
+                    id: job.id,
+                    name: job.name,
+                    report_title: job.report_title,
+                    enabled: job.enabled,
+                    last_run_utc: job
+                        .last_run_at
+                        .and_then(|at| chrono::DateTime::from_timestamp(at, 0))
+                        .map(|at| at.format("%Y-%m-%d %H:%M").to_string()),
+                    last_status: job.last_status,
+                })
+                .collect())
+        })
+    }
+
+    fn job(&self, id: &str) -> Asked<Option<JobRecord>> {
+        let id = id.to_owned();
+        self.queue.ask(|database| async move {
+            let Some(job) = database.lock().await.jobs().await?.into_iter().find(|job| job.id == id) else { return Ok(None) };
+            Ok(Some(JobRecord { value: job_value(&job)?, last_status: job.last_status, last_result: job.last_result }))
+        })
+    }
+
+    fn job_report(&self, snapshot_id: &str) -> Asked<ReportDefinition> {
+        let id = snapshot_id.to_owned();
+        let path = self.queue.ask(|database| async move { database.lock().await.snapshot_path(&id) });
+        Box::pin(async { read_snapshot(path.await?).await })
+    }
+
+    fn jobs_using_connection(&self, connection: &str) -> Asked<Vec<String>> {
+        let connection = connection.to_owned();
+        // The reports are read after the database is free again.
+        let snapshots = self.queue.ask(|database| async move {
+            let database = database.lock().await;
+            database.jobs().await?.into_iter().map(|job| Ok((job.name, database.snapshot_path(&job.snapshot_id)?))).collect::<Result<Vec<_>, String>>()
+        });
+        Box::pin(async move {
+            let mut using = Vec::new();
+            for (name, path) in snapshots.await? {
+                // A job whose report cannot be read is named, as it may well use it.
+                let uses = read_snapshot(path).await.map_or(true, |report| {
+                    report.queries_for_storage().iter().any(|query| query.connection_name.as_deref() == Some(connection.as_str()))
+                });
+                if uses {
+                    using.push(name);
+                }
+            }
+            Ok(using)
+        })
+    }
+
+    fn write_job(&self, id: &str, was: Option<JobValue>, value: Option<JobValue>) -> Asked<String> {
+        let id = id.to_owned();
+        self.queue.ask(|database| async move {
+            let mut database = database.lock().await;
+            let now = crate::scheduler::manager::now();
+            let existing = database.jobs().await?.into_iter().find(|job| job.id == id);
+            if !id.is_empty() && existing.as_ref().map(job_value).transpose()? != was {
+                return Err(String::from("The job was changed by someone else meanwhile, so it was left as it is."));
+            }
+            match value {
+                None => {
+                    database.delete_job(&id, now).await?;
+                    Ok(id)
+                }
+                Some(value) if id.is_empty() => {
+                    let source = value.source_path.ok_or("The job has no report.")?;
+                    Ok(database.create_job(&value.name, std::path::Path::new(&source), &value.configuration, value.enabled, now).await?.id)
+                }
+                Some(value) => {
+                    if let Some(job) = existing {
+                        if job.snapshot_id != value.snapshot_id {
+                            return Err(String::from("The report of the job has been replaced since."));
+                        }
+                        database.update_job_options(&id, &value.name, &value.configuration, now).await?;
+                        database.set_job_enabled(&id, value.enabled, now).await?;
+                    } else {
+                        let job = crate::application_database::jobs::Model {
+                            id: id.clone(),
+                            name: value.name,
+                            snapshot_id: value.snapshot_id,
+                            source_path: value.source_path,
+                            imported_at: value.imported_at,
+                            report_title: value.report_title,
+                            source_filename: value.source_filename,
+                            file_hash: value.file_hash,
+                            revision: 1,
+                            enabled: value.enabled,
+                            last_enabled_at: None,
+                            last_run_at: None,
+                            checkpoint_at: None,
+                            configuration_json: value.configuration.to_string(),
+                            last_status: None,
+                            last_result: None,
+                            last_outputs_json: None,
+                            run_count: 0,
+                        };
+                        database.restore_job(job, now).await?;
+                    }
+                    Ok(id)
+                }
+            }
+        })
+    }
+
+    fn run_job(&self, id: &str) -> Asked<()> {
+        let id = id.to_owned();
+        self.queue.ask(|database| async move { database.lock().await.run_now(&id, crate::scheduler::manager::now()).await })
+    }
 }
 
 struct MainWindow<'a> {
@@ -222,200 +405,12 @@ impl AppAccess for MainWindow<'_> {
         crate::ui::installed_odbc_drivers()
     }
 
-    fn jobs_using_connection(&self, connection: &str) -> Result<Vec<String>, String> {
-        let service = crate::assistant::service::current().ok_or("The scheduled jobs cannot be read.")?;
-        let database = service.database();
-        service.runtime().block_on(async {
-            let database = database.lock().await;
-            let mut using = Vec::new();
-            for job in database.jobs().await? {
-                let report = crate::report_storage::import_report(&database.snapshot_path(&job.snapshot_id)?);
-                // A job whose report cannot be read is named, as it may well use it.
-                let uses = report.map_or(true, |report| report.queries_for_storage().iter().any(|query| query.connection_name.as_deref() == Some(connection)));
-                if uses {
-                    using.push(job.name);
-                }
-            }
-            Ok(using)
-        })
+    fn open_templates(&self) -> Vec<(String, String)> {
+        crate::ui::template_editor_window::open_templates()
     }
 
-    fn templates(&self) -> Vec<TemplateFacts> {
-        let Ok(catalog) = crate::template_catalog::current() else { return Vec::new() };
-        let open = crate::ui::template_editor_window::open_template_ids();
-        catalog
-            .list()
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|entry| {
-                let summary = entry.summary.ok()?;
-                Some(TemplateFacts {
-                    open_in_editor: open.contains(&entry.id),
-                    id: entry.id,
-                    title: summary.title,
-                    description: summary.description,
-                    page_size: summary.page_size,
-                })
-            })
-            .collect()
-    }
-
-    fn template_file(&self, id: &str) -> Result<Option<AktFileV1>, String> {
-        if !self.templates().iter().any(|template| template.id == id) {
-            return Ok(None);
-        }
-        Ok(Some(crate::template_catalog::current()?.open(id)?.file))
-    }
-
-    fn write_template(&mut self, id: &str, file: Option<AktFileV1>) -> Result<String, String> {
-        let catalog = crate::template_catalog::current()?;
-        // The catalog also knows deleted templates, which saving brings back.
-        let record = if id.is_empty() { None } else { catalog.record(id)? };
-        if !id.is_empty() && record.is_none() {
-            return Err(String::from("The template no longer exists."));
-        }
-        let id = match file {
-            Some(mut file) => {
-                file.thumbnail = Some(make_thumbnail(&file)?);
-                let existing = record.as_ref().map(|record| (record.id.as_str(), record.revision));
-                catalog.save(existing, &file, false).map_err(|error| error.to_string())?.id
-            }
-            None => {
-                catalog.delete(id)?;
-                id.to_owned()
-            }
-        };
+    fn templates_changed(&mut self) {
         crate::ui::templates_window::refresh();
-        Ok(id)
-    }
-
-    fn template(&self, id: &str) -> Result<Value, String> {
-        // The list comes first, so that an id can never name a file of its own choosing.
-        if !self.templates().iter().any(|template| template.id == id) {
-            return Err(format!("There is no template with id {id}. It may have been deleted. Use list_templates."));
-        }
-        let file = crate::template_catalog::current()?.open(id)?.file;
-        let mut layout = serde_json::to_value(&file.page_layout).map_err(|_| String::from("The template could not be read."))?;
-        if let Some(pages) = layout.get_mut("page_definitions").and_then(Value::as_array_mut) {
-            for page in pages.iter_mut().filter_map(Value::as_object_mut) {
-                page.remove("thumbnail");
-            }
-        }
-        hide_folders(&mut layout);
-        Ok(json!({ "template_id": id, "template": file.template, "page_layout": layout }))
-    }
-
-    fn jobs(&self) -> Pending<Result<Vec<JobFacts>, String>> {
-        let Some(service) = crate::assistant::service::current() else {
-            return Box::pin(async { Err(String::from("The scheduled jobs cannot be read.")) });
-        };
-        let database = service.database();
-        let read = service.runtime().spawn(async move {
-            let jobs = database.lock().await.jobs().await?;
-            Ok::<_, String>(
-                jobs.into_iter()
-                    .map(|job| JobFacts {
-                        id: job.id,
-                        name: job.name,
-                        report_title: job.report_title,
-                        enabled: job.enabled,
-                        last_run_utc: job
-                            .last_run_at
-                            .and_then(|at| chrono::DateTime::from_timestamp(at, 0))
-                            .map(|at| at.format("%Y-%m-%d %H:%M").to_string()),
-                        last_status: job.last_status,
-                    })
-                    .collect(),
-            )
-        });
-        Box::pin(async { read.await.map_err(|_| String::from("The scheduled jobs could not be read."))? })
-    }
-
-    fn job(&self, id: &str) -> Result<Option<JobRecord>, String> {
-        with_database(|database| {
-            let id = id.to_owned();
-            Box::pin(async move {
-                let Some(job) = database.jobs().await?.into_iter().find(|job| job.id == id) else { return Ok(None) };
-                Ok(Some(JobRecord {
-                    value: JobValue {
-                        name: job.name,
-                        enabled: job.enabled,
-                        configuration: serde_json::from_str(&job.configuration_json).map_err(|_| String::from("The job cannot be read."))?,
-                        snapshot_id: job.snapshot_id,
-                        source_path: job.source_path,
-                        source_filename: job.source_filename,
-                        report_title: job.report_title,
-                        file_hash: job.file_hash,
-                        imported_at: job.imported_at,
-                    },
-                    last_status: job.last_status,
-                    last_result: job.last_result,
-                }))
-            })
-        })
-    }
-
-    fn job_report(&self, snapshot_id: &str) -> Result<ReportDefinition, String> {
-        let snapshot_id = snapshot_id.to_owned();
-        let path = with_database(|database| Box::pin(async move { database.snapshot_path(&snapshot_id) }))?;
-        crate::report_storage::import_report(&path)
-    }
-
-    fn write_job(&mut self, id: &str, value: Option<JobValue>) -> Result<String, String> {
-        let id = id.to_owned();
-        with_database(|database| {
-            Box::pin(async move {
-                let now = crate::scheduler::manager::now();
-                let existing = database.jobs().await?.into_iter().find(|job| job.id == id);
-                match value {
-                    None => {
-                        database.delete_job(&id, now).await?;
-                        Ok(id)
-                    }
-                    Some(value) if id.is_empty() => {
-                        let source = value.source_path.ok_or("The job has no report.")?;
-                        Ok(database.create_job(&value.name, std::path::Path::new(&source), &value.configuration, value.enabled, now).await?.id)
-                    }
-                    Some(value) => {
-                        if let Some(job) = existing {
-                            if job.snapshot_id != value.snapshot_id {
-                                return Err(String::from("The report of the job has been replaced since."));
-                            }
-                            database.update_job_options(&id, &value.name, &value.configuration, now).await?;
-                            database.set_job_enabled(&id, value.enabled, now).await?;
-                        } else {
-                            let job = crate::application_database::jobs::Model {
-                                id: id.clone(),
-                                name: value.name,
-                                snapshot_id: value.snapshot_id,
-                                source_path: value.source_path,
-                                imported_at: value.imported_at,
-                                report_title: value.report_title,
-                                source_filename: value.source_filename,
-                                file_hash: value.file_hash,
-                                revision: 1,
-                                enabled: value.enabled,
-                                last_enabled_at: None,
-                                last_run_at: None,
-                                checkpoint_at: None,
-                                configuration_json: value.configuration.to_string(),
-                                last_status: None,
-                                last_result: None,
-                                last_outputs_json: None,
-                                run_count: 0,
-                            };
-                            database.restore_job(job, now).await?;
-                        }
-                        Ok(id)
-                    }
-                }
-            })
-        })
-    }
-
-    fn run_job(&mut self, id: &str) -> Result<(), String> {
-        let id = id.to_owned();
-        with_database(|database| Box::pin(async move { database.run_now(&id, crate::scheduler::manager::now()).await }))
     }
 
     fn follow(&mut self, link: Link) {
@@ -457,5 +452,68 @@ impl MainWindow<'_> {
         crate::ui::request_preferences_section(section);
         crate::ui::request_preferences_highlight(row);
         self.model.handle_command(ShellCommand::Preferences, self.sender);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::assistant::tools::fake::{query, report};
+    use crate::template_storage::tests::template;
+    use relm4::gtk;
+
+    /// The store of a service with a database of its own.
+    fn store() -> (std::path::PathBuf, AssistantService, AppStored) {
+        let directory = std::env::temp_dir().join(format!("akhsia-assistant-store-{}", uuid::Uuid::new_v4()));
+        let service = AssistantService::for_test(&directory, Arc::new(|_, _| Box::new(akhsia_ai::scripted::ScriptedProvider::new(Vec::new()))));
+        let catalog = TemplateCatalog::new(service.database(), service.runtime().clone(), directory.join("templates"));
+        let stored = AppStored { queue: service.queue().clone(), catalog: Some(catalog) };
+        (directory, service, stored)
+    }
+
+    #[gtk::test]
+    fn templates_are_kept_and_a_newer_save_is_not_overwritten() {
+        let (directory, _service, stored) = store();
+        let main = glib::MainContext::new();
+        let id = main.block_on(stored.write_template("", None, Some(template("Invoice", 0, 0)))).unwrap();
+        let read = main.block_on(stored.template(&id)).unwrap().unwrap();
+        assert!(read.file.template.title == "Invoice" && read.file.thumbnail.is_some());
+        main.block_on(stored.write_template(&id, Some(read.revision), Some(template("Bill", 0, 0)))).unwrap();
+        assert!(main.block_on(stored.write_template(&id, Some(read.revision), Some(template("Late", 0, 0)))).is_err());
+        assert_eq!(main.block_on(stored.templates()).unwrap()[0].title, "Bill");
+        // A deleted one is gone, and writing it brings it back.
+        main.block_on(stored.write_template(&id, None, None)).unwrap();
+        assert!(main.block_on(stored.template(&id)).unwrap().is_none());
+        assert!(main.block_on(stored.template("../application")).unwrap().is_none());
+        main.block_on(stored.write_template(&id, None, Some(template("Bill", 0, 0)))).unwrap();
+        assert!(main.block_on(stored.template(&id)).unwrap().is_some());
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[gtk::test]
+    fn jobs_are_kept_and_one_changed_meanwhile_is_left_alone() {
+        let (directory, _service, stored) = store();
+        let main = glib::MainContext::new();
+        let source = directory.join("sales.akh");
+        crate::report_storage::save_report(&source, &report("Sales", vec![query("Orders", "select 1")]), None).unwrap();
+        let configuration = serde_json::to_value(crate::scheduler::configuration::test_configuration(directory.clone())).unwrap();
+        let new = JobValue { name: "Daily".into(), enabled: false, configuration, snapshot_id: String::new(), source_path: Some(source.display().to_string()), source_filename: None, report_title: None, file_hash: None, imported_at: None };
+        let id = main.block_on(stored.write_job("", None, Some(new))).unwrap();
+        let first = main.block_on(stored.job(&id)).unwrap().unwrap().value;
+        assert_eq!(main.block_on(stored.job_report(&first.snapshot_id)).unwrap().title, "Sales");
+        assert_eq!(main.block_on(stored.jobs_using_connection("Warehouse")).unwrap(), ["Daily"]);
+        assert!(main.block_on(stored.jobs_using_connection("Other")).unwrap().is_empty());
+        let named = |name: &str| Some(JobValue { name: name.into(), ..first.clone() });
+        main.block_on(stored.write_job(&id, Some(first.clone()), named("Morning"))).unwrap();
+        // Both of these go by how the job was before.
+        assert!(main.block_on(stored.write_job(&id, Some(first.clone()), named("Late"))).is_err());
+        assert!(main.block_on(stored.write_job(&id, Some(first.clone()), None)).is_err());
+        assert_eq!(main.block_on(stored.jobs()).unwrap()[0].name, "Morning");
+        // Deleted and made again, as when a deletion is reverted.
+        main.block_on(stored.write_job(&id, named("Morning"), None)).unwrap();
+        assert!(main.block_on(stored.job(&id)).unwrap().is_none());
+        main.block_on(stored.write_job(&id, None, named("Morning"))).unwrap();
+        assert_eq!(main.block_on(stored.job(&id)).unwrap().unwrap().value.name, "Morning");
+        let _ = std::fs::remove_dir_all(directory);
     }
 }

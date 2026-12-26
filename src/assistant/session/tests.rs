@@ -1,13 +1,15 @@
+use std::cell::Cell;
 use std::time::{Duration, Instant};
 
 use akhsia_ai::agent::Span;
 use akhsia_ai::connection::{Connection, ConnectionKind};
 use akhsia_ai::scripted::{ScriptedProvider, Step};
 use akhsia_ai::tools::{Access, Area, Registry, ToolSpec};
+use sea_orm::ConnectionTrait;
 use serde_json::json;
 
 use super::*;
-use crate::application_database::assistant::AuditFilter;
+use crate::application_database::assistant::{AuditFilter, RecordedChange};
 use crate::assistant::service::ProviderFactory;
 use crate::assistant::toolbox::{Answer, Checked};
 use crate::assistant::gates::{Offer, Permission, Subject, Thing};
@@ -109,7 +111,7 @@ impl Fixture {
             Arc::new(move |_, _| Box::new(Shared(provider.clone())))
         };
         let service = AssistantService::for_test(&directory, factory);
-        service.save_connection(&Connection::new("a", ConnectionKind::Ollama, "Test"), None).unwrap();
+        service.block(service.save_connection(&Connection::new("a", ConnectionKind::Ollama, "Test"), None)).unwrap();
         service.update_preferences(|preferences| preferences.enabled = true).unwrap();
         let spec = ToolSpec::action("do_it", Area::Reports, Access::Edit, "Does it.", "Does it.", json!({"type": "object"}));
         let tools = Rc::new(Tools { registry: Arc::new(Registry::new(vec![spec])), ..Tools::default() });
@@ -137,6 +139,24 @@ impl Fixture {
             .unwrap();
     }
 
+    fn recorded_changes(&self) -> Vec<RecordedChange> {
+        self.session.service().block(self.session.recorded_changes(10)).unwrap()
+    }
+
+    /// Runs a turn whose one change is allowed, to its end.
+    fn change_something(&self) {
+        self.send("Do it");
+        self.wait_until(|session| session.activity() == Some(Activity::AwaitingApproval) && session.item_count() == 3);
+        let Some(Item::Approval { call, .. }) = self.session.item(2) else { panic!("no card") };
+        self.session.decide(&call.id, Reply::Allow);
+        self.wait_until(|session| !session.is_running());
+    }
+
+    fn run_sql(&self, sql: &str) {
+        let service = self.session.service();
+        service.block(async { service.database().lock().await.connection().execute_unprepared(sql).await }).unwrap();
+    }
+
     fn items(&self) -> Vec<Item> {
         (0..self.session.item_count()).filter_map(|index| self.session.item(index)).collect()
     }
@@ -158,7 +178,7 @@ fn a_message_is_answered_and_recorded() {
     assert_eq!(sent, "<app_context>\nNo reports are open.\n</app_context>\nHi");
     let service = fixture.session.service();
     let records = service
-        .block(async { service.database().lock().await.ai_audit(&AuditFilter { limit: 10, ..AuditFilter::default() }).await })
+        .block(service.queue().ask(|database| async move { database.lock().await.ai_audit(&AuditFilter { limit: 10, ..AuditFilter::default() }).await }))
         .unwrap();
     let mut events: Vec<&str> = records.iter().map(|record| record.event.as_str()).collect();
     events.reverse();
@@ -194,15 +214,18 @@ fn what_a_turn_changed_is_recorded_and_can_be_reverted() {
     fixture.wait_until(|session| !session.is_running());
     let Some(Item::Changes(rows)) = fixture.session.item(4) else { panic!("no changes listed") };
     assert_eq!((rows[0].label.as_str(), &rows[0].state), ("The thing", &ChangeState::Applied));
-    assert!(!fixture.session.recorded_changes(10)[0].reverted);
+    assert!(!fixture.recorded_changes()[0].reverted);
 
     let session = fixture.session.clone();
     fixture.context.with_thread_default(|| session.revert(vec![rows[0].id.clone()], |_| {})).unwrap();
     fixture.wait_until(|session| matches!(session.item(4), Some(Item::Changes(rows)) if rows[0].state == ChangeState::Reverted));
     assert!(matches!(fixture.session.item(2), Some(Item::Approval { state: ApprovalState::Reverted, .. })));
-    assert!(fixture.session.recorded_changes(10)[0].reverted);
+    assert!(fixture.recorded_changes()[0].reverted);
     // A change is taken back once, and the model hears of it.
-    fixture.context.with_thread_default(|| session.revert(vec![rows[0].id.clone()], |_| {})).unwrap();
+    let answered = Rc::new(Cell::new(false));
+    let answer = answered.clone();
+    fixture.context.with_thread_default(|| session.revert(vec![rows[0].id.clone()], move |outcomes| answer.set(outcomes.is_empty()))).unwrap();
+    fixture.wait_until(|_| answered.get());
     assert_eq!(fixture.tools.reverted.borrow().len(), 1);
     fixture.send("And?");
     fixture.wait_until(|session| !session.is_running());
@@ -248,4 +271,92 @@ fn nothing_is_sent_while_the_assistant_is_off() {
     fixture.session.service().update_preferences(|preferences| preferences.enabled = false).unwrap();
     assert!(!fixture.session.send("Hi"));
     assert!(fixture.provider.requests().is_empty());
+}
+
+fn one_change() -> Fixture {
+    Fixture::new(vec![Step::calls(&[("do_it", json!({}))]), Step::text("Finished")])
+}
+
+/// The chat, its records and its settings go on while something else keeps the database.
+#[test]
+fn the_window_never_waits_for_a_busy_database() {
+    let fixture = one_change();
+    let service = fixture.session.service().clone();
+    let held = service.block(service.database().lock_owned());
+    let started = Instant::now();
+    service.update_preferences(|preferences| preferences.show_timestamps = true).unwrap();
+    assert!(service.preferences().show_timestamps && service.connection("a").is_some());
+    fixture.send("Hi");
+    fixture.session.stop();
+    fixture.context.with_thread_default(|| fixture.session.revert(vec!["x".into()], |_| {})).unwrap();
+    assert!(started.elapsed() < Duration::from_secs(2), "it waited");
+    drop(held);
+    fixture.wait_until(|session| !session.is_running());
+    // Everything arrived, in the order it was said.
+    let records = service.block(service.queue().ask(|database| async move { database.lock().await.ai_audit(&AuditFilter { limit: 10, ..AuditFilter::default() }).await })).unwrap();
+    assert_eq!(records.last().unwrap().event, "user");
+    assert!(service.block(async { service.database().lock().await.ai_preferences().await }).unwrap().show_timestamps);
+}
+
+#[test]
+fn a_change_that_cannot_be_recorded_is_told_of_and_offers_no_revert() {
+    let fixture = one_change();
+    fixture.run_sql("ALTER TABLE ai_changes RENAME TO ai_changes_away");
+    fixture.change_something();
+    let told = |session: &ChatSession| (0..session.item_count()).any(|index| matches!(session.item(index), Some(Item::Notice { text, .. }) if text.contains("could not be recorded")));
+    fixture.wait_until(told);
+    let applied = |item: &Item| matches!(item, Item::Changes(rows) if rows.iter().any(|row| row.state == ChangeState::Applied));
+    assert!(!fixture.items().iter().any(applied), "{:?}", fixture.items());
+}
+
+#[test]
+fn a_revert_whose_record_cannot_be_read_says_so_and_can_be_asked_for_again() {
+    let fixture = one_change();
+    fixture.change_something();
+    let id = fixture.recorded_changes()[0].id.clone();
+    let revert = || {
+        let answered = Rc::new(Cell::new(None));
+        let answer = answered.clone();
+        fixture.context.with_thread_default(|| fixture.session.revert(vec![id.clone()], move |outcomes| answer.set(Some(outcomes.len())))).unwrap();
+        fixture.wait_until(|_| answered.get().is_some());
+        answered.get().unwrap()
+    };
+    // The list is drawn anew, which gives its button back.
+    let drawn = Rc::new(Cell::new(0));
+    fixture.session.set_listener({
+        let drawn = drawn.clone();
+        move |update| {
+            if matches!(update, Update::Transcript(Change::Updated(4))) {
+                drawn.set(drawn.get() + 1);
+            }
+        }
+    });
+    fixture.run_sql("ALTER TABLE ai_changes RENAME TO ai_changes_away");
+    assert_eq!(revert(), 0);
+    assert_eq!(drawn.get(), 1);
+    assert!(matches!(fixture.items().last(), Some(Item::Notice { text, .. }) if text.contains("nothing was reverted")));
+    fixture.run_sql("ALTER TABLE ai_changes_away RENAME TO ai_changes");
+    assert_eq!(revert(), 1);
+    assert_eq!(fixture.tools.reverted.borrow().len(), 1);
+}
+
+/// Asked for twice at once, a change is taken back once.
+#[test]
+fn two_clicks_on_revert_take_a_change_back_once() {
+    let fixture = one_change();
+    fixture.change_something();
+    let id = fixture.recorded_changes()[0].id.clone();
+    let answers = Rc::new(RefCell::new(Vec::new()));
+    fixture
+        .context
+        .with_thread_default(|| {
+            for _ in 0..2 {
+                let answers = answers.clone();
+                fixture.session.revert(vec![id.clone()], move |outcomes| answers.borrow_mut().push(outcomes.len()));
+            }
+        })
+        .unwrap();
+    fixture.wait_until(|_| answers.borrow().len() == 2);
+    assert_eq!(*answers.borrow(), [1, 0]);
+    assert_eq!(fixture.tools.reverted.borrow().len(), 1);
 }

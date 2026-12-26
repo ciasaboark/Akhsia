@@ -38,6 +38,8 @@ What has changed in each version of Akhsia.
 - Fixed a bug where the template windows could freeze while the application was busy, for example with a scheduled report.
 - The template manager and the new page set view now say when your templates could not be read, with a button to try again. They used to look empty.
 - You can now keep working in the template editor while a template is being saved.
+- Fixed a bug where the window could freeze while the AI assistant was used and the application was busy, for example with a scheduled report.
+- The AI assistant's audit log, list of changes and connection settings now say when they could not be read, with a button to try again. They used to look empty.
 
 ## 1.0.2
 

@@ -236,6 +236,8 @@ pub(crate) struct ChatSession {
     toolbox: Rc<dyn Toolbox>,
     state: Rc<RefCell<State>>,
     listener: Rc<RefCell<Option<Listener>>>,
+    /// Held while changes are reverted.
+    reverting: Rc<relm4::tokio::sync::Mutex<()>>,
 }
 
 impl ChatSession {
@@ -263,6 +265,7 @@ impl ChatSession {
                 offering: false,
             })),
             listener: Rc::default(),
+            reverting: Rc::default(),
         }
     }
 
@@ -422,10 +425,7 @@ impl ChatSession {
                 content: redact(content, &[]),
             }
         };
-        let database = self.service.database();
-        if self.service.block(async { database.lock().await.add_ai_audit(&entry).await }).is_err() {
-            log::warn!("A record of the assistant could not be kept.");
-        }
+        self.service.queue().write("A record of the assistant could not be kept.", |database| async move { database.lock().await.add_ai_audit(&entry).await });
     }
 
     /// Empties the conversation, stopping what is running. The choices stay. The images attached to the old one are deleted.
@@ -841,7 +841,7 @@ impl ChatSession {
             .update_preferences(|preferences| (preferences.last_connection, preferences.last_model) = (Some(last.0), last.1))
             .is_err()
         {
-            log::warn!("The provider last used could not be saved.");
+            log::warn!("The provider last used could not be remembered.");
         }
 
         let (asks, mut receive) = mpsc::unbounded_channel();
@@ -1016,7 +1016,7 @@ impl ChatSession {
                     }
                     let done = matches!(executed.execution, Execution::Done { .. });
                     let created = executed.changes.iter().find_map(|change| change.target.report_id());
-                    // Recorded before anything else hears of the result, so that it is never lost.
+                    // Handed on to be recorded before anything else hears of the result, so that it is never lost.
                     session.record(&id, &tool, executed.changes);
                     if session.state.borrow().generation == generation {
                         if let Some(edit) = &executed.edit {
@@ -1390,7 +1390,8 @@ impl ChatSession {
         });
     }
 
-    /// Keeps what a call changed.
+    /// Keeps what a call changed. The turn does not wait for it to be written. A change that could not be written is
+    /// told of when that is known, and cannot be reverted.
     fn record(&self, call_id: &str, tool: &str, changes: Vec<tools::Change>) {
         for change in changes {
             let record = RecordedChange {
@@ -1402,72 +1403,133 @@ impl ChatSession {
                 change_json: serde_json::to_string(&change).unwrap_or_default(),
                 reverted: false,
             };
-            let database = self.service.database();
-            if self.service.block(async { database.lock().await.add_ai_change(&record).await }).is_err() {
-                log::warn!("A change of the assistant could not be recorded.");
-                self.notice(NoticeKind::Warning, "A change was made that could not be recorded, so it cannot be reverted here.");
-                continue;
-            }
+            let id = record.id.clone();
             if let Some(running) = self.state.borrow_mut().running.as_mut() {
                 running.changes.push(ChangeRow {
-                    id: record.id,
+                    id: record.id.clone(),
                     call_id: call_id.to_owned(),
-                    label: record.label,
+                    label: record.label.clone(),
                     state: ChangeState::Applied,
                 });
             }
+            let written = self.service.queue().ask(|database| async move { database.lock().await.add_ai_change(&record).await });
+            let session = self.clone();
+            glib::spawn_future_local(async move {
+                if written.await.is_err() {
+                    session.not_recorded(&id);
+                }
+            });
+        }
+    }
+
+    fn not_recorded(&self, id: &str) {
+        log::warn!("A change of the assistant could not be recorded.");
+        let in_the_turn = {
+            let mut state = self.state.borrow_mut();
+            let waiting = state.running.as_mut().map(|running| {
+                let before = running.changes.len();
+                running.changes.retain(|row| row.id != id);
+                running.changes.len() != before
+            });
+            waiting.unwrap_or(false)
+        };
+        // Its turn may be over, and the change on the list of what can be reverted.
+        let listed = if in_the_turn {
+            Vec::new()
+        } else {
+            let outcome = (id.to_owned(), ChangeState::Kept(String::from("It could not be recorded.")));
+            self.state.borrow_mut().transcript.reverted(&[outcome])
+        };
+        if in_the_turn || !listed.is_empty() {
+            self.notice(NoticeKind::Warning, "A change was made that could not be recorded, so it cannot be reverted here.");
+        }
+        for change in listed {
+            self.tell(Update::Transcript(change));
         }
     }
 
     /// The changes on record, newest first.
-    pub(crate) fn recorded_changes(&self, limit: u32) -> Vec<RecordedChange> {
-        let database = self.service.database();
-        self.service.block(async { database.lock().await.ai_changes(limit).await }).unwrap_or_default()
+    pub(crate) async fn recorded_changes(&self, limit: u32) -> Result<Vec<RecordedChange>, String> {
+        self.service.queue().ask(|database| async move { database.lock().await.ai_changes(limit).await }).await
     }
 
     /// Takes recorded changes back, newest first, and says what became of each.
     pub(crate) fn revert(&self, ids: Vec<String>, done: impl FnOnce(&[(String, ChangeState)]) + 'static) {
-        if self.is_running() {
-            self.notice(NoticeKind::Warning, "Changes can be reverted once the assistant has finished.");
-            return done(&[]);
+        let session = self.clone();
+        glib::spawn_future_local(async move {
+            let outcomes = session.take_back_changes(ids).await;
+            done(&outcomes);
+        });
+    }
+
+    async fn take_back_changes(&self, ids: Vec<String>) -> Vec<(String, ChangeState)> {
+        // One at a time, so that a change asked about twice is found to be reverted already.
+        let reverting = self.reverting.clone();
+        let _one_at_a_time = reverting.lock().await;
+        if self.refuse_while_running() {
+            self.offer_reverting_again(&ids);
+            return Vec::new();
         }
-        let database = self.service.database();
-        let records = self.service.block(async { database.lock().await.ai_changes_by_id(&ids).await }).unwrap_or_default();
+        let asked = ids.clone();
+        let read = self.service.queue().ask(|database| async move { database.lock().await.ai_changes_by_id(&ids).await }).await;
+        let Ok(records) = read else {
+            log::warn!("The changes of the assistant could not be read.");
+            self.notice(NoticeKind::Warning, "The record of the changes could not be read, so nothing was reverted. Try again.");
+            self.offer_reverting_again(&asked);
+            return Vec::new();
+        };
+        // A turn may have started while the record was read.
+        if self.refuse_while_running() {
+            self.offer_reverting_again(&asked);
+            return Vec::new();
+        }
         let (records, changes): (Vec<RecordedChange>, Vec<tools::Change>) = records
             .into_iter()
             .filter(|record| !record.reverted)
             .filter_map(|record| serde_json::from_str(&record.change_json).ok().map(|change| (record, change)))
             .unzip();
         if records.is_empty() {
-            return done(&[]);
+            return Vec::new();
         }
-        let reverting = self.toolbox.revert(changes);
-        let session = self.clone();
-        glib::spawn_future_local(async move {
-            let results = reverting.await;
-            let mut outcomes = Vec::new();
-            for (record, result) in records.iter().zip(results) {
-                let state = match result {
-                    Ok(()) => {
-                        let database = session.service.database();
-                        if session.service.block(async { database.lock().await.set_ai_change_reverted(&record.id).await }).is_err() {
-                            log::warn!("A reverted change could not be marked.");
-                        }
-                        session.state.borrow_mut().notes.push(format!("The user reverted your change: {}.", record.label));
-                        ChangeState::Reverted
-                    }
-                    Err(reason) => ChangeState::Kept(reason),
-                };
-                let status = if state == ChangeState::Reverted { "reverted" } else { "kept" };
-                session.audit("revert", &record.tool, status, &record.label);
-                outcomes.push((record.id.clone(), state));
-            }
-            let changed = session.state.borrow_mut().transcript.reverted(&outcomes);
-            for change in changed {
-                session.tell(Update::Transcript(change));
-            }
-            done(&outcomes);
-        });
+        let results = self.toolbox.revert(changes).await;
+        let mut outcomes = Vec::new();
+        for (record, result) in records.iter().zip(results) {
+            let state = match result {
+                Ok(()) => {
+                    let id = record.id.clone();
+                    self.service
+                        .queue()
+                        .write("A reverted change could not be marked.", |database| async move { database.lock().await.set_ai_change_reverted(&id).await });
+                    self.state.borrow_mut().notes.push(format!("The user reverted your change: {}.", record.label));
+                    ChangeState::Reverted
+                }
+                Err(reason) => ChangeState::Kept(reason),
+            };
+            let status = if state == ChangeState::Reverted { "reverted" } else { "kept" };
+            self.audit("revert", &record.tool, status, &record.label);
+            outcomes.push((record.id.clone(), state));
+        }
+        let changed = self.state.borrow_mut().transcript.reverted(&outcomes);
+        for change in changed {
+            self.tell(Update::Transcript(change));
+        }
+        outcomes
+    }
+
+    /// Has the lists that name these changes drawn anew, as their buttons are off once they were clicked.
+    fn offer_reverting_again(&self, ids: &[String]) {
+        let listed = self.state.borrow().transcript.lists_of_changes(ids);
+        for change in listed {
+            self.tell(Update::Transcript(change));
+        }
+    }
+
+    fn refuse_while_running(&self) -> bool {
+        let running = self.is_running();
+        if running {
+            self.notice(NoticeKind::Warning, "Changes can be reverted once the assistant has finished.");
+        }
+        running
     }
 
     fn set_activity(&self, activity: Activity) {

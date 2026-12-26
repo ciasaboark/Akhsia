@@ -181,6 +181,9 @@ impl ApplicationServices {
         if let Ok(catalog) = crate::template_catalog::current() {
             catalog.finish_writing();
         }
+        if let Some(assistant) = crate::assistant::service::current() {
+            assistant.finish_writing();
+        }
         if let Some(database) = self.database.get() {
             let result = self
                 .runtime

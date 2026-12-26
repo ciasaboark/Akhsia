@@ -2,7 +2,12 @@
 
 use serde_json::{Value, json};
 
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use super::stored::{SavedTemplate, Stored};
 use super::{AppAccess, JobFacts, JobRecord, JobValue, Link, Pending, TemplateFacts};
+use crate::assistant::service::queue::Asked;
 use crate::state::template::AktFileV1;
 use crate::state::default_page_report::build_default_page_layout_for_queries;
 use crate::state::{AppState, ConnectionProfile, OpenReportState, QueryPart, ReportAssetsV1, ReportAttachmentsV1, ReportDefinition, ReportLayout, ReportPrompt, ReportQuery};
@@ -41,21 +46,116 @@ pub(crate) fn report(title: &str, queries: Vec<ReportQuery>) -> ReportDefinition
     }
 }
 
+/// Templates and jobs that are kept in memory.
+#[derive(Default)]
+pub(crate) struct Kept {
+    pub(crate) jobs_on_connections: Vec<String>,
+    pub(crate) saved_jobs: BTreeMap<String, JobValue>,
+    /// The kept copy of the report of every job.
+    pub(crate) job_report: Option<ReportDefinition>,
+    pub(crate) queued: Vec<String>,
+    pub(crate) files: BTreeMap<String, AktFileV1>,
+    /// Makes everything that is asked fail, as a database that cannot be used does.
+    pub(crate) broken: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct FakeStored(Mutex<Kept>);
+
+impl FakeStored {
+    pub(crate) fn kept(&self) -> MutexGuard<'_, Kept> {
+        self.0.lock().unwrap()
+    }
+
+    fn answer<T: Send + 'static>(&self, work: impl FnOnce(&mut Kept) -> Result<T, String>) -> Asked<T> {
+        let mut kept = self.kept();
+        let result = if kept.broken { Err(String::from("the database is broken")) } else { work(&mut kept) };
+        Box::pin(async { result })
+    }
+}
+
+fn id_or_new(id: &str, first: char, count: usize) -> String {
+    if id.is_empty() { format!("{first}{}", count + 1) } else { id.to_owned() }
+}
+
+impl Stored for FakeStored {
+    fn templates(&self) -> Asked<Vec<TemplateFacts>> {
+        self.answer(|kept| {
+            let facts = |(id, file): (&String, &AktFileV1)| TemplateFacts { id: id.clone(), title: file.template.title.clone(), description: String::new(), page_size: String::new(), open_in_editor: false };
+            Ok(kept.files.iter().map(facts).collect())
+        })
+    }
+
+    fn template(&self, id: &str) -> Asked<Option<SavedTemplate>> {
+        self.answer(|kept| Ok(kept.files.get(id).map(|file| SavedTemplate { file: file.clone(), revision: 1 })))
+    }
+
+    fn write_template(&self, id: &str, _: Option<i64>, file: Option<AktFileV1>) -> Asked<String> {
+        self.answer(|kept| {
+            let id = id_or_new(id, 't', kept.files.len());
+            match file {
+                Some(file) => drop(kept.files.insert(id.clone(), file)),
+                None => drop(kept.files.remove(&id)),
+            }
+            Ok(id)
+        })
+    }
+
+    fn jobs(&self) -> Asked<Vec<JobFacts>> {
+        self.answer(|_| Ok(Vec::new()))
+    }
+
+    fn job(&self, id: &str) -> Asked<Option<JobRecord>> {
+        self.answer(|kept| Ok(kept.saved_jobs.get(id).map(|value| JobRecord { value: value.clone(), last_status: None, last_result: Some("wrote /home/sam/out/report.csv".into()) })))
+    }
+
+    fn job_report(&self, _: &str) -> Asked<ReportDefinition> {
+        self.answer(|kept| kept.job_report.clone().ok_or_else(|| String::from("no report")))
+    }
+
+    fn jobs_using_connection(&self, _: &str) -> Asked<Vec<String>> {
+        self.answer(|kept| Ok(kept.jobs_on_connections.clone()))
+    }
+
+    fn write_job(&self, id: &str, _: Option<JobValue>, value: Option<JobValue>) -> Asked<String> {
+        self.answer(|kept| {
+            let id = id_or_new(id, 'j', kept.saved_jobs.len());
+            match value {
+                Some(mut value) => {
+                    if value.snapshot_id.is_empty() {
+                        value.snapshot_id = "copy".into();
+                    }
+                    kept.saved_jobs.insert(id.clone(), value);
+                }
+                None => drop(kept.saved_jobs.remove(&id)),
+            }
+            Ok(id)
+        })
+    }
+
+    fn run_job(&self, id: &str) -> Asked<()> {
+        self.answer(|kept| {
+            kept.queued.push(id.to_owned());
+            Ok(())
+        })
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct FakeApp {
     pub(crate) state: AppState,
     pub(crate) view: (&'static str, Option<String>),
-    pub(crate) templates: Vec<TemplateFacts>,
+    /// The templates open in the editor, by id and title.
+    pub(crate) open_templates: Vec<(String, String)>,
+    /// How many times the windows were told that the templates changed.
+    pub(crate) templates_shown: usize,
     pub(crate) followed: Vec<Link>,
     pub(crate) saved: Vec<u64>,
     pub(crate) ran: Vec<u64>,
     /// How many times the runs the assistant started were cancelled.
     pub(crate) runs_cancelled: usize,
     pub(crate) exported: Vec<u64>,
-    pub(crate) jobs_on_connections: Vec<String>,
-    pub(crate) saved_jobs: std::collections::BTreeMap<String, JobValue>,
-    pub(crate) queued: Vec<String>,
-    pub(crate) files: std::collections::BTreeMap<String, AktFileV1>,
+    pub(crate) stored: Arc<FakeStored>,
     pub(crate) chat_images: std::collections::BTreeMap<String, (crate::assistant::chat_images::ChatImage, Vec<u8>)>,
 }
 
@@ -131,68 +231,12 @@ impl AppAccess for FakeApp {
         vec![String::from("PostgreSQL Unicode")]
     }
 
-    fn jobs_using_connection(&self, _: &str) -> Result<Vec<String>, String> {
-        Ok(self.jobs_on_connections.clone())
+    fn open_templates(&self) -> Vec<(String, String)> {
+        self.open_templates.clone()
     }
 
-    fn templates(&self) -> Vec<TemplateFacts> {
-        self.templates.clone()
-    }
-
-    fn template_file(&self, id: &str) -> Result<Option<AktFileV1>, String> {
-        Ok(self.files.get(id).cloned())
-    }
-
-    fn write_template(&mut self, id: &str, file: Option<AktFileV1>) -> Result<String, String> {
-        let id = if id.is_empty() { format!("t{}", self.files.len() + 1) } else { id.to_owned() };
-        self.templates.retain(|template| template.id != id);
-        match file {
-            Some(file) => {
-                self.templates.push(TemplateFacts { id: id.clone(), title: file.template.title.clone(), description: String::new(), page_size: String::new(), open_in_editor: false });
-                self.files.insert(id.clone(), file);
-            }
-            None => {
-                self.files.remove(&id);
-            }
-        }
-        Ok(id)
-    }
-
-    fn template(&self, id: &str) -> Result<Value, String> {
-        Ok(json!({ "template_id": id }))
-    }
-
-    fn jobs(&self) -> Pending<Result<Vec<JobFacts>, String>> {
-        Box::pin(async { Ok(Vec::new()) })
-    }
-
-    fn job(&self, id: &str) -> Result<Option<JobRecord>, String> {
-        Ok(self.saved_jobs.get(id).map(|value| JobRecord { value: value.clone(), last_status: None, last_result: Some("wrote /home/sam/out/report.csv".into()) }))
-    }
-
-    fn job_report(&self, _: &str) -> Result<ReportDefinition, String> {
-        Ok(self.state.loaded_reports[0].report.clone())
-    }
-
-    fn write_job(&mut self, id: &str, value: Option<JobValue>) -> Result<String, String> {
-        let id = if id.is_empty() { format!("j{}", self.saved_jobs.len() + 1) } else { id.to_owned() };
-        match value {
-            Some(mut value) => {
-                if value.snapshot_id.is_empty() {
-                    value.snapshot_id = "copy".into();
-                }
-                self.saved_jobs.insert(id.clone(), value);
-            }
-            None => {
-                self.saved_jobs.remove(&id);
-            }
-        }
-        Ok(id)
-    }
-
-    fn run_job(&mut self, id: &str) -> Result<(), String> {
-        self.queued.push(id.to_owned());
-        Ok(())
+    fn templates_changed(&mut self) {
+        self.templates_shown += 1;
     }
 
     fn follow(&mut self, link: Link) {

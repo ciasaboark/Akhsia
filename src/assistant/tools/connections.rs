@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::secrets;
+use super::stored::Need;
 use super::{Action, AppAccess, Context, Edit, Outcome, Pending, Plan, Target, Tool, change_list, execution, name, object, preview, text};
 use crate::connection_storage::is_sensitive_field;
 use crate::state::{ConnectionFieldValue, ConnectionProfile, ConnectionType};
@@ -449,7 +450,7 @@ fn no_stand_ins(text: &str) -> Result<(), String> {
 
 /// What the user is told about a connection that scheduled jobs use.
 fn warn_of_jobs(context: &Context<'_>, preview: &mut akhsia_ai::agent::Preview, connection: &str, what: &str) {
-    match context.app.jobs_using_connection(connection) {
+    match context.found.jobs_using_connection(connection) {
         Ok(jobs) if jobs.is_empty() => {}
         Ok(jobs) => preview.warnings.push(format!("Scheduled jobs use this connection and {what}: {}.", jobs.join(", "))),
         Err(_) => preview.warnings.push(format!("Scheduled jobs that use this connection {what}.")),
@@ -663,11 +664,13 @@ pub(super) fn tools() -> Vec<Tool> {
                 object(json!({ "name": { "type": "string" }, "new_name": { "type": "string" }, "description": { "type": "string" }, "driver": { "type": "string" }, "fields": fields(), "supports_schemas": { "type": "boolean" } }), &["name"]),
             ),
             edit,
-        ),
+        )
+        .needing(super::named("name", Need::JobsUsing)),
         Tool::edit(
             ToolSpec::action("delete_connection", Area::Connections, Access::Delete, "Delete a connection.", "Deletes a saved connection.", object(named(), &["name"])),
             delete,
-        ),
+        )
+        .needing(super::named("name", Need::JobsUsing)),
     ]
 }
 

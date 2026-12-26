@@ -2276,7 +2276,7 @@ impl SimpleComponent for AppModel {
                 };
                 root.set_child(Some(&crate::ui::assistant::dock::attach(
                     &assistant,
-                    Rc::new(assistant_access::toolbox(sender.input_sender().clone())),
+                    Rc::new(assistant_access::toolbox(&assistant, sender.input_sender().clone())),
                     &root,
                     &header,
                     &window_overlay,

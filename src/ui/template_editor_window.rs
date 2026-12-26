@@ -95,6 +95,15 @@ pub(crate) fn open_template_ids() -> std::collections::HashSet<String> {
     })
 }
 
+/// The ids and titles of the templates that have a window open. One that is still being read has no title yet.
+pub(crate) fn open_templates() -> Vec<(String, String)> {
+    OPEN_WINDOWS.with(|windows| {
+        let windows = windows.borrow();
+        let named = |window: &Rc<TemplateEditor>| Some((window.identity.borrow().as_ref()?.id.clone(), window.details.borrow().title.clone()));
+        windows.iter().filter_map(named).collect()
+    })
+}
+
 /// Which template a window edits, and the revision of it that was last read or saved.
 #[derive(Clone, Debug)]
 struct Identity {
