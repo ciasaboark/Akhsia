@@ -1079,12 +1079,19 @@ fn the_request_to_browse_names_the_tables_asked_for() {
     let said = format!("{:?}", preview.description);
     assert!(said.contains("orders") && said.contains("people") && said.contains("Warehouse"), "{said}");
 
-    // Nothing is asked of the user for what cannot be done.
+    // The schema is named as well, for any kind of database.
     let mut odbc = connection("Server");
     odbc.connection_type = crate::state::ConnectionType::Odbc;
     bench.app.state.connection_profiles.push(odbc);
-    assert!(bench.prepare("browse_database_schema", &json!({"name": "Server", "tables": ["orders"]})).unwrap_err().contains("SQLite"));
-    assert!(bench.prepare("browse_database_schema", &json!({"name": "Server"})).unwrap().preview.is_some());
+    let mut said = |input: Value| format!("{:?}", bench.prepare("browse_database_schema", &input).unwrap().preview.expect("asks first").description);
+    let columns = said(json!({"name": "Server", "tables": ["orders"], "schema": "sales"}));
+    assert!(columns.contains("orders") && columns.contains("sales") && columns.contains("Server"), "{columns}");
+    let listed = said(json!({"name": "Server", "schema": " sales ", "offset": 500}));
+    assert!(listed.contains("sales") && !listed.contains(" sales "), "{listed}");
+    assert!(!said(json!({"name": "Server", "schema": ""})).contains("schema"));
+    // Nothing is asked of the user for what cannot be done.
+    assert!(bench.prepare("browse_database_schema", &json!({"name": "Server", "schema": "a\nb"})).is_err());
+    assert!(bench.prepare("browse_database_schema", &json!({"name": "Server", "offset": -1})).is_err());
 }
 
 
