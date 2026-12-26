@@ -15,7 +15,7 @@
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use adw::prelude::*;
 use relm4::gtk::{self, gio, glib};
@@ -26,7 +26,7 @@ use crate::state::template::{
 };
 use crate::state::{PageObjectKindV1, ReportAssetsV1, ReportAttachmentsV1, TextRunV1};
 use crate::application_database::templates::TemplateSaveError;
-use crate::template_catalog::{self, OpenedTemplate, SavedTemplate};
+use crate::template_catalog::{self, OpenedTemplate, SavedTemplate, TYPING_PAUSE, TitleCheck};
 use crate::template_storage::{UNTITLED_TITLE, untitled_title};
 use crate::ui::WorkspaceInput;
 use crate::ui::workspace::page_layout::common::layout_adapter::{PageSetSummary, page_size_points};
@@ -54,33 +54,28 @@ pub(crate) enum TemplateSource {
     New,
 }
 
-/// Opens a template editor window. An unreadable template is reported in a message window.
+/// Opens a template editor window. A template is read while its window is already there; one that
+/// cannot be read is reported in a message window.
 pub(crate) fn open(parent: Option<&gtk::Window>, source: TemplateSource) {
-    let existing = match source {
-        TemplateSource::Existing(path) => {
-            let opened = template_catalog::current().and_then(|catalog| {
-                let id = catalog.id_of(&path)?;
-                catalog.open(&id)
-            });
-            match opened {
-                Ok(opened) => Some(opened),
-                Err(message) => {
-                    show_message(parent, "The template could not be opened", &message);
-                    return;
-                }
+    let id = match source {
+        TemplateSource::Existing(path) => match template_catalog::current().and_then(|catalog| catalog.id_of(&path)) {
+            Ok(id) => Some(id),
+            Err(message) => {
+                show_message(parent, "The template could not be opened", &message);
+                return;
             }
-        }
+        },
         TemplateSource::New => None,
     };
     // A template has one window: opening it again brings that one forward.
-    if let Some(open) = existing.as_ref().and_then(|opened| window_for(&opened.record.id)) {
+    if let Some(open) = id.as_deref().and_then(window_for) {
         open.window.present();
         return;
     }
     let editor = TemplateEditor::build(parent);
     OPEN_WINDOWS.with(|windows| windows.borrow_mut().push(editor.clone()));
-    match existing {
-        Some(opened) => editor.load(opened),
+    match id {
+        Some(id) => editor.read(id, parent.cloned()),
         None => editor.ask_what_to_start_from(),
     }
     editor.window.present();
@@ -100,11 +95,27 @@ pub(crate) fn open_template_ids() -> std::collections::HashSet<String> {
     })
 }
 
+/// The ids and titles of the templates that have a window open. One that is still being read has no title yet.
+pub(crate) fn open_templates() -> Vec<(String, String)> {
+    OPEN_WINDOWS.with(|windows| {
+        let windows = windows.borrow();
+        let named = |window: &Rc<TemplateEditor>| Some((window.identity.borrow().as_ref()?.id.clone(), window.details.borrow().title.clone()));
+        windows.iter().filter_map(named).collect()
+    })
+}
+
 /// Which template a window edits, and the revision of it that was last read or saved.
 #[derive(Clone, Debug)]
 struct Identity {
     id: String,
     revision: i64,
+}
+
+/// What a save of a window holds.
+struct Snapshot {
+    /// The revision of the page.
+    revision: u64,
+    details: Details,
 }
 
 /// What a template says about itself, kept while it is edited.
@@ -139,6 +150,13 @@ struct TemplateEditor {
     replaced: Cell<bool>,
     /// Whether another live template has the name this one has, so that saving replaces it.
     conflict: Cell<bool>,
+    title_check: TitleCheck,
+    /// Set while a save is running. The save actions are off until it is done.
+    saving: Cell<bool>,
+    /// What to do when the save that is running succeeds: a window that was closed meanwhile closes then.
+    after_save: RefCell<Vec<Rc<dyn Fn()>>>,
+    /// Tells the Save As dialog, while it is open, that a save has started or ended.
+    on_saving_changed: RefCell<Option<Rc<dyn Fn()>>>,
     /// The Save button, which says Overwrite while `conflict` is set, and the arrow beside it,
     /// which is tinted the same.
     save_button: gtk::Button,
@@ -263,6 +281,10 @@ impl TemplateEditor {
             identity: RefCell::new(None),
             replaced: Cell::new(false),
             conflict: Cell::new(false),
+            title_check: TitleCheck::default(),
+            saving: Cell::new(false),
+            after_save: RefCell::new(Vec::new()),
+            on_saving_changed: RefCell::new(None),
             save_button: save_button.clone(),
             save_arrow: save_arrow.clone(),
             behavior,
@@ -290,14 +312,21 @@ impl TemplateEditor {
 
     /// Enables the controls that need a page set to work on.
     fn set_editing_enabled(&self, enabled: bool) {
-        for name in ["save-as", "page-properties", "template-info"] {
+        for name in ["page-properties", "template-info"] {
             self.set_action_enabled(name, enabled);
         }
-        // Save is only there while there is something to save.
-        self.set_action_enabled("save", enabled && self.is_dirty());
+        self.update_save_actions();
         self.set_action_enabled("undo", false);
         self.set_action_enabled("redo", false);
         self.toolbar.set_visible(enabled);
+    }
+
+    /// Save is only there while there is something to save, and neither way to save while a save is
+    /// running.
+    fn update_save_actions(&self) {
+        let idle = !self.saving.get();
+        self.set_action_enabled("save", idle && self.is_dirty());
+        self.set_action_enabled("save-as", idle && self.page_set.borrow().is_some());
     }
 
     fn set_action_enabled(&self, name: &str, enabled: bool) {
@@ -373,6 +402,16 @@ impl TemplateEditor {
         let weak = Rc::downgrade(self);
         self.window.connect_close_request(move |_| {
             let Some(editor) = weak.upgrade() else { return glib::Propagation::Proceed };
+            if editor.saving.get() {
+                // The window closes by itself when the save is done. When the save fails it stays.
+                let closing = Rc::downgrade(&editor);
+                editor.when_saved(Rc::new(move || {
+                    if let Some(editor) = closing.upgrade() {
+                        editor.window.close();
+                    }
+                }));
+                return glib::Propagation::Stop;
+            }
             if editor.close_allowed.get() || !editor.is_dirty() {
                 // The window is closing now. GTK does not dispose of a closed window while this
                 // editor still holds it, so waiting for it to be destroyed would leave a closed
@@ -400,23 +439,67 @@ impl TemplateEditor {
         let weak = Rc::downgrade(self);
         let on_create: Rc<dyn Fn(NewPageSetChoice)> = Rc::new(move |choice| {
             let Some(editor) = weak.upgrade() else { return };
-            let page_set = page_set_from_choice(&choice);
-            {
-                let mut details = editor.details.borrow_mut();
-                // A new template has a name from the start, one no other template has.
-                details.title = untitled_title(&template_catalog::current().map(|catalog| catalog.titles()).unwrap_or_default());
-                details.created_ms = 0;
-                // A template made from another starts with its description.
-                if let Some(template) = &choice.user_template {
-                    details.description = template.template.description.clone();
+            editor.show_waiting("Creating the template\u{2026}");
+            glib::spawn_future_local(async move {
+                // A new template has a name from the start, one no other template has. When the names
+                // cannot be read it gets the plain one, and saving asks if that is taken.
+                let titles = template_catalog::in_background(|catalog| catalog.titles()).await.unwrap_or_default();
+                {
+                    let mut details = editor.details.borrow_mut();
+                    details.title = untitled_title(&titles);
+                    details.created_ms = 0;
+                    // A template made from another starts with its description.
+                    if let Some(template) = &choice.user_template {
+                        details.description = template.template.description.clone();
+                    }
                 }
-            }
-            editor.start_editing(page_set);
+                // The window may have been closed while the names were read.
+                if editor.is_open() {
+                    editor.start_editing(page_set_from_choice(&choice));
+                }
+            });
         });
         clear_box(&self.body);
         // The user's own templates are copied from the template manager, not chosen here.
         self.body.append(&page_set_intro::build_empty_view_with(on_create, "Create Template", false));
         self.update_title();
+    }
+
+    /// Shows that the window is waiting for something, in place of the editor.
+    fn show_waiting(&self, text: &str) {
+        clear_box(&self.body);
+        let waiting = crate::ui::templates_window::waiting_view(text);
+        waiting.set_vexpand(true);
+        self.body.append(&waiting);
+    }
+
+    /// Whether this window is still one of the open editors.
+    fn is_open(self: &Rc<Self>) -> bool {
+        OPEN_WINDOWS.with(|windows| windows.borrow().iter().any(|open| Rc::ptr_eq(open, self)))
+    }
+
+    /// Reads the template `id` and opens it in this window. When it cannot be read the window
+    /// closes, and the reason is shown over `parent`.
+    fn read(self: &Rc<Self>, id: String, parent: Option<gtk::Window>) {
+        // The window stands for the template from the start, so opening it again finds this one.
+        *self.identity.borrow_mut() = Some(Identity { id: id.clone(), revision: 0 });
+        self.show_waiting("Opening the template\u{2026}");
+        self.title_label.set_text("");
+        self.window.set_title(Some("Template"));
+        let editor = self.clone();
+        glib::spawn_future_local(async move {
+            let opened = template_catalog::in_background(move |catalog| catalog.open(&id)).await;
+            if !editor.is_open() {
+                return;
+            }
+            match opened {
+                Ok(opened) => editor.load(opened),
+                Err(message) => {
+                    editor.window.close();
+                    show_message(parent.as_ref(), "The template could not be opened", &message);
+                }
+            }
+        });
     }
 
     /// Opens a template that was read from its file.
@@ -430,7 +513,8 @@ impl TemplateEditor {
             created_ms: file.template.created_ms,
         };
         *self.identity.borrow_mut() = Some(Identity { id: record.id.clone(), revision: record.revision });
-        self.replaced.set(record.deleted_at.is_some());
+        // Another window may have replaced it while it was being read.
+        self.replaced.set(self.replaced.get() || record.deleted_at.is_some());
         let assets = ReportAssetsV1::default();
         let attachments = ReportAttachmentsV1::default();
         let setup = file
@@ -561,11 +645,19 @@ impl TemplateEditor {
     }
 
     /// Looks up whether another template has this one's name, and makes the Save button say so.
-    fn refresh_conflict(&self) {
+    fn refresh_conflict(self: &Rc<Self>) {
         let title = self.details.borrow().title.clone();
         let own = self.identity.borrow().as_ref().map(|identity| identity.id.clone());
-        let conflict = !title.trim().is_empty()
-            && template_catalog::current().is_ok_and(|catalog| catalog.title_holder(&title, own.as_deref()).is_some());
+        let weak = Rc::downgrade(self);
+        self.title_check.look_up(title, own, Duration::ZERO, move |conflict| {
+            if let Some(editor) = weak.upgrade() {
+                editor.show_conflict(conflict);
+            }
+        });
+    }
+
+    /// Makes the Save button say whether saving replaces another template.
+    fn show_conflict(&self, conflict: bool) {
         self.conflict.set(conflict);
         self.save_button.set_label(if conflict { "Overwrite" } else { "Save" });
         for button in [&self.save_button, &self.save_arrow] {
@@ -583,13 +675,13 @@ impl TemplateEditor {
     /// the name it has, which is a change to save, and saving it now replaces the other one.
     fn mark_replaced(&self) {
         self.replaced.set(true);
-        self.refresh_conflict();
+        self.title_check.cancel();
+        self.show_conflict(true);
         self.update_title();
     }
 
     fn update_title(&self) {
-        // Save is only enabled while there is something to save.
-        self.set_action_enabled("save", self.is_dirty());
+        self.update_save_actions();
         let marker = if self.is_dirty() { "\u{2022} " } else { "" };
         self.title_label.set_text(&format!("{marker}{}", self.display_title()));
         self.window.set_title(Some(&format!("{marker}{} \u{2013} Template", self.display_title())));
@@ -607,80 +699,103 @@ impl TemplateEditor {
     /// A name another template has is asked about first: saving replaces that template. `closing`
     /// is set when the save is for closing the window, which the question says.
     fn save_then(self: &Rc<Self>, closing: bool, done: Rc<dyn Fn()>) {
-        if self.page_set.borrow().is_none() {
-            return;
-        }
-        let title = self.details.borrow().title.clone();
-        let own = self.identity.borrow().as_ref().map(|identity| identity.id.clone());
-        match self.holder_title(&title, own.as_deref()) {
-            Some(existing) => {
-                let weak = Rc::downgrade(self);
-                confirm_overwrite(Some(&self.window), &existing, closing, move || {
-                    if let Some(editor) = weak.upgrade() {
-                        editor.store(None, true, closing, done.clone());
-                    }
-                });
-            }
-            None => self.store(None, false, closing, done),
+        self.store(None, false, closing, done);
+    }
+
+    fn set_saving(&self, saving: bool) {
+        self.saving.set(saving);
+        self.update_save_actions();
+        let changed = self.on_saving_changed.borrow().clone();
+        if let Some(changed) = changed {
+            changed();
         }
     }
 
-    /// The title of the live template that has `title`, other than `except`.
-    fn holder_title(&self, title: &str, except: Option<&str>) -> Option<String> {
-        let catalog = template_catalog::current().ok()?;
-        let holder = catalog.title_holder(title, except)?;
-        Some(catalog.record(&holder).map(|record| record.title).unwrap_or_default())
+    /// Runs `action` when the save that is running succeeds.
+    fn when_saved(&self, action: Rc<dyn Fn()>) {
+        self.after_save.borrow_mut().push(action);
     }
 
     /// Saves the template in the catalog: as itself, or, with a `new_title`, as a new template
-    /// that has that title (Save As). With `overwrite` a template that has the name is replaced.
-    /// Runs `done` after a save.
+    /// that has that title (Save As). A template that has the name is only replaced with
+    /// `overwrite`; without it the user is asked. Runs `done` after a save.
+    ///
+    /// The template is taken as it is now. The window stays usable while it is written, and what
+    /// is changed meanwhile is still to be saved afterwards.
     fn store(self: &Rc<Self>, new_title: Option<String>, overwrite: bool, closing: bool, done: Rc<dyn Fn()>) {
-        let (catalog, file) = match template_catalog::current()
-            .and_then(|catalog| Ok((catalog, self.build_file(new_title.as_deref())?)))
-        {
-            Ok(both) => both,
+        if self.saving.get() || self.page_set.borrow().is_none() {
+            return;
+        }
+        let mut file = match self.build_file(new_title.as_deref()) {
+            Ok(file) => file,
             Err(message) => {
                 show_message(Some(&self.window), "The template could not be saved", &message);
                 return;
             }
         };
         let existing = if new_title.is_some() { None } else { self.identity.borrow().clone() };
-        match catalog.save(existing.as_ref().map(|identity| (identity.id.as_str(), identity.revision)), &file, overwrite) {
-            Ok(saved) => {
+        let taken = Snapshot {
+            revision: self.handle.borrow().as_ref().map_or(0, ActivePageEditor::revision),
+            details: {
+                let mut details = self.details.borrow().clone();
                 if let Some(title) = &new_title {
-                    let mut details = self.details.borrow_mut();
                     details.title = title.clone();
-                    // The copy is a template made now.
-                    details.created_ms = 0;
                 }
-                self.saved(&saved);
-                done();
-            }
-            Err(TemplateSaveError::TitleTaken { holder }) => {
-                // The name was taken after the question was asked, so ask again.
-                let existing_title = catalog.record(&holder).map(|record| record.title).unwrap_or_default();
-                let weak = Rc::downgrade(self);
-                confirm_overwrite(Some(&self.window), &existing_title, closing, move || {
-                    if let Some(editor) = weak.upgrade() {
-                        editor.store(new_title.clone(), true, closing, done.clone());
+                details
+            },
+        };
+        let title = file.template.title.clone();
+        self.set_saving(true);
+        let editor = self.clone();
+        glib::spawn_future_local(async move {
+            let result = template_catalog::in_background(move |catalog| {
+                file.thumbnail = Some(make_thumbnail(&file)?);
+                let existing = existing.as_ref().map(|identity| (identity.id.as_str(), identity.revision));
+                Ok(catalog.save(existing, &file, overwrite))
+            })
+            .await
+            .unwrap_or_else(|message| Err(TemplateSaveError::Failed(message)));
+            let waiting = editor.after_save.take();
+            let failed = |message: &str| show_message(Some(&editor.window), "The template could not be saved", message);
+            match result {
+                Ok(saved) => {
+                    if let Some(title) = new_title {
+                        let mut details = editor.details.borrow_mut();
+                        details.title = title;
+                        // The copy is a template made now.
+                        details.created_ms = 0;
                     }
-                });
+                    editor.saved(&saved, &taken);
+                    editor.set_saving(false);
+                    done();
+                    for action in waiting {
+                        action();
+                    }
+                }
+                Err(TemplateSaveError::TitleTaken { .. }) => {
+                    editor.set_saving(false);
+                    let weak = Rc::downgrade(&editor);
+                    // Names are compared by their exact text, so the other template's is this one.
+                    confirm_overwrite(Some(&editor.window), &title, closing, move || {
+                        if let Some(editor) = weak.upgrade() {
+                            editor.store(new_title.clone(), true, closing, done.clone());
+                        }
+                    });
+                }
+                Err(error) => {
+                    editor.set_saving(false);
+                    match error {
+                        TemplateSaveError::Stale => failed(
+                            "It was saved by another window since it was opened here. Close this window and open the template again.",
+                        ),
+                        TemplateSaveError::Missing => {
+                            failed("The template no longer exists. Use Save As to keep this one.");
+                        }
+                        other => failed(&other.to_string()),
+                    }
+                }
             }
-            Err(TemplateSaveError::Stale) => show_message(
-                Some(&self.window),
-                "The template could not be saved",
-                "It was saved by another window since it was opened here. Close this window and open the template again.",
-            ),
-            Err(TemplateSaveError::Missing) => show_message(
-                Some(&self.window),
-                "The template could not be saved",
-                "The template no longer exists. Use Save As to keep this one.",
-            ),
-            Err(TemplateSaveError::Failed(message)) => {
-                show_message(Some(&self.window), "The template could not be saved", &message)
-            }
-        }
+        });
     }
 
     /// Takes the page setup the editor has now, which an edit or an undo may have changed.
@@ -695,7 +810,7 @@ impl TemplateEditor {
         }
     }
 
-    /// Builds the template file from the page set and the details as they are now, with its thumbnail.
+    /// Builds the template file from the page set and the details as they are now, without a thumbnail.
     fn build_file(&self, new_title: Option<&str>) -> Result<AktFileV1, String> {
         self.sync_page_layout();
         let page_set = self.page_set.borrow().clone().ok_or_else(|| String::from("There is nothing to save."))?;
@@ -714,7 +829,7 @@ impl TemplateEditor {
             report_file_path: None,
             query_names: Vec::new(),
         };
-        let (mut file, _) = build_template(
+        let (file, _) = build_template(
             &layout,
             &attachments,
             &page_set.page_id,
@@ -725,7 +840,6 @@ impl TemplateEditor {
             now_ms(),
             (details.created_ms > 0).then_some(details.created_ms),
         )?;
-        file.thumbnail = Some(make_thumbnail(&file)?);
         Ok(file)
     }
 
@@ -781,7 +895,7 @@ impl TemplateEditor {
                     Ok(_) => {
                         name_row.remove_css_class("error");
                         problem.set_visible(false);
-                        save.set_sensitive(true);
+                        save.set_sensitive(!editor.saving.get());
                     }
                     Err(message) => {
                         name_row.add_css_class("error");
@@ -792,8 +906,17 @@ impl TemplateEditor {
                 }
             }
         };
+        let refresh: Rc<dyn Fn()> = Rc::new(refresh);
         refresh();
+        *self.on_saving_changed.borrow_mut() = Some(refresh.clone());
         name_row.connect_changed(move |_| refresh());
+        let weak = Rc::downgrade(self);
+        window.connect_close_request(move |_| {
+            if let Some(editor) = weak.upgrade() {
+                editor.on_saving_changed.borrow_mut().take();
+            }
+            glib::Propagation::Proceed
+        });
         let weak = Rc::downgrade(self);
         let closing = window.downgrade();
         let accept = {
@@ -835,28 +958,33 @@ impl TemplateEditor {
     fn save_as_name(self: &Rc<Self>, raw_title: &str, done: Rc<dyn Fn()>) -> Result<(), String> {
         let title = self.check_title(raw_title)?;
         let own = self.identity.borrow().as_ref().map(|identity| identity.id.clone());
-        let holder = template_catalog::current().ok().and_then(|catalog| catalog.title_holder(&title, None));
-        // Saving as this template's own name is just saving it.
-        if holder.is_some() && holder == own {
-            self.save_then(false, done);
+        if self.saving.get() {
             return Ok(());
         }
-        match self.holder_title(&title, None) {
-            Some(existing) => {
-                let weak = Rc::downgrade(self);
-                confirm_overwrite(Some(&self.window), &existing, false, move || {
-                    if let Some(editor) = weak.upgrade() {
-                        editor.store(Some(title.clone()), true, false, done.clone());
-                    }
-                });
+        self.set_saving(true);
+        let editor = self.clone();
+        glib::spawn_future_local(async move {
+            let name = title.clone();
+            let holder = template_catalog::in_background(move |catalog| catalog.title_holder(&name, None)).await;
+            // Closing the window meanwhile waits for the save itself, which starts right away.
+            let waiting = editor.after_save.take();
+            editor.set_saving(false);
+            match holder {
+                // Saving as this template's own name is just saving it.
+                Ok(holder) if holder.is_some() && holder == own => editor.save_then(false, done),
+                Ok(_) => editor.store(Some(title), false, false, done),
+                Err(message) => show_message(Some(&editor.window), "The template could not be saved", &message),
             }
-            None => self.store(Some(title), false, false, done),
-        }
+            if editor.saving.get() {
+                editor.after_save.borrow_mut().extend(waiting);
+            }
+        });
         Ok(())
     }
 
-    /// Records that the template is saved, and tells the window of a template it replaced.
-    fn saved(&self, saved: &SavedTemplate) {
+    /// Records that the template is saved as it was in `taken`, and tells the window of a template
+    /// it replaced.
+    fn saved(self: &Rc<Self>, saved: &SavedTemplate, taken: &Snapshot) {
         *self.identity.borrow_mut() = Some(Identity { id: saved.id.clone(), revision: saved.revision });
         self.replaced.set(false);
         if let Some(replaced) = saved.replaced.as_deref().and_then(window_for) {
@@ -867,13 +995,25 @@ impl TemplateEditor {
         }
         let handle = self.handle.borrow().clone();
         if let Some(handle) = handle {
-            let (_, can_undo, can_redo, _) = handle.mark_saved();
+            let (_, can_undo, can_redo, is_dirty) = handle.mark_saved_at(taken.revision);
             self.set_action_enabled("undo", can_undo);
             self.set_action_enabled("redo", can_redo);
+            self.history_dirty.set(is_dirty);
         }
-        self.history_dirty.set(false);
-        self.info_dirty.set(false);
-        self.refresh_conflict();
+        // The name and the description may have been changed while the template was being saved.
+        let (renamed, redescribed) = {
+            let details = self.details.borrow();
+            let renamed = details.title != taken.details.title;
+            (renamed, details.description != taken.details.description || details.author != taken.details.author)
+        };
+        self.info_dirty.set(renamed || redescribed);
+        if renamed {
+            self.refresh_conflict();
+        } else {
+            // The name is this template's now.
+            self.title_check.cancel();
+            self.show_conflict(false);
+        }
         self.update_title();
         crate::ui::templates_window::refresh();
     }
@@ -883,6 +1023,20 @@ impl TemplateEditor {
     /// Asks whether to save the changes, and closes the window unless the answer is Cancel.
     /// `closed` runs after the window has been closed.
     fn ask_to_save_before_closing(self: &Rc<Self>, closed: Rc<dyn Fn()>) {
+        if self.saving.get() {
+            // The save that is running may leave nothing to ask about.
+            let weak = Rc::downgrade(self);
+            self.when_saved(Rc::new(move || {
+                let Some(editor) = weak.upgrade() else { return };
+                if editor.is_dirty() {
+                    editor.ask_to_save_before_closing(closed.clone());
+                } else {
+                    editor.window.close();
+                    closed();
+                }
+            }));
+            return;
+        }
         let (save, discard) = (Rc::downgrade(self), Rc::downgrade(self));
         let closed_after_discard = closed.clone();
         crate::ui::unsaved_changes_dialog::build_unsaved_changes_dialog(
@@ -1019,10 +1173,34 @@ impl TemplateEditor {
             let description = description.clone();
             move || description.text(&description.start_iter(), &description.end_iter(), false).to_string()
         };
+        // Whether another template has the name is looked up when the typing pauses.
+        let look_up_name = {
+            let weak = Rc::downgrade(self);
+            let check = TitleCheck::default();
+            let (replaces, looked_up) = (replaces.clone(), RefCell::new(None));
+            move |title: Option<&String>| {
+                let Some(editor) = weak.upgrade() else { return };
+                if looked_up.borrow().as_ref() == Some(&title.cloned()) {
+                    return;
+                }
+                *looked_up.borrow_mut() = Some(title.cloned());
+                replaces.set_visible(false);
+                let Some(title) = title.cloned() else {
+                    check.cancel();
+                    return;
+                };
+                let own = editor.identity.borrow().as_ref().map(|identity| identity.id.clone());
+                let replaces = replaces.clone();
+                replaces.set_text(&format!(
+                    "A template named \u{201c}{title}\u{201d} already exists. Saving will replace it."
+                ));
+                check.look_up(title, own, TYPING_PAUSE, move |taken| replaces.set_visible(taken));
+            }
+        };
         let refresh: Rc<dyn Fn()> = {
             let weak = Rc::downgrade(self);
-            let (name_row, author_row, problem, apply, replaces) =
-                (name_row.clone(), author_row.clone(), problem.clone(), apply.clone(), replaces.clone());
+            let (name_row, author_row, problem, apply) =
+                (name_row.clone(), author_row.clone(), problem.clone(), apply.clone());
             let description_text = description_text.clone();
             Rc::new(move || {
                 let Some(editor) = weak.upgrade() else { return };
@@ -1038,17 +1216,7 @@ impl TemplateEditor {
                         problem.set_visible(true);
                     }
                 }
-                let own = editor.identity.borrow().as_ref().map(|identity| identity.id.clone());
-                let holder = title.as_ref().ok().and_then(|title| editor.holder_title(title, own.as_deref()));
-                match holder {
-                    Some(existing) => {
-                        replaces.set_text(&format!(
-                            "A template named \u{201c}{existing}\u{201d} already exists. Saving will replace it."
-                        ));
-                        replaces.set_visible(true);
-                    }
-                    None => replaces.set_visible(false),
-                }
+                look_up_name(title.as_ref().ok());
                 let author = Some(clean_title(author_row.text().as_str())).filter(|author| !author.is_empty());
                 let changed = title.as_ref().is_ok_and(|title| *title != initial.title)
                     || clean_description(&description_text()) != initial.description
@@ -1217,7 +1385,7 @@ fn close_next(queue: Rc<RefCell<Vec<Rc<TemplateEditor>>>>, done: Rc<dyn Fn()>) {
         let (queue, done) = (queue.clone(), done.clone());
         Rc::new(move || close_next(queue.clone(), done.clone()))
     };
-    if editor.is_dirty() {
+    if editor.is_dirty() || editor.saving.get() {
         // The window is raised so the user can see which template is being asked about.
         editor.window.present();
         editor.ask_to_save_before_closing(after);
@@ -1385,6 +1553,7 @@ thread_local! {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::template_catalog::tests::{break_catalog, hold_database, wait_until};
     use crate::state::{LengthV1, PageSetupV1, QueryTableFrameObjectV1, QueryTableObjectV1, RectV1};
     use crate::ui::workspace::page_layout::common::layout_adapter::{AvailableQuery, set_available_queries};
 
@@ -1473,7 +1642,12 @@ mod tests {
 
     /// Saves, without any question being asked.
     fn save_now(editor: &Rc<TemplateEditor>) {
-        editor.store(None, false, false, Rc::new(|| {}));
+        store_and_wait(editor, false);
+    }
+
+    fn store_and_wait(editor: &Rc<TemplateEditor>, overwrite: bool) {
+        editor.store(None, overwrite, false, Rc::new(|| {}));
+        wait_until(|| !editor.saving.get());
     }
 
     /// The id of the template a window edits.
@@ -1847,7 +2021,7 @@ mod tests {
         let id = id_of(&editor);
         assert_eq!(catalog.open(&id).expect("read").file.template.title, "Untitled Template");
         assert!(!editor.is_dirty());
-        assert_eq!(catalog.list().len(), 1);
+        assert_eq!(catalog.list().unwrap().len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1868,12 +2042,12 @@ mod tests {
             let finished = finished.clone();
             editor.save_as_name("Invoice 2", Rc::new(move || finished.set(true))).expect("saved");
         }
-        assert!(finished.get());
+        wait_until(|| finished.get());
         let copy = id_of(&editor);
         assert_ne!(copy, original);
-        assert_eq!(catalog.record(&original).expect("the original").title, "Invoice", "the original is left alone");
-        assert!(catalog.record(&original).expect("the original").deleted_at.is_none());
-        assert_eq!(catalog.record(&copy).expect("the copy").title, "Invoice 2");
+        assert_eq!(catalog.record(&original).unwrap().expect("the original").title, "Invoice", "the original is left alone");
+        assert!(catalog.record(&original).unwrap().expect("the original").deleted_at.is_none());
+        assert_eq!(catalog.record(&copy).unwrap().expect("the copy").title, "Invoice 2");
         assert_eq!(editor.title_label.text().as_str(), "Invoice 2");
         assert!(!editor.is_dirty());
 
@@ -1881,9 +2055,9 @@ mod tests {
         editor.set_properties("Invoice 2", "Changed", "").expect("allowed");
         save_now(&editor);
         assert_eq!(id_of(&editor), copy);
-        assert_eq!(catalog.record(&copy).unwrap().description, "Changed");
-        assert_eq!(catalog.record(&original).unwrap().description, description);
-        assert_eq!(catalog.list().len(), 2);
+        assert_eq!(catalog.record(&copy).unwrap().unwrap().description, "Changed");
+        assert_eq!(catalog.record(&original).unwrap().unwrap().description, description);
+        assert_eq!(catalog.list().unwrap().len(), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1918,10 +2092,10 @@ mod tests {
 
         let mut file = template_file("Untitled Template");
         catalog.save(None, &file, false).expect("saved");
-        assert_eq!(untitled_title(&catalog.titles()), "Untitled Template (1)");
+        assert_eq!(untitled_title(&catalog.titles().unwrap()), "Untitled Template (1)");
         file.template.title = String::from("Untitled Template (1)");
         catalog.save(None, &file, false).expect("saved");
-        assert_eq!(untitled_title(&catalog.titles()), "Untitled Template (2)");
+        assert_eq!(untitled_title(&catalog.titles().unwrap()), "Untitled Template (2)");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1972,7 +2146,7 @@ mod tests {
         // Another template's name is allowed; saving it is what replaces that template.
         assert!(editor.set_properties("Statement", "A", "").is_ok(), "another template's name is allowed");
         assert_eq!(editor.details.borrow().title, "Statement");
-        assert!(editor.conflict.get(), "the editor knows saving will replace the other template");
+        wait_until(|| editor.conflict.get());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2073,18 +2247,17 @@ mod tests {
 
         // A name that differs in case is another name.
         editor.set_properties("INVOICE", "", "").expect("allowed");
+        pump_events();
         assert!(!editor.conflict.get(), "INVOICE is not Invoice");
         editor.set_properties("Invoice", "", "").expect("allowed");
-        assert!(editor.conflict.get());
+        wait_until(|| editor.conflict.get());
         assert_eq!(editor.save_button.label().as_deref(), Some("Overwrite"));
         assert!(editor.save_button.has_css_class("destructive-action") && !editor.save_button.has_css_class("suggested-action"));
         assert!(editor.save_arrow.has_css_class("destructive-action"), "the arrow is tinted with it");
-        assert_eq!(editor.holder_title("Invoice", Some(&id_of(&editor))).as_deref(), Some("Invoice"));
-        assert_eq!(editor.holder_title("invoice", Some(&id_of(&editor))), None);
 
         // Choosing another name takes it back.
         editor.set_properties("Invoice 2", "", "").expect("allowed");
-        assert!(!editor.conflict.get());
+        wait_until(|| !editor.conflict.get());
         assert_eq!(editor.save_button.label().as_deref(), Some("Save"));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2103,9 +2276,9 @@ mod tests {
 
         // B takes A's name.
         b.set_properties("Invoice", "", "").expect("allowed");
-        b.store(None, true, false, Rc::new(|| {}));
+        store_and_wait(&b, true);
         assert!(!b.is_dirty() && !b.conflict.get());
-        let live: Vec<String> = catalog.list().into_iter().map(|entry| entry.id).collect();
+        let live: Vec<String> = catalog.list().unwrap().into_iter().map(|entry| entry.id).collect();
         assert_eq!(live, [id_of(&b)], "A left the list");
 
         // A is told: it keeps its name, has a change to save, and saving it now overwrites.
@@ -2117,17 +2290,17 @@ mod tests {
         assert!(a.action_enabled("save"));
 
         // A saves: it is live again, and B is the one that was replaced.
-        a.store(None, true, false, Rc::new(|| {}));
+        store_and_wait(&a, true);
         assert!(!a.replaced.get() && !a.is_dirty() && !a.conflict.get());
-        let live: Vec<String> = catalog.list().into_iter().map(|entry| entry.id).collect();
+        let live: Vec<String> = catalog.list().unwrap().into_iter().map(|entry| entry.id).collect();
         assert_eq!(live, [id_of(&a)]);
         assert!(b.replaced.get() && b.is_dirty() && b.conflict.get());
 
         // B can go its own way by taking another name, which replaces nothing.
         b.set_properties("Invoice, second draft", "", "").expect("allowed");
-        assert!(!b.conflict.get());
-        b.store(None, false, false, Rc::new(|| {}));
-        assert_eq!(catalog.list().len(), 2, "both are templates again");
+        wait_until(|| !b.conflict.get());
+        store_and_wait(&b, false);
+        assert_eq!(catalog.list().unwrap().len(), 2, "both are templates again");
         assert!(!b.replaced.get() && !b.is_dirty());
         OPEN_WINDOWS.with(|windows| windows.borrow_mut().retain(|open| !Rc::ptr_eq(open, &a) && !Rc::ptr_eq(open, &b)));
         let _ = std::fs::remove_dir_all(&dir);
@@ -2147,7 +2320,7 @@ mod tests {
         let refused = catalog.save(Some((&draft_id, 1)), &editor.build_file(None).unwrap(), false);
         assert_eq!(refused, Err(TemplateSaveError::TitleTaken { holder: invoice.record.id.clone() }));
         assert_eq!(std::fs::read(catalog.path_of(&draft_id)).unwrap(), before);
-        assert_eq!(catalog.list().len(), 2);
+        assert_eq!(catalog.list().unwrap().len(), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2161,11 +2334,14 @@ mod tests {
         open(None, TemplateSource::Existing(path.clone()));
         let windows = || OPEN_WINDOWS.with(|windows| windows.borrow().len());
         assert_eq!(windows(), 1);
-        assert!(window_for(&id).is_some());
+        // Asking again while the template is still being read does not open a second window.
+        open(None, TemplateSource::Existing(path.clone()));
+        assert_eq!(windows(), 1);
+        let editor = window_for(&id).expect("its window");
+        wait_until(|| editor.page_set.borrow().is_some());
         assert!(open_template_ids().contains(&id));
         open(None, TemplateSource::Existing(path));
         assert_eq!(windows(), 1, "the same window");
-        let editor = window_for(&id).expect("its window");
         OPEN_WINDOWS.with(|windows| windows.borrow_mut().retain(|open| !Rc::ptr_eq(open, &editor)));
         assert!(open_template_ids().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
@@ -2188,7 +2364,7 @@ mod tests {
 
         // B takes A's name and is closed.
         b.set_properties("Invoice", "", "").expect("allowed");
-        b.store(None, true, false, Rc::new(|| {}));
+        store_and_wait(&b, true);
         assert!(a.replaced.get());
         b.window.close();
         pump_events();
@@ -2199,16 +2375,15 @@ mod tests {
         a.window.close();
         pump_events();
         crate::ui::confirmation_dialog::response_button(&unsaved_question(), "Save Changes").emit_clicked();
-        pump_events();
+        wait_until(|| LAST_OVERWRITE_CONFIRMATION.with(|last| last.borrow().is_some()));
         let (closing, overwrite) =
             LAST_OVERWRITE_CONFIRMATION.with(|last| last.borrow_mut().take()).expect("the overwrite question");
         assert!(closing, "the question knows the save is for closing, so the button says so");
         overwrite();
-        pump_events();
+        wait_until(|| window_for(&id_of(&a)).is_none());
 
-        assert!(window_for(&id_of(&a)).is_none(), "A's window is closed");
         assert!(!a.window.is_visible());
-        let live: Vec<String> = catalog.list().into_iter().map(|entry| entry.id).collect();
+        let live: Vec<String> = catalog.list().unwrap().into_iter().map(|entry| entry.id).collect();
         assert_eq!(live, [id_of(&a)], "A's save took the name back");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2230,6 +2405,10 @@ mod tests {
             let editor = window_for(&id).unwrap_or_else(|| panic!("open in round {round}"));
             assert!(seen.iter().all(|earlier| !Rc::ptr_eq(earlier, &editor)), "a closed window is not shown again");
             assert!(editor.window.is_visible(), "round {round}");
+            // The first is closed while the template is still being read.
+            if round > 0 {
+                wait_until(|| editor.page_set.borrow().is_some());
+            }
             editor.window.close();
             pump_events();
             assert!(!editor.window.is_visible(), "round {round}");
@@ -2241,6 +2420,7 @@ mod tests {
         // With a change to save, Cancel keeps the window and the button still works; so does Discard.
         open(None, TemplateSource::Existing(path));
         let editor = window_for(&id).expect("open");
+        wait_until(|| editor.page_set.borrow().is_some());
         editor
             .sender
             .emit(WorkspaceInput::PageEditHistoryChanged { report_id: 0, can_undo: true, can_redo: false, is_dirty: Some(true) });
@@ -2274,7 +2454,7 @@ mod tests {
         a.window.present();
         b.window.present();
         b.set_properties("Invoice", "", "").expect("allowed");
-        b.store(None, true, false, Rc::new(|| {}));
+        store_and_wait(&b, true);
         b.window.close();
         pump_events();
         let id = id_of(&a);
@@ -2283,7 +2463,7 @@ mod tests {
             a.window.close();
             pump_events();
             response_button(&unsaved_question(), "Save Changes").emit_clicked();
-            pump_events();
+            wait_until(|| LAST_OVERWRITE_CONFIRMATION.with(|last| last.borrow().is_some()));
             // The overwrite question is left unanswered, which is the same as Cancel.
             let (closing, _) =
                 LAST_OVERWRITE_CONFIRMATION.with(|last| last.borrow_mut().take()).expect("the overwrite question");
@@ -2291,7 +2471,7 @@ mod tests {
             assert!(a.window.is_visible() && window_for(&id).is_some(), "back in the editor");
             assert!(a.replaced.get() && a.is_dirty(), "nothing was saved");
         }
-        assert_eq!(catalog.list().len(), 1, "B still has the name");
+        assert_eq!(catalog.list().unwrap().len(), 1, "B still has the name");
 
         // The button still works: Discard closes it.
         a.window.close();
@@ -2299,6 +2479,125 @@ mod tests {
         response_button(&unsaved_question(), "Discard Changes").emit_clicked();
         pump_events();
         assert!(!a.window.is_visible() && window_for(&id).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn edit(editor: &TemplateEditor) {
+        let mut changed = editor.page_set.borrow().clone().expect("a page set");
+        let (setup, _) = editor.handle.borrow().as_ref().expect("an editor").page_setup();
+        changed.setup = setup;
+        changed.setup.margins.left = LengthV1::points(crate::state::length_to_points(changed.setup.margins.left) + 5.0);
+        let size = page_size_points(&changed.setup, &changed.page);
+        editor.handle.borrow().clone().expect("an editor").set_page_setup(changed.setup, size);
+        pump_events();
+    }
+
+    /// While the database is busy the window goes on working: saving is off until the save is done,
+    /// and what is changed meanwhile is still to be saved afterwards.
+    #[gtk::test]
+    fn the_window_works_while_a_save_waits_and_keeps_later_changes_unsaved() {
+        let (catalog, dir) = catalog("busy");
+        let opened = save_new(&catalog, "Invoice");
+        let id = opened.record.id.clone();
+        let editor = TemplateEditor::build(None);
+        editor.load(opened);
+        edit(&editor);
+        assert!(editor.action_enabled("save"));
+
+        let busy = hold_database(&catalog);
+        editor.save();
+        pump_events();
+        assert!(editor.saving.get(), "it waits for the database, and this code still runs");
+        assert!(!editor.action_enabled("save") && !editor.action_enabled("save-as"));
+        edit(&editor);
+        editor.set_properties("Statement", "", "").expect("allowed");
+        assert!(!editor.action_enabled("save"), "one save at a time");
+        drop(busy);
+        wait_until(|| !editor.saving.get());
+
+        assert_eq!(catalog.record(&id).unwrap().unwrap().title, "Invoice", "what was saved is how it was");
+        assert!(editor.history_dirty.get(), "the edit made during the save is not saved");
+        assert!(editor.info_dirty.get(), "and neither is the new name");
+        assert!(editor.action_enabled("save") && editor.action_enabled("save-as"));
+        save_now(&editor);
+        assert!(!editor.is_dirty());
+        assert_eq!(catalog.record(&id).unwrap().unwrap().title, "Statement");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The close button during a save closes the window once it is saved. When the save fails the
+    /// window stays, and the button still works.
+    #[gtk::test]
+    fn closing_during_a_save_waits_for_it() {
+        let (catalog, dir) = catalog("close-busy");
+        let build = |title: &str| {
+            let editor = TemplateEditor::build(None);
+            editor.load(save_new(&catalog, title));
+            OPEN_WINDOWS.with(|windows| windows.borrow_mut().push(editor.clone()));
+            editor.window.present();
+            edit(&editor);
+            editor
+        };
+        let editor = build("Invoice");
+        let busy = hold_database(&catalog);
+        editor.save();
+        editor.window.close();
+        pump_events();
+        assert!(editor.window.is_visible(), "the save is not done");
+        drop(busy);
+        wait_until(|| !editor.window.is_visible());
+        assert!(window_for(&id_of(&editor)).is_none());
+
+        let editor = build("Draft");
+        break_catalog(&catalog);
+        editor.save();
+        editor.window.close();
+        wait_until(|| !editor.saving.get());
+        pump_events();
+        assert!(editor.window.is_visible() && editor.is_dirty(), "the changes are still there");
+        editor.window.close();
+        pump_events();
+        crate::ui::confirmation_dialog::response_button(&unsaved_question(), "Discard Changes").emit_clicked();
+        pump_events();
+        assert!(!editor.window.is_visible());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Quitting during a save goes on when the save is done.
+    #[gtk::test]
+    fn quitting_during_a_save_waits_for_it() {
+        let (catalog, dir) = catalog("quit-busy");
+        let editor = TemplateEditor::build(None);
+        editor.load(save_new(&catalog, "Invoice"));
+        OPEN_WINDOWS.with(|windows| windows.borrow_mut().push(editor.clone()));
+        editor.window.present();
+        edit(&editor);
+        let busy = hold_database(&catalog);
+        editor.save();
+        let finished = Rc::new(Cell::new(false));
+        {
+            let finished = finished.clone();
+            close_all_then(Rc::new(move || finished.set(true)));
+        }
+        pump_events();
+        assert!(!finished.get());
+        drop(busy);
+        wait_until(|| finished.get());
+        assert!(!editor.is_dirty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A template that cannot be read leaves no window behind.
+    #[gtk::test]
+    fn a_template_that_cannot_be_read_closes_its_window() {
+        let (catalog, dir) = catalog("unreadable");
+        let opened = save_new(&catalog, "Invoice");
+        let path = catalog.path_of(&opened.record.id);
+        std::fs::remove_file(&path).unwrap();
+        open(None, TemplateSource::Existing(path));
+        let editor = window_for(&opened.record.id).expect("a window that is waiting");
+        wait_until(|| window_for(&opened.record.id).is_none());
+        assert!(!editor.window.is_visible());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

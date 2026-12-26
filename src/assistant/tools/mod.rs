@@ -13,7 +13,6 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::assistant::gates::AllowedEdit;
-use crate::state::template::AktFileV1;
 use crate::state::{AppState, ConnectionProfile, OpenReportState, ReportDefinition};
 
 mod app_info;
@@ -34,6 +33,7 @@ mod queries;
 mod reports;
 mod run;
 mod settings;
+pub(crate) mod stored;
 mod templates;
 pub(crate) mod setting_keys;
 
@@ -42,6 +42,8 @@ pub(crate) use context::describe_app;
 pub(crate) use jobs::{JobRecord, JobValue};
 pub(crate) use links::{APP_LINK, Link, Screen};
 pub(crate) use run::run_outcome;
+pub(crate) use templates::not_now;
+use stored::{Found, Need, Stored};
 
 /// Work that goes on after a call returns, such as reading from the database. It must be able to be waited for from
 /// the GTK thread.
@@ -111,34 +113,11 @@ pub(crate) trait AppAccess {
     /// The ODBC drivers that are installed.
     fn odbc_drivers(&self) -> Vec<String>;
 
-    /// The names of the scheduled jobs whose reports use a connection.
-    fn jobs_using_connection(&self, connection: &str) -> Result<Vec<String>, String>;
+    /// The templates open in the template editor, by id and title.
+    fn open_templates(&self) -> Vec<(String, String)>;
 
-    fn templates(&self) -> Vec<TemplateFacts>;
-
-    /// A saved template that has not been deleted.
-    fn template_file(&self, id: &str) -> Result<Option<AktFileV1>, String>;
-
-    /// Saves a template, a new one when `id` is empty, brings a deleted one back, or with no file deletes it.
-    /// Returns its id.
-    fn write_template(&mut self, id: &str, file: Option<AktFileV1>) -> Result<String, String>;
-
-    /// A saved template as the assistant is shown it, with no folder names.
-    fn template(&self, id: &str) -> Result<Value, String>;
-
-    fn jobs(&self) -> Pending<Result<Vec<JobFacts>, String>>;
-
-    fn job(&self, id: &str) -> Result<Option<JobRecord>, String>;
-
-    /// The kept copy of a report that a job runs.
-    fn job_report(&self, snapshot_id: &str) -> Result<ReportDefinition, String>;
-
-    /// Saves a job, a new one when `id` is empty, makes a deleted one again, or with no value deletes it. Returns its
-    /// id.
-    fn write_job(&mut self, id: &str, value: Option<JobValue>) -> Result<String, String>;
-
-    /// Queues a job to run now.
-    fn run_job(&mut self, id: &str) -> Result<(), String>;
+    /// Shows that the saved templates have changed.
+    fn templates_changed(&mut self);
 
     /// Shows what a link of the assistant leads to. Nothing is changed by it.
     fn follow(&mut self, link: Link);
@@ -244,6 +223,8 @@ pub(crate) struct Context<'a> {
     pub(crate) app: &'a mut dyn AppAccess,
     pub(crate) seen: &'a mut Seen,
     pub(crate) registry: &'a Registry,
+    /// What the tool named among its needs.
+    pub(crate) found: &'a Found,
 }
 
 impl Context<'_> {
@@ -282,9 +263,21 @@ impl From<Execution> for Executed {
 pub(crate) enum Outcome {
     Done(Executed),
     Later(Pending<Execution>),
+    /// Goes on with the templates and jobs, once the window is done with the call.
+    Stored(StoredWork),
 }
 
+pub(crate) type StoredWork = Box<dyn FnOnce(Arc<dyn Stored>) -> Pending<Executed> + Send>;
+
 impl Outcome {
+    /// Work with the templates and jobs that changes nothing a change list shows.
+    pub(crate) fn stored<F: Future<Output = Result<Value, String>> + Send + 'static>(work: impl FnOnce(Arc<dyn Stored>) -> F + Send + 'static) -> Self {
+        Self::Stored(Box::new(move |stored| {
+            let work = work(stored);
+            Box::pin(async move { execution(work.await).into() })
+        }))
+    }
+
     pub(crate) fn from_result(result: Result<Value, String>) -> Self {
         Self::Done(execution(result).into())
     }
@@ -298,6 +291,7 @@ pub(crate) fn execution(result: Result<Value, String>) -> Execution {
 }
 
 type PrepareFn = Arc<dyn Fn(&mut Context<'_>, &Value) -> Result<Prepared, String> + Send + Sync>;
+type NeedsFn = Arc<dyn Fn(&Value) -> Vec<Need> + Send + Sync>;
 type RunFn = Arc<dyn Fn(&mut Context<'_>, &Value, &Value) -> Outcome + Send + Sync>;
 
 #[derive(Clone)]
@@ -307,6 +301,17 @@ pub(crate) struct Tool {
     pub(crate) prepare: PrepareFn,
     /// Carries the call out. The last argument is the ticket `prepare` gave.
     pub(crate) run: RunFn,
+    /// What has to be looked up for a call before it is prepared, and again before it is carried out.
+    pub(crate) needs: NeedsFn,
+}
+
+fn no_needs() -> NeedsFn {
+    Arc::new(|_| Vec::new())
+}
+
+/// The needs of a tool that is about the one thing an argument names.
+pub(crate) fn named(argument: &'static str, need: fn(String) -> Need) -> impl Fn(&Value) -> Vec<Need> + Send + Sync + 'static {
+    move |input| input[argument].as_str().map(|name| need(name.to_owned())).into_iter().collect()
 }
 
 /// Reads the arguments of a call, saying what is wrong with them.
@@ -315,6 +320,12 @@ pub(crate) fn arguments<T: DeserializeOwned>(input: &Value) -> Result<T, String>
 }
 
 impl Tool {
+    /// Names what the tool has to know of the templates and jobs, going by the arguments of a call.
+    pub(crate) fn needing(mut self, needs: impl Fn(&Value) -> Vec<Need> + Send + Sync + 'static) -> Self {
+        self.needs = Arc::new(needs);
+        self
+    }
+
     /// A tool that only reads, without approval.
     pub(crate) fn view<T: DeserializeOwned + 'static>(
         spec: ToolSpec,
@@ -328,7 +339,7 @@ impl Tool {
 
     /// A tool that needs no approval and says itself how it ends.
     pub(crate) fn custom(spec: ToolSpec, run: impl Fn(&mut Context<'_>, &Value) -> Outcome + Send + Sync + 'static) -> Self {
-        Self { spec, prepare: Arc::new(|_, _| Ok(Prepared::default())), run: Arc::new(move |context, input, _| run(context, input)) }
+        Self { spec, prepare: Arc::new(|_, _| Ok(Prepared::default())), run: Arc::new(move |context, input, _| run(context, input)), needs: no_needs() }
     }
 
     /// A tool that changes things. `plan` checks the call and says what would be written. It is asked again when the
@@ -342,7 +353,7 @@ impl Tool {
             let plan = plan.clone();
             move |context: &mut Context<'_>, input: &Value| {
                 let plan = plan(context, arguments(input)?)?;
-                let ticket = plan.ticket(context.app)?;
+                let ticket = plan.ticket(context.app, context.found)?;
                 Ok::<_, String>((plan, ticket))
             }
         };
@@ -353,10 +364,11 @@ impl Tool {
                 planned(context, input).map(|(plan, ticket)| Prepared { preview: Some(plan.preview), ticket })
             }),
             run: Arc::new(move |context, input, ticket| match again(context, input) {
-                Ok((plan, now)) if now == *ticket => Outcome::Done(plan.carry_out(context.app)),
-                Ok(_) => stale("What this was about changed while waiting for approval, so nothing was done. Read it again."),
+                Ok((plan, now)) if now == *ticket => plan.carry_out(context.app, context.found),
+                Ok(_) => stale(OUTDATED),
                 Err(reason) => stale(&reason),
             }),
+            needs: no_needs(),
         }
     }
 }
@@ -385,12 +397,15 @@ impl Tool {
             }),
             run: Arc::new(move |context, input, ticket| match arguments(input).and_then(|input| again(context, input)) {
                 Ok(action) if action.ticket == *ticket => (action.run)(context.app),
-                Ok(_) => stale("What this was about changed while waiting for approval, so nothing was done. Read it again."),
+                Ok(_) => stale(OUTDATED),
                 Err(reason) => stale(&reason),
             }),
+            needs: no_needs(),
         }
     }
 }
+
+const OUTDATED: &str = "What this was about changed while waiting for approval, so nothing was done. Read it again.";
 
 fn stale(reason: &str) -> Outcome {
     Outcome::Done(Execution::Stale(reason.to_owned()).into())
@@ -414,16 +429,44 @@ pub(crate) struct Plan {
 
 impl Plan {
     /// The state this plan was made from, and what it would write. A changed report or a changed plan gives another.
-    fn ticket(&self, app: &dyn AppAccess) -> Result<Value, String> {
+    fn ticket(&self, app: &dyn AppAccess, found: &Found) -> Result<Value, String> {
         let mut state = Vec::new();
         for edit in &self.edits {
-            state.push(json!([edit.target, changes::read(app, &edit.target)?, edit.after]));
+            state.push(json!([edit.target, value_of(app, found, &edit.target)?, edit.after]));
         }
         let text = Value::from(state).to_string();
         Ok(json!(blake3::hash(text.as_bytes()).to_hex().to_string()))
     }
 
-    fn carry_out(self, app: &mut dyn AppAccess) -> Executed {
+    fn carry_out(self, app: &mut dyn AppAccess, found: &Found) -> Outcome {
+        if self.edits.iter().any(|edit| edit.target.is_stored()) {
+            return self.carry_out_stored(found);
+        }
+        Outcome::Done(self.carry_out_here(app))
+    }
+
+    /// Hands on the writing of a template or a job. Such a plan has the one edit.
+    fn carry_out_stored(mut self, found: &Found) -> Outcome {
+        let (Some(edit), true) = (self.edits.pop(), self.edits.is_empty()) else {
+            return Outcome::Done(Execution::Failed(String::from("This cannot be done in one step.")).into());
+        };
+        let before = match found.value(&edit.target) {
+            Ok(before) => before,
+            Err(reason) => return Outcome::Done(Execution::Failed(reason).into()),
+        };
+        let result = self.result.to_string();
+        Outcome::Stored(Box::new(move |stored| {
+            Box::pin(async move {
+                match stored::apply(&stored, edit.target, edit.label, before, edit.after).await {
+                    Ok(Ok(change)) => Executed { execution: Execution::done(result), changes: vec![change], edit: None },
+                    Ok(Err(reason)) => Execution::Failed(reason).into(),
+                    Err(()) => Execution::Stale(OUTDATED.to_owned()).into(),
+                }
+            })
+        }))
+    }
+
+    fn carry_out_here(self, app: &mut dyn AppAccess) -> Executed {
         let mut made = Vec::new();
         for edit in self.edits {
             match changes::apply(app, edit.target, edit.label, edit.after) {
@@ -441,6 +484,11 @@ impl Plan {
         }
         Executed { execution: Execution::done(self.result.to_string()), changes: made, edit: None }
     }
+}
+
+/// The value a target has now.
+fn value_of(app: &dyn AppAccess, found: &Found, target: &Target) -> Result<Option<Value>, String> {
+    if target.is_stored() { found.value(target) } else { changes::read(app, target) }
 }
 
 /// A request for approval, with the parts that every one has.

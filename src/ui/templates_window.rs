@@ -107,10 +107,10 @@ pub(crate) fn open(parent: Option<&gtk::Window>, reveal: Option<&Path>) {
         WINDOW.with(|slot| *slot.borrow_mut() = Some(manager.clone()));
         manager
     });
-    manager.reload();
     if let Some(path) = reveal {
-        manager.reveal(path);
+        *manager.reveal_next.borrow_mut() = Some(path.to_path_buf());
     }
+    manager.reload();
     manager.window.present();
 }
 
@@ -120,6 +120,31 @@ pub(crate) fn refresh() {
     if let Some(manager) = WINDOW.with(|slot| slot.borrow().clone()) {
         manager.reload();
     }
+}
+
+/// A spinner over a line of text, for a place whose contents are still being read.
+pub(crate) fn waiting_view(text: &str) -> gtk::Box {
+    let spinner = adw::Spinner::new();
+    spinner.set_size_request(32, 32);
+    let label = gtk::Label::new(Some(text));
+    label.add_css_class("dim-label");
+    let view = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    view.set_halign(gtk::Align::Center);
+    view.set_valign(gtk::Align::Center);
+    view.append(&spinner);
+    view.append(&label);
+    view
+}
+
+/// How far the window is with reading the templates.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Reading {
+    /// They have not been read yet.
+    First,
+    /// They are shown. Reading them again leaves them in place until the new ones are there.
+    Done,
+    /// The last time they could not be read.
+    Failed,
 }
 
 /// How the templates are laid out.
@@ -213,6 +238,14 @@ struct TemplatesWindow {
     /// While one view mirrors the selection of the other, its changes are not the user's.
     syncing_selection: Cell<bool>,
     reload_pending: Cell<bool>,
+    reading: Cell<Reading>,
+    /// Set while the templates are being read, and when they have to be read once more after that.
+    loading: Cell<bool>,
+    load_again: Cell<bool>,
+    /// The template to select when the templates have been read.
+    reveal_next: RefCell<Option<PathBuf>>,
+    /// Set while a copy of a template is being made.
+    cloning: Cell<bool>,
     monitor: RefCell<Option<gio::FileMonitor>>,
 }
 
@@ -630,6 +663,17 @@ impl TemplatesWindow {
         stack.add_named(&cards_scroller, Some("cards"));
         stack.add_named(&list_page, Some("list"));
         stack.add_named(&empty, Some("empty"));
+        stack.add_named(&waiting_view("Reading the templates\u{2026}"), Some("loading"));
+        let failed = adw::StatusPage::new();
+        failed.set_icon_name(Some("dialog-warning-symbolic"));
+        failed.set_title("The templates could not be read");
+        failed.set_description(Some("The application database did not answer as expected. Your templates have not been changed."));
+        let retry = gtk::Button::with_label("Try Again");
+        retry.add_css_class("pill");
+        retry.set_halign(gtk::Align::Center);
+        retry.set_action_name(Some("manager.reload"));
+        failed.set_child(Some(&retry));
+        stack.add_named(&failed, Some("failed"));
         stack.set_vexpand(true);
 
         let status = gtk::Label::new(None);
@@ -678,6 +722,11 @@ impl TemplatesWindow {
             rebuilding_sizes: Cell::new(false),
             syncing_selection: Cell::new(false),
             reload_pending: Cell::new(false),
+            reading: Cell::new(Reading::Done),
+            loading: Cell::new(false),
+            load_again: Cell::new(false),
+            reveal_next: RefCell::new(None),
+            cloning: Cell::new(false),
             monitor: RefCell::new(None),
         });
         manager.wire();
@@ -757,6 +806,7 @@ impl TemplatesWindow {
             });
             group.add_action(&action);
         };
+        simple("reload", |manager| manager.reload());
         simple("new", |manager| {
             crate::ui::template_editor_window::open(
                 Some(manager.parent()),
@@ -998,21 +1048,29 @@ impl TemplatesWindow {
     /// Makes a copy of the selected template, titled with " (Copy <n>)", and selects it.
     fn clone_selected(self: &Rc<Self>) {
         let Some(path) = self.selected_path() else { return };
-        let cloned = crate::template_catalog::current().and_then(|catalog| {
-            let id = catalog.id_of(&path)?;
-            catalog.clone_template(&id)
-        });
-        match cloned {
-            Ok(copy) => {
-                self.reload();
-                self.reveal(&copy.path);
-            }
-            Err(message) => crate::ui::template_editor_window::show_message(
-                Some(self.parent()),
-                "The template could not be cloned",
-                &message,
-            ),
+        if self.cloning.replace(true) {
+            return;
         }
+        let manager = self.clone();
+        glib::spawn_future_local(async move {
+            let cloned = crate::template_catalog::in_background(move |catalog| {
+                let id = catalog.id_of(&path)?;
+                catalog.clone_template(&id)
+            })
+            .await;
+            manager.cloning.set(false);
+            match cloned {
+                Ok(copy) => {
+                    *manager.reveal_next.borrow_mut() = Some(copy.path);
+                    manager.reload();
+                }
+                Err(message) => crate::ui::template_editor_window::show_message(
+                    Some(manager.parent()),
+                    "The template could not be cloned",
+                    &message,
+                ),
+            }
+        });
     }
 
     /// Draws the selected card the way the page set list draws its selected card.
@@ -1074,7 +1132,11 @@ impl TemplatesWindow {
 
     /// Shows the page for the view that is chosen, or the message when there is nothing to show.
     fn show_page(&self) {
-        let name = if self.shown.borrow().is_empty() {
+        let name = if self.reading.get() == Reading::First {
+            "loading"
+        } else if self.reading.get() == Reading::Failed {
+            "failed"
+        } else if self.shown.borrow().is_empty() {
             "empty"
         } else {
             match self.view_mode.get() {
@@ -1099,10 +1161,37 @@ impl TemplatesWindow {
         }
     }
 
-    /// Reads the folder again and shows it.
+    /// Reads the templates again, and shows them when they are there. A call while they are being
+    /// read makes sure they are read once more, as what is being read may be out of date by then.
     fn reload(self: &Rc<Self>) {
+        if self.loading.replace(true) {
+            self.load_again.set(true);
+            return;
+        }
+        if self.entries.borrow().is_empty() {
+            self.reading.set(Reading::First);
+            self.show_page();
+            self.status.set_text("");
+        }
+        let manager = self.clone();
+        glib::spawn_future_local(async move {
+            let entries = loop {
+                manager.load_again.set(false);
+                let entries = crate::template_catalog::in_background(|catalog| catalog.list()).await;
+                if !manager.load_again.get() {
+                    break entries;
+                }
+            };
+            manager.loading.set(false);
+            manager.show_entries(entries);
+        });
+    }
+
+    /// Shows the templates that were read, or that they could not be.
+    fn show_entries(self: &Rc<Self>, entries: Result<Vec<TemplateEntry>, String>) {
         let selected = self.selected_path();
-        *self.entries.borrow_mut() = crate::template_catalog::current().map(|catalog| catalog.list()).unwrap_or_default();
+        self.reading.set(if entries.is_ok() { Reading::Done } else { Reading::Failed });
+        *self.entries.borrow_mut() = entries.unwrap_or_default();
 
         // The size filter lists the sizes that exist now, keeping the choice when it still does.
         let wanted = self.selected_size();
@@ -1117,7 +1206,14 @@ impl TemplatesWindow {
         self.rebuilding_sizes.set(false);
 
         self.rebuild_cards();
-        if let Some(path) = selected {
+        if self.reading.get() == Reading::Failed {
+            self.status.set_text("");
+            return;
+        }
+        let reveal = self.reveal_next.borrow_mut().take();
+        if let Some(path) = reveal {
+            self.reveal(&path);
+        } else if let Some(path) = selected {
             self.select_path(&path);
         }
     }
@@ -1287,13 +1383,20 @@ impl TemplatesWindow {
         let weak = Rc::downgrade(self);
         let dialog = build_delete_dialog(
             "template", &name, move || {
-                let deleted = crate::template_catalog::current().and_then(|catalog| catalog.delete(&catalog.id_of(&path)?));
-                if let Err(message) = deleted {
-                    eprintln!("{message}");
-                }
-                if let Some(manager) = weak.upgrade() {
+                let (weak, path) = (weak.clone(), path.clone());
+                glib::spawn_future_local(async move {
+                    let deleted =
+                        crate::template_catalog::in_background(move |catalog| catalog.delete(&catalog.id_of(&path)?)).await;
+                    let Some(manager) = weak.upgrade() else { return };
+                    if let Err(message) = deleted {
+                        crate::ui::template_editor_window::show_message(
+                            Some(manager.parent()),
+                            "The template could not be deleted",
+                            &message,
+                        );
+                    }
                     manager.reload();
-                }
+                });
             },
         );
         dialog.alert.set_body("The template will be removed from your templates. Reports made from it will not be changed.");
@@ -1710,5 +1813,41 @@ mod tests {
             broken("x"),
         ];
         assert_eq!(page_sizes(&entries), ["A4", "Letter"]);
+    }
+
+    /// The window is there while the templates are read, says when they cannot be, and shows them
+    /// when they can. A copy that is made is selected.
+    #[gtk::test]
+    fn the_templates_are_read_while_the_window_is_up_and_a_failure_is_shown() {
+        use crate::template_catalog::tests::{break_catalog, hold_database, mend_catalog, wait_until};
+        let (catalog, dir) = crate::template_catalog::tests::catalog("manager");
+        crate::template_catalog::install(catalog.clone());
+        let invoice = catalog.save(None, &crate::template_storage::tests::template("Invoice", 0, 0), false).unwrap();
+        let page = |manager: &TemplatesWindow| manager.stack.visible_child_name().map(|name| name.to_string());
+
+        let busy = hold_database(&catalog);
+        let manager = TemplatesWindow::build(None);
+        manager.reload();
+        manager.reload();
+        assert_eq!(page(&manager).as_deref(), Some("loading"));
+        drop(busy);
+        wait_until(|| page(&manager).as_deref() == Some("cards"));
+
+        break_catalog(&catalog);
+        manager.reload();
+        assert_eq!(page(&manager).as_deref(), Some("cards"), "they stay until the new ones are there");
+        wait_until(|| page(&manager).as_deref() == Some("failed"));
+        mend_catalog(&catalog);
+        manager.window.activate_action("manager.reload", None).expect("the action of Try Again");
+        wait_until(|| page(&manager).as_deref() == Some("cards"));
+
+        manager.select_path(&invoice.path);
+        manager.clone_selected();
+        manager.clone_selected();
+        wait_until(|| manager.shown.borrow().len() == 2);
+        assert_ne!(manager.selected_path(), Some(invoice.path), "the copy is selected");
+        assert!(manager.selected_path().is_some());
+        assert_eq!(catalog.list().unwrap().len(), 2, "a second press while the copy is made does nothing");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

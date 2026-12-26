@@ -39,7 +39,7 @@ fn light(indicator: Indicator) -> gtk::Box {
 fn connection_row(service: &AssistantService, stored: &StoredConnection) -> adw::ActionRow {
     let connection = &stored.connection;
     let status = service.status(&connection.id);
-    let used = service.usage(&connection.id);
+    let used = service.last_known_usage(&connection.id);
     let mut lines: Vec<String> = connection.account.iter().cloned().collect();
     lines.push(usage_summary(&connection.limits, used));
     let row = adw::ActionRow::builder().title(connection.title()).subtitle(lines.join("\n")).use_markup(false).build();
@@ -378,6 +378,7 @@ pub(crate) fn build(service: &AssistantService) -> adw::PreferencesPage {
     });
 
     refresh(service, &parts);
+    service.refresh_usage();
     // Rebuilt once after any number of changes, and only while the page exists.
     let pending = Rc::new(Cell::new(false));
     let listener: Rc<dyn Fn()> = {

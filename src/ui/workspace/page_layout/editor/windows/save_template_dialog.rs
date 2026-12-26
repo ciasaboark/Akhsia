@@ -8,15 +8,17 @@
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use adw::prelude::*;
 use relm4::gtk::{self, gdk, glib};
 
+use crate::application_database::templates::TemplateSaveError;
 use crate::state::template::{
-    MAX_DESCRIPTION_CHARS, MAX_TITLE_CHARS, TemplateChange, TemplateExportOptions, build_template, clean_description,
+    AktFileV1, MAX_DESCRIPTION_CHARS, MAX_TITLE_CHARS, TemplateChange, TemplateExportOptions, build_template, clean_description,
     clean_title,
 };
+use crate::template_catalog::{TYPING_PAUSE, TitleCheck};
 use crate::ui::workspace::page_layout::common::layout_adapter::PageSetSummary;
 use crate::ui::workspace::page_layout::editor::page_sets::page_layout_from_page_sets;
 use crate::ui::workspace::page_layout::renderer::cairo_draw::PageBitmapV1;
@@ -57,6 +59,13 @@ struct Form {
     has_relative_images: bool,
     reveal: gtk::CheckButton,
     save: gtk::Button,
+    /// Whether a template with this title is known to exist. Saving finds out for itself.
+    replaces: Cell<bool>,
+    title_check: TitleCheck,
+    /// Set while the template is being written. The options are off until that is done.
+    saving: Cell<bool>,
+    /// The picture and the options.
+    body: gtk::Box,
     picture: gtk::Picture,
     changes: gtk::Box,
     overwrite_note: gtk::Label,
@@ -181,43 +190,48 @@ impl Form {
         }
     }
 
-    /// Brings the Save button and the overwrite note in line with the title.
-    fn update_save(&self) {
+    /// Brings the Save button and the overwrite note in line with the title. Whether the title is
+    /// taken is looked up once the typing pauses.
+    fn update_save(self: &Rc<Self>, pause: Duration) {
         let title = clean_title(self.title.text().as_str());
         self.error.set_visible(false);
-        self.save.set_sensitive(!title.is_empty());
-        let existing = self.holder(&title).map(|(_, existing)| existing);
-        match existing {
-            Some(existing) => {
-                self.save.set_label("Overwrite");
-                self.save.remove_css_class("suggested-action");
-                self.save.add_css_class("destructive-action");
-                self.overwrite_note
-                    .set_text(&format!("A template titled \u{201c}{existing}\u{201d} already exists and will be replaced."));
-                self.overwrite_note.set_visible(true);
-            }
-            None => {
-                self.save.set_label("Save");
-                self.save.remove_css_class("destructive-action");
-                self.save.add_css_class("suggested-action");
-                self.overwrite_note.set_visible(false);
-            }
+        self.replaces.set(false);
+        self.show_save(&title);
+        if title.is_empty() {
+            self.title_check.cancel();
+            return;
         }
+        let weak = Rc::downgrade(self);
+        self.title_check.look_up(title.clone(), None, pause, move |taken| {
+            if let Some(form) = weak.upgrade() {
+                form.replaces.set(taken);
+                form.show_save(&title);
+            }
+        });
     }
 
-    /// The template that has the title, and its title as it was written, if there is one.
-    fn holder(&self, title: &str) -> Option<(String, String)> {
-        let catalog = crate::template_catalog::current().ok()?;
-        let id = catalog.title_holder(title, None)?;
-        let existing = catalog.record(&id).map(|record| record.title).unwrap_or_default();
-        Some((id, existing))
+    /// Makes the Save button say what it does now.
+    fn show_save(&self, title: &str) {
+        let replaces = self.replaces.get();
+        self.save.set_sensitive(!title.is_empty() && !self.saving.get());
+        self.save.set_label(if replaces { "Overwrite" } else { "Save" });
+        self.save.remove_css_class(if replaces { "suggested-action" } else { "destructive-action" });
+        self.save.add_css_class(if replaces { "destructive-action" } else { "suggested-action" });
+        self.overwrite_note
+            .set_text(&format!("A template titled \u{201c}{title}\u{201d} already exists and will be replaced."));
+        self.overwrite_note.set_visible(replaces);
     }
 
-    /// Builds the template, makes its thumbnail and saves it in the catalog, replacing the template
-    /// that has the title when there is one.
-    fn write(&self) -> Result<PathBuf, String> {
+    fn set_saving(&self, saving: bool) {
+        self.saving.set(saving);
+        self.body.set_sensitive(!saving);
+        self.show_save(&clean_title(self.title.text().as_str()));
+    }
+
+    /// Builds the template from the page set and the options, without a thumbnail.
+    fn build(&self) -> Result<AktFileV1, String> {
         let source = &self.source;
-        let (mut file, _) = build_template(
+        build_template(
             &source.layout,
             &source.attachments,
             &source.page_id,
@@ -227,13 +241,58 @@ impl Form {
             &self.options(),
             now_ms(),
             None,
-        )?;
-        file.thumbnail = Some(make_thumbnail(&file)?);
-        let overwrite = self.holder(&file.template.title).is_some();
-        crate::template_catalog::current()?
-            .save(None, &file, overwrite)
-            .map(|saved| saved.path)
-            .map_err(|error| error.to_string())
+        )
+        .map(|(file, _)| file)
+    }
+
+    fn show_error(&self, message: &str) {
+        self.error.set_text(message);
+        self.error.set_visible(true);
+        if !self.window.is_visible() {
+            // The window was closed before the save was done.
+            let parent = self.window.transient_for();
+            crate::ui::template_editor_window::show_message(parent.as_ref(), "The template could not be saved", message);
+        }
+    }
+
+    /// Saves the template in the catalog with a thumbnail of it, then runs `saved` with its path.
+    /// A template that has the title is only replaced with `overwrite`; without it the user is asked.
+    fn write(self: &Rc<Self>, overwrite: bool, saved: Rc<dyn Fn(PathBuf)>) {
+        if self.saving.get() {
+            return;
+        }
+        let mut file = match self.build() {
+            Ok(file) => file,
+            Err(message) => {
+                self.show_error(&message);
+                return;
+            }
+        };
+        self.error.set_visible(false);
+        let title = file.template.title.clone();
+        self.set_saving(true);
+        let form = self.clone();
+        glib::spawn_future_local(async move {
+            let result = crate::template_catalog::in_background(move |catalog| {
+                file.thumbnail = Some(make_thumbnail(&file)?);
+                Ok(catalog.save(None, &file, overwrite))
+            })
+            .await
+            .unwrap_or_else(|message| Err(TemplateSaveError::Failed(message)));
+            form.set_saving(false);
+            match result {
+                Ok(done) => saved(done.path),
+                Err(TemplateSaveError::TitleTaken { .. }) if form.window.is_visible() => {
+                    let again = Rc::downgrade(&form);
+                    crate::ui::template_editor_window::confirm_overwrite(Some(&form.window), &title, false, move || {
+                        if let Some(form) = again.upgrade() {
+                            form.write(true, saved.clone());
+                        }
+                    });
+                }
+                Err(error) => form.show_error(&error.to_string()),
+            }
+        });
     }
 }
 
@@ -449,6 +508,10 @@ pub(crate) fn show_save_as_template_dialog(
         has_relative_images,
         reveal,
         save,
+        replaces: Cell::new(false),
+        title_check: TitleCheck::default(),
+        saving: Cell::new(false),
+        body,
         picture,
         changes,
         overwrite_note,
@@ -459,7 +522,7 @@ pub(crate) fn show_save_as_template_dialog(
     // --- Behaviour ---
     {
         let form_for_title = form.clone();
-        form.title.connect_changed(move |_| form_for_title.update_save());
+        form.title.connect_changed(move |_| form_for_title.update_save(TYPING_PAUSE));
     }
     {
         let form_for_author = form.clone();
@@ -478,33 +541,17 @@ pub(crate) fn show_save_as_template_dialog(
         form.convert_relative.connect_active_name_notify(move |_| form_for_convert.refresh_preview());
     }
     {
-        let (form_for_save, on_saved) = (form.clone(), Rc::new(on_saved));
-        let on_saved = on_saved.clone();
-        form.save.connect_clicked(move |_| {
-            // Replacing a template is asked about first.
-            let title = clean_title(form_for_save.title.text().as_str());
-            let replaced = form_for_save.holder(&title).map(|(_, existing)| existing);
-            let save = {
-                let (form, on_saved) = (form_for_save.clone(), on_saved.clone());
-                move || match form.write() {
-                    Ok(path) => {
-                        let reveal = form.reveal.is_active();
-                        form.window.close();
-                        on_saved(path, reveal);
-                    }
-                    Err(message) => {
-                        form.error.set_text(&message);
-                        form.error.set_visible(true);
-                    }
-                }
-            };
-            match replaced {
-                Some(existing) => {
-                    crate::ui::template_editor_window::confirm_overwrite(Some(&form_for_save.window), &existing, false, save)
-                }
-                None => save(),
-            }
-        });
+        let form_for_save = form.clone();
+        let saved: Rc<dyn Fn(PathBuf)> = {
+            let form = form.clone();
+            Rc::new(move |path| {
+                // A window that was closed meanwhile does not bring up another.
+                let reveal = form.reveal.is_active() && form.window.is_visible();
+                form.window.close();
+                on_saved(path, reveal);
+            })
+        };
+        form.save.connect_clicked(move |_| form_for_save.write(false, saved.clone()));
     }
 
     // Escape closes the window. Enter is left alone, so it never saves.
@@ -523,7 +570,7 @@ pub(crate) fn show_save_as_template_dialog(
 
     form.update_link_options();
     form.refresh_preview();
-    form.update_save();
+    form.update_save(Duration::ZERO);
     window.present();
     form.title.grab_focus();
 }

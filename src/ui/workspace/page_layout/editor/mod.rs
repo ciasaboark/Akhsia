@@ -662,7 +662,8 @@ pub(crate) struct ActivePageEditor {
     displaced: Rc<RefCell<Option<DisplacedEditorTarget>>>,
     undo: Rc<dyn Fn() -> Option<(bool, bool, bool)>>,
     redo: Rc<dyn Fn() -> Option<(bool, bool, bool)>>,
-    mark_saved: Rc<dyn Fn() -> (bool, bool, bool)>,
+    revision: Rc<dyn Fn() -> u64>,
+    mark_saved: Rc<dyn Fn(u64) -> (bool, bool, bool)>,
     redraw: Rc<dyn Fn()>,
 }
 
@@ -730,7 +731,18 @@ impl ActivePageEditor {
 
     /// Marks the current editor revision as saved and returns the updated state.
     pub(crate) fn mark_saved(&self) -> (u64, bool, bool, bool) {
-        let (can_undo, can_redo, is_dirty) = (self.mark_saved)();
+        self.mark_saved_at(self.revision())
+    }
+
+    /// The revision the page is at, which says what a save that starts now holds.
+    pub(crate) fn revision(&self) -> u64 {
+        (self.revision)()
+    }
+
+    /// Marks an earlier revision as the saved one, and returns the updated state. Edits made since
+    /// then are still to be saved.
+    pub(crate) fn mark_saved_at(&self, revision: u64) -> (u64, bool, bool, bool) {
+        let (can_undo, can_redo, is_dirty) = (self.mark_saved)(revision);
         (self.report_id, can_undo, can_redo, is_dirty)
     }
 
@@ -832,10 +844,14 @@ fn make_page_editor_handle(
         None
     });
     let refresh_for_mark_saved = refresh_sidebars.clone();
-    let mark_saved = Rc::new(move || {
+    let revision = {
+        let history = history_for_mark_saved.clone();
+        Rc::new(move || history.borrow().revision())
+    };
+    let mark_saved = Rc::new(move |revision: u64| {
         {
             let mut history = history_for_mark_saved.borrow_mut();
-            history.mark_saved();
+            history.mark_saved_at(revision);
         }
         // The widgets are saved in this version's format now, so the warnings about how they were
         // loaded (upgrade notes, and that they came from a newer version) no longer apply.
@@ -907,6 +923,7 @@ fn make_page_editor_handle(
         displaced: Rc::new(RefCell::new(None)),
         undo,
         redo,
+        revision,
         mark_saved,
         redraw,
     }

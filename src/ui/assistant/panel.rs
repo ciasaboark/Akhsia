@@ -197,6 +197,21 @@ struct Widgets {
     queued_text: gtk::Label,
 }
 
+/// The tokens a connection has used today and this month, and its limits.
+fn usage_text(stored: &StoredConnection, used: akhsia_ai::limits::TokenTotals) -> String {
+    let limits = stored.connection.limits;
+    let line = |period: &str, used: u64, limit: Option<u64>| match limit {
+        Some(limit) => format!("{period}: {} of {} tokens", grouped(used), grouped(limit)),
+        None => format!("{period}: {} tokens", grouped(used)),
+    };
+    format!(
+        "Tokens used by {}\n{}\n{}",
+        stored.connection.title(),
+        line("Today", used.today, limits.daily),
+        line("This month", used.this_month, limits.monthly)
+    )
+}
+
 struct Panel {
     session: ChatSession,
     widgets: Widgets,
@@ -834,7 +849,7 @@ impl Panel {
             "/connection" => self.open_picker(self.connection_picker(), "There are no connections. Set one up first."),
             "/reasoning" => self.open_picker(self.reasoning_picker(), "This model has no reasoning levels to choose from."),
             "/thinking" => self.open_picker(completion::thinking_picker(session.selection().show_thinking), ""),
-            "/usage" => session.information(self.usage_text()),
+            "/usage" => self.tell_usage(),
             "/revoke" => {
                 if session.open_gates().is_empty() {
                     session.information("No approvals are remembered.");
@@ -906,25 +921,19 @@ impl Panel {
         completion::reasoning_picker(DEFAULT_REASONING, &self.choices.borrow().levels, self.session.selection().reasoning)
     }
 
-    /// The tokens the current connection has used today and this month, and its limits.
-    fn usage_text(&self) -> String {
+    /// Says how many tokens the current connection has used today and this month, and its limits.
+    fn tell_usage(&self) {
         let selection = self.session.selection();
-        let service = self.session.service();
-        let Some(stored) = selection.connection.as_deref().and_then(|id| service.connection(id)) else {
-            return "There is no connection, so no tokens have been used.".to_owned();
+        let session = self.session.clone();
+        let Some(stored) = selection.connection.as_deref().and_then(|id| session.service().connection(id)) else {
+            return session.information("There is no connection, so no tokens have been used.");
         };
-        let used = service.usage(&stored.connection.id);
-        let limits = stored.connection.limits;
-        let line = |period: &str, used: u64, limit: Option<u64>| match limit {
-            Some(limit) => format!("{period}: {} of {} tokens", grouped(used), grouped(limit)),
-            None => format!("{period}: {} tokens", grouped(used)),
-        };
-        format!(
-            "Tokens used by {}\n{}\n{}",
-            stored.connection.title(),
-            line("Today", used.today, limits.daily),
-            line("This month", used.this_month, limits.monthly)
-        )
+        glib::spawn_future_local(async move {
+            session.information(match session.service().usage(&stored.connection.id).await {
+                Ok(used) => usage_text(&stored, used),
+                Err(_) => String::from("The tokens used could not be read. Try again."),
+            });
+        });
     }
 
     /// Takes a choice of a picker: it changes the chat's selection the same way the choosers do.

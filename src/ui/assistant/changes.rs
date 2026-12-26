@@ -8,6 +8,8 @@ use relm4::gtk;
 use relm4::gtk::glib;
 
 use super::approval_card::label;
+use super::reading::Reading;
+use crate::application_database::assistant::RecordedChange;
 use crate::assistant::session::ChatSession;
 use crate::assistant::transcript::{ChangeRow, ChangeState};
 
@@ -75,9 +77,21 @@ pub(super) fn card(rows: &[ChangeRow], revert: &Revert) -> gtk::Box {
     card
 }
 
-fn fill(list: &gtk::ListBox, session: &ChatSession, revert: &Revert, kept: &[(String, ChangeState)]) {
-    list.remove_all();
-    for record in session.recorded_changes(SHOWN) {
+fn fill(reading: &Reading, session: &ChatSession, revert: &Revert, kept: &[(String, ChangeState)]) {
+    let (reading, session, revert, kept, turn) = (reading.clone(), session.clone(), revert.clone(), kept.to_vec(), reading.begin());
+    glib::spawn_future_local(async move {
+        let records = session.recorded_changes(SHOWN).await;
+        if records.is_err() {
+            log::warn!("The changes of the assistant could not be read.");
+        }
+        if let Some((list, records)) = reading.end(turn, records, "The changes could not be read.") {
+            list_records(&list, records, &revert, &kept);
+        }
+    });
+}
+
+fn list_records(list: &gtk::ListBox, records: Vec<RecordedChange>, revert: &Revert, kept: &[(String, ChangeState)]) {
+    for record in records {
         let when = chrono::DateTime::from_timestamp_millis(record.at)
             .map(|at| at.with_timezone(&chrono::Local).format("%-d %b %Y %H:%M").to_string())
             .unwrap_or_default();
@@ -102,25 +116,34 @@ pub(super) fn show(parent: Option<&gtk::Window>, session: &ChatSession) {
     let window = adw::Window::builder().title("Changes by the Assistant").default_width(620).default_height(480).build();
     window.set_transient_for(parent);
     let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).show_separators(true).valign(gtk::Align::Start).build();
-    list.set_placeholder(Some(&gtk::Label::builder().label("The assistant has not changed anything.").margin_top(24).css_classes(["dim-label"]).build()));
+    let reading = Reading::of(&list, "The assistant has not changed anything.");
 
     // The button of a row refills the list, so the list holds the way to do that only weakly.
     let revert: Rc<std::cell::RefCell<Option<Revert>>> = Rc::default();
     let again: Revert = {
-        let (session, list, revert) = (session.clone(), list.downgrade(), Rc::downgrade(&revert));
+        let (session, reading, revert) = (session.clone(), reading.clone(), Rc::downgrade(&revert));
         Rc::new(move |ids| {
-            let (list, revert, shown) = (list.clone(), revert.clone(), session.clone());
+            let (reading, revert, shown) = (reading.clone(), revert.clone(), session.clone());
             session.revert(ids, move |outcomes| {
-                let (Some(list), Some(revert)) = (list.upgrade(), revert.upgrade()) else { return };
+                let Some(revert) = revert.upgrade() else { return };
                 let again = revert.borrow().clone();
                 if let Some(again) = again {
-                    fill(&list, &shown, &again, outcomes);
+                    fill(&reading, &shown, &again, outcomes);
                 }
             });
         })
     };
     *revert.borrow_mut() = Some(again.clone());
-    fill(&list, session, &again, &[]);
+    fill(&reading, session, &again, &[]);
+    reading.on_retry({
+        let (session, shown, revert) = (session.clone(), reading.clone(), Rc::downgrade(&revert));
+        move || {
+            let again = revert.upgrade().and_then(|revert| revert.borrow().clone());
+            if let Some(again) = again {
+                fill(&shown, &session, &again, &[]);
+            }
+        }
+    });
     window.connect_close_request(move |_| {
         revert.borrow_mut().take();
         glib::Propagation::Proceed

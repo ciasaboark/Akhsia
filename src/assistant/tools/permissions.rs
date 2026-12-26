@@ -7,6 +7,7 @@ use serde_json::Value;
 
 use super::reports::find_query;
 use super::run::runnable;
+use super::stored::{Found, Need};
 use super::{AppAccess, setting_keys};
 use crate::assistant::gates::{AllowedEdit, Gate, NEW_REPORT_GATES, Offer, Permission, Subject, Thing, ThingState};
 use crate::state::{ConnectionProfile, OpenReportState};
@@ -136,8 +137,17 @@ fn connection(app: &dyn AppAccess, id: u64) -> Option<&ConnectionProfile> {
     app.state().connection_profiles.iter().find(|profile| profile.id == id)
 }
 
+/// What has to be looked up to tell how a thing is.
+pub(crate) fn needs(thing: &Thing) -> Option<Need> {
+    match thing {
+        Thing::Template(id) => Some(Need::Template(id.clone())),
+        Thing::Job(id) => Some(Need::Job(id.clone())),
+        _ => None,
+    }
+}
+
 /// A thing as it is now, as a gate of this kind sees it, or why there can be no such gate for it.
-pub(crate) fn subject(app: &dyn AppAccess, gate: Gate, thing: &Thing) -> Result<Subject, String> {
+pub(crate) fn subject(app: &dyn AppAccess, found: &Found, gate: Gate, thing: &Thing) -> Result<Subject, String> {
     let report = |id: u64| open_report(app, id).ok_or("the report was closed");
     let (name, state) = match (gate, thing) {
         (Gate::PageLayout | Gate::ReportEdits | Gate::QueryEdits | Gate::ViewData, Thing::Report(id)) => {
@@ -160,9 +170,9 @@ pub(crate) fn subject(app: &dyn AppAccess, gate: Gate, thing: &Thing) -> Result<
             (profile.name.clone(), ThingState::new(vec![("the connection was changed", hash(&format!("{:?}", run_profile(profile))))]))
         }
         (Gate::TemplateEdits, Thing::Template(id)) => {
-            (app.template_file(id).ok().flatten().ok_or("the template was deleted")?.template.title, ThingState::there())
+            (found.template(id).ok().flatten().ok_or("the template was deleted")?.template.title.clone(), ThingState::there())
         }
-        (Gate::ReadJob, Thing::Job(id)) => (app.job(id).ok().flatten().ok_or("the job was deleted")?.value.name, ThingState::there()),
+        (Gate::ReadJob, Thing::Job(id)) => (found.job(id).ok().flatten().ok_or("the job was deleted")?.value.name.clone(), ThingState::there()),
         (Gate::ReadSettings, Thing::Setting(key)) => {
             (setting_keys::find(key).ok_or("the setting does not exist")?.key.to_owned(), ThingState::there())
         }
@@ -171,8 +181,8 @@ pub(crate) fn subject(app: &dyn AppAccess, gate: Gate, thing: &Thing) -> Result<
     Ok(Subject { thing: thing.clone(), name, state })
 }
 
-fn permission(app: &dyn AppAccess, gate: Gate, things: &[Thing]) -> Option<Permission> {
-    let subjects = things.iter().map(|thing| subject(app, gate, thing).ok()).collect::<Option<Vec<_>>>()?;
+fn permission(app: &dyn AppAccess, found: &Found, gate: Gate, things: &[Thing]) -> Option<Permission> {
+    let subjects = things.iter().map(|thing| subject(app, found, gate, thing).ok()).collect::<Option<Vec<_>>>()?;
     (!subjects.is_empty()).then_some(Permission { gate, subjects })
 }
 
@@ -198,7 +208,7 @@ fn stays_on_the_connection(app: &dyn AppAccess, input: &Value) -> bool {
 }
 
 /// What the user may be offered for a call that needs approval, going by its arguments and the app as it is.
-pub(crate) fn offer(app: &dyn AppAccess, tool: &str, input: &Value) -> Offer {
+pub(crate) fn offer(app: &dyn AppAccess, found: &Found, tool: &str, input: &Value) -> Offer {
     let report = || input["report_id"].as_u64().map(|id| vec![Thing::Report(id)]);
     let text = |key: &str| input[key].as_str().map(str::to_owned);
     let named_connection = || {
@@ -228,10 +238,10 @@ pub(crate) fn offer(app: &dyn AppAccess, tool: &str, input: &Value) -> Offer {
         "create_report" => return Offer::EditNewReport,
         _ => None,
     };
-    wanted.and_then(|(gate, things)| permission(app, gate, &things)).map_or(Offer::Nothing, Offer::Remember)
+    wanted.and_then(|(gate, things)| permission(app, found, gate, &things)).map_or(Offer::Nothing, Offer::Remember)
 }
 
 /// The gates for a report that was just created.
 pub(crate) fn for_new_report(app: &dyn AppAccess, id: u64) -> Vec<Permission> {
-    NEW_REPORT_GATES.into_iter().filter_map(|gate| permission(app, gate, &[Thing::Report(id)])).collect()
+    NEW_REPORT_GATES.into_iter().filter_map(|gate| permission(app, &Found::default(), gate, &[Thing::Report(id)])).collect()
 }

@@ -112,15 +112,16 @@ impl Fixture {
         let provider = Arc::new(ScriptedProvider::new(steps));
         let factory: ProviderFactory = Arc::new(move |_, _| Box::new(Shared(provider.clone())));
         let service = AssistantService::for_test(&directory, factory);
-        service.save_connection(&Connection::new("a", ConnectionKind::Ollama, "Test"), None).unwrap();
+        service.block(service.save_connection(&Connection::new("a", ConnectionKind::Ollama, "Test"), None)).unwrap();
         service
             .update_preferences(|preferences| (preferences.enabled, preferences.remember_approvals) = (true, true))
             .unwrap();
         let app = Rc::new(RefCell::new(app()));
         let after_edit: Rc<RefCell<Option<UserChange>>> = Rc::default();
         let tools = {
+            let stored = app.borrow().stored.clone();
             let (app, after_edit) = (app.clone(), after_edit.clone());
-            WindowTools::new(Box::new(move |errand: Errand| {
+            let post = Box::new(move |errand: Errand| {
                 let app = &mut *app.borrow_mut();
                 let queries = |app: &FakeApp| format!("{:?}", app.state.loaded_reports.iter().map(|open| &open.report.queries).collect::<Vec<_>>());
                 let before = queries(app);
@@ -130,7 +131,8 @@ impl Fixture {
                 {
                     change(app);
                 }
-            }))
+            });
+            WindowTools::new(post, stored)
         };
         let session = ChatSession::new(service, Rc::new(tools));
         session.set_shown(true);
@@ -244,8 +246,8 @@ impl Fixture {
 
     /// The tools of the made-up app.
     pub(crate) fn toolbox(&self) -> Rc<dyn Toolbox> {
-        let app = self.app.clone();
-        Rc::new(WindowTools::new(Box::new(move |errand: Errand| errand(&mut *app.borrow_mut()))))
+        let (app, stored) = (self.app.clone(), self.app.borrow().stored.clone());
+        Rc::new(WindowTools::new(Box::new(move |errand: Errand| errand(&mut *app.borrow_mut())), stored))
     }
 
     pub(crate) fn preferences(&self, change: impl FnOnce(&mut crate::application_database::assistant::AssistantPreferences)) {
@@ -255,7 +257,7 @@ impl Fixture {
     fn recorded(&self) -> Vec<(String, String)> {
         let service = self.session.service();
         let mut records = service
-            .block(async { service.database().lock().await.ai_audit(&AuditFilter { limit: 200, ..AuditFilter::default() }).await })
+            .block(service.queue().ask(|database| async move { database.lock().await.ai_audit(&AuditFilter { limit: 200, ..AuditFilter::default() }).await }))
             .unwrap();
         records.reverse();
         records.into_iter().filter(|record| record.event == "gate").map(|record| (record.status, record.content)).collect()
@@ -721,7 +723,8 @@ fn everything_that_should_close_the_gates_does() {
         ("a new conversation", |fixture| fixture.within(ChatSession::new_conversation)),
         ("another model", |fixture| fixture.session.adjust(|selection| selection.model = Some("another".into()))),
         ("another provider", |fixture| {
-            fixture.session.service().save_connection(&Connection::new("b", ConnectionKind::Ollama, "Second"), None).unwrap();
+            let service = fixture.session.service();
+            service.block(service.save_connection(&Connection::new("b", ConnectionKind::Ollama, "Second"), None)).unwrap();
             fixture.session.choose_connection("b");
         }),
         // Neither of these tells the session anything: it has to find out by itself.
@@ -1050,7 +1053,7 @@ fn a_refused_picture_is_recorded_and_the_chat_shows_only_the_answer() {
     fixture.rest();
     let items = fixture.items();
     assert!(matches!(items.as_slice(), [Item::User(_), Item::Response(text)] if text == "I cannot see it"), "{items:?}");
-    let database = fixture.session.service().database();
-    let records = fixture.session.service().block(async { database.lock().await.ai_audit(&AuditFilter { limit: 200, ..AuditFilter::default() }).await }).unwrap();
+    let service = fixture.session.service();
+    let records = service.block(service.queue().ask(|database| async move { database.lock().await.ai_audit(&AuditFilter { limit: 200, ..AuditFilter::default() }).await })).unwrap();
     assert!(records.iter().any(|record| record.status == "picture_refused" && record.content.contains("image input is not supported")));
 }

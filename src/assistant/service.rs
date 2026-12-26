@@ -1,10 +1,12 @@
 //! The assistant's connections, preferences and records as the windows see them.
 //!
-//! Like the template catalog, the methods that only read or write block until the database answers, which it does
-//! quickly. Anything that talks to a provider runs on the runtime and is awaited. The service lives on the GTK thread.
+//! The preferences and connections are read once, at startup, and kept: only this service changes them, so what the
+//! windows ask for is at hand. Everything else in the database goes through a [`DatabaseQueue`] and is awaited, and so
+//! is anything that talks to a provider, which runs on the runtime. The service lives on the GTK thread.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::future::Future;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,11 +21,17 @@ use relm4::gtk::glib;
 use relm4::tokio::runtime::{Handle, Runtime};
 
 use super::status::Status;
-use crate::application_database::assistant::{AssistantPreferences, StoredConnection, StoredSecrets};
+use queue::DatabaseQueue;
+use crate::application_database::assistant::{AssistantPreferences, DayUsage, StoredConnection, StoredSecrets};
 use crate::application_services::SharedDatabase;
 
 /// How often connections are checked while the assistant is on.
 const CHECK_EVERY: Duration = Duration::from_secs(15 * 60);
+
+/// How long closing the app waits for the assistant's records to be written.
+const FINISH_WITHIN: Duration = Duration::from_secs(15);
+
+const NOT_READ: &str = "The assistant's settings could not be read, so they were not changed.";
 
 /// Makes the client for a connection; tests put their own in its place.
 pub(crate) type ProviderFactory = Arc<dyn Fn(&Connection, Secret) -> Box<dyn Provider> + Send + Sync>;
@@ -41,8 +49,28 @@ pub(crate) fn current() -> Option<AssistantService> {
     CURRENT.with(|current| current.borrow().clone())
 }
 
+/// What the user has set up, as it is in the database or about to be.
+#[derive(Clone, Debug, Default)]
+struct Setup {
+    preferences: AssistantPreferences,
+    connections: Vec<StoredConnection>,
+}
+
+async fn read_setup(database: SharedDatabase) -> Result<Setup, String> {
+    let database = database.lock().await;
+    Ok(Setup { preferences: database.ai_preferences().await?, connections: database.ai_connections().await? })
+}
+
 #[derive(Default)]
 struct Shared {
+    /// Nothing while it could not be read. The assistant is then off, and nothing is saved over what is there.
+    setup: RefCell<Option<Setup>>,
+    /// Counts what was asked about the connections, and the newest of it that was taken over, so that a late answer
+    /// never replaces a newer one.
+    connections_asked: Cell<u64>,
+    connections_known: Cell<u64>,
+    /// The tokens each connection had used when that was last read.
+    used: RefCell<HashMap<String, TokenTotals>>,
     statuses: RefCell<HashMap<String, Status>>,
     listeners: RefCell<Vec<Weak<dyn Fn()>>>,
     /// Stops each running turn. A halt is dropped with its turn, so a dead one is skipped.
@@ -56,6 +84,7 @@ struct Shared {
 #[derive(Clone)]
 pub(crate) struct AssistantService {
     database: SharedDatabase,
+    queue: DatabaseQueue,
     runtime: Handle,
     providers: ProviderFactory,
     endpoints: Endpoints,
@@ -109,9 +138,28 @@ pub(crate) fn today() -> chrono::NaiveDate {
 }
 
 impl AssistantService {
+    /// The service of the application. Waits for the setup to be read, which is done before there are windows.
     pub(crate) fn new(database: SharedDatabase, runtime: Handle) -> Self {
         let folder = super::chat_images::ChatImages::default_directory().unwrap_or_else(|_| std::env::temp_dir().join("akhsia-chat-images"));
-        Self { database, runtime, providers: Arc::new(for_connection), endpoints: Endpoints::default(), shared: Rc::default(), images: super::chat_images::ChatImages::new(folder), _owned_runtime: None }
+        Self::on(database, runtime, Arc::new(for_connection), folder)
+    }
+
+    fn on(database: SharedDatabase, runtime: Handle, providers: ProviderFactory, images: std::path::PathBuf) -> Self {
+        let shared = Shared::default();
+        match runtime.block_on(read_setup(database.clone())) {
+            Ok(setup) => *shared.setup.borrow_mut() = Some(setup),
+            Err(_) => log::warn!("The assistant's settings could not be read."),
+        }
+        Self {
+            queue: DatabaseQueue::new(database.clone(), &runtime),
+            database,
+            runtime,
+            providers,
+            endpoints: Endpoints::default(),
+            shared: Rc::new(shared),
+            images: super::chat_images::ChatImages::new(images),
+            _owned_runtime: None,
+        }
     }
 
     /// A service with a database of its own in `directory`, whose connections are served by `providers`.
@@ -121,15 +169,9 @@ impl AssistantService {
         let database = runtime
             .block_on(crate::application_database::ApplicationDatabase::open(directory))
             .expect("a database");
-        Self {
-            database: Arc::new(relm4::tokio::sync::Mutex::new(database)),
-            runtime: runtime.handle().clone(),
-            providers,
-            endpoints: Endpoints::default(),
-            shared: Rc::default(),
-            images: super::chat_images::ChatImages::new(directory.join("chat-images")),
-            _owned_runtime: Some(runtime),
-        }
+        let database = Arc::new(relm4::tokio::sync::Mutex::new(database));
+        let service = Self::on(database, runtime.handle().clone(), providers, directory.join("chat-images"));
+        Self { _owned_runtime: Some(runtime), ..service }
     }
 
     pub(crate) fn database(&self) -> SharedDatabase {
@@ -145,6 +187,19 @@ impl AssistantService {
         &self.runtime
     }
 
+    /// The assistant's work in the database, in order.
+    pub(crate) fn queue(&self) -> &DatabaseQueue {
+        &self.queue
+    }
+
+    /// Waits for what is still to be written, so that closing the app does not lose it.
+    pub(crate) fn finish_writing(&self) {
+        if !self.queue.finish(&self.runtime, FINISH_WITHIN) {
+            log::warn!("The assistant's last records were not written, as the database was busy.");
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn block<T>(&self, future: impl std::future::Future<Output = T>) -> T {
         self.runtime.block_on(future)
     }
@@ -183,14 +238,32 @@ impl AssistantService {
         }
     }
 
-    /// The preferences, or the defaults (which leave the assistant off) when they cannot be read.
-    pub(crate) fn preferences(&self) -> AssistantPreferences {
-        self.block(async { self.database.lock().await.ai_preferences().await }).unwrap_or_else(|_| {
-            log::warn!("The assistant's preferences could not be read.");
-            AssistantPreferences::default()
-        })
+    /// Reads the setup again when it could not be read before.
+    fn read_setup_again(&self) {
+        if self.shared.setup.borrow().is_some() {
+            return;
+        }
+        let service = self.clone();
+        let read = self.queue.ask(read_setup);
+        glib::spawn_future_local(async move {
+            let Ok(setup) = read.await else { return };
+            if service.shared.setup.borrow().is_some() {
+                return;
+            }
+            if setup.preferences.enabled {
+                crate::crash_reporting::withhold_error_texts();
+            }
+            *service.shared.setup.borrow_mut() = Some(setup);
+            service.changed();
+        });
     }
 
+    /// The preferences, or the defaults (which leave the assistant off) when they cannot be read.
+    pub(crate) fn preferences(&self) -> AssistantPreferences {
+        self.shared.setup.borrow().as_ref().map(|setup| setup.preferences.clone()).unwrap_or_default()
+    }
+
+    /// Changes the preferences at once, and saves them in the background.
     pub(crate) fn update_preferences(&self, change: impl FnOnce(&mut AssistantPreferences)) -> Result<(), String> {
         let mut preferences = self.preferences();
         change(&mut preferences);
@@ -201,7 +274,15 @@ impl AssistantService {
         if !(preferences.enabled && preferences.remember_approvals) {
             self.shared.revocations.set(self.shared.revocations.get() + 1);
         }
-        self.block(async { self.database.lock().await.save_ai_preferences(&preferences).await })?;
+        let known = self.shared.setup.borrow_mut().as_mut().map(|setup| setup.preferences = preferences.clone()).is_some();
+        if !known {
+            self.read_setup_again();
+            return Err(NOT_READ.to_owned());
+        }
+        // Each save holds all of the preferences, so one that fails is made good by the next.
+        self.queue.write("The assistant's preferences could not be saved.", |database| async move {
+            database.lock().await.save_ai_preferences(&preferences).await
+        });
         self.changed();
         Ok(())
     }
@@ -227,41 +308,107 @@ impl AssistantService {
     }
 
     pub(crate) fn connections(&self) -> Vec<StoredConnection> {
-        self.block(async { self.database.lock().await.ai_connections().await }).unwrap_or_else(|_| {
-            log::warn!("The assistant's connections could not be read.");
-            Vec::new()
-        })
+        self.shared.setup.borrow().as_ref().map(|setup| setup.connections.clone()).unwrap_or_default()
     }
 
     pub(crate) fn connection(&self, id: &str) -> Option<StoredConnection> {
-        self.connections().into_iter().find(|stored| stored.connection.id == id)
+        self.shared.setup.borrow().as_ref()?.connections.iter().find(|stored| stored.connection.id == id).cloned()
     }
 
-    pub(crate) fn save_connection(&self, connection: &Connection, secrets: Option<&StoredSecrets>) -> Result<(), String> {
-        self.block(async { self.database.lock().await.save_ai_connection(connection, secrets, now_seconds()).await })?;
+    /// Does some work that may change the connections, and takes over how they are after it.
+    async fn with_connections<T, F>(&self, work: impl FnOnce(SharedDatabase) -> F) -> Result<T, String>
+    where
+        T: Send + 'static,
+        F: Future<Output = Result<(T, Vec<StoredConnection>), String>> + Send + 'static,
+    {
+        if self.shared.setup.borrow().is_none() {
+            self.read_setup_again();
+            return Err(NOT_READ.to_owned());
+        }
+        let asked = self.shared.connections_asked.get() + 1;
+        self.shared.connections_asked.set(asked);
+        let (done, connections) = self.queue.ask(work).await?;
+        if asked > self.shared.connections_known.get() {
+            self.shared.connections_known.set(asked);
+            if let Some(setup) = self.shared.setup.borrow_mut().as_mut() {
+                setup.connections = connections;
+            }
+        }
+        Ok(done)
+    }
+
+    /// Saves a connection, with its secrets when they are given.
+    pub(crate) async fn save_connection(&self, connection: &Connection, secrets: Option<&StoredSecrets>) -> Result<(), String> {
+        self.save_connection_with(connection, secrets, None).await
+    }
+
+    /// Saves a connection along with the models it is known to offer.
+    pub(crate) async fn save_connection_with(
+        &self,
+        connection: &Connection,
+        secrets: Option<&StoredSecrets>,
+        models: Option<Vec<ModelInfo>>,
+    ) -> Result<(), String> {
+        let (saved, secrets) = (connection.clone(), secrets.cloned());
+        self.with_connections(|database| async move {
+            let database = database.lock().await;
+            database.save_ai_connection(&saved, secrets.as_ref(), now_seconds()).await?;
+            if let Some(models) = models {
+                database.set_ai_models(&saved.id, &models).await?;
+            }
+            Ok(((), database.ai_connections().await?))
+        })
+        .await?;
         // What was learned before may no longer hold.
         self.shared.statuses.borrow_mut().remove(&connection.id);
         self.changed();
         Ok(())
     }
 
-    pub(crate) fn set_models(&self, id: &str, models: &[ModelInfo]) -> Result<(), String> {
-        self.block(async { self.database.lock().await.set_ai_models(id, models).await })?;
+    /// Keeps the models a connection answered with, unless it was changed or removed while it was being asked. Returns
+    /// whether they were kept.
+    async fn learn_models(&self, connection: &Connection, models: Vec<ModelInfo>) -> Result<bool, String> {
+        let asked = connection.clone();
+        let kept = self
+            .with_connections(|database| async move {
+                let database = database.lock().await;
+                let same = database.ai_connections().await?.iter().any(|stored| stored.connection == asked);
+                if same {
+                    database.set_ai_models(&asked.id, &models).await?;
+                }
+                Ok((same, database.ai_connections().await?))
+            })
+            .await?;
         self.changed();
-        Ok(())
+        Ok(kept)
     }
 
-    pub(crate) fn remove_connection(&self, id: &str) -> Result<(), String> {
-        if self.connection(id).is_some_and(|stored| stored.connection.kind == ConnectionKind::OpenAiSignIn) {
+    #[cfg(test)]
+    pub(crate) fn set_models(&self, id: &str, models: &[ModelInfo]) -> Result<(), String> {
+        let connection = self.connection(id).expect("the connection").connection;
+        self.block(self.learn_models(&connection, models.to_vec())).map(|kept| assert!(kept))
+    }
+
+    pub(crate) async fn remove_connection(&self, id: &str) -> Result<(), String> {
+        let removed = id.to_owned();
+        let secrets = self
+            .with_connections(|database| async move {
+                let database = database.lock().await;
+                let signed_in = database.ai_connections().await?.iter().any(|stored| stored.connection.id == removed && stored.connection.kind == ConnectionKind::OpenAiSignIn);
+                let secrets = if signed_in { Some(database.ai_secrets(&removed).await.unwrap_or_default()) } else { None };
+                database.delete_ai_connection(&removed).await?;
+                Ok((secrets, database.ai_connections().await?))
+            })
+            .await?;
+        if let Some(secrets) = secrets {
             // Not waited for: removing works without a network.
-            let (service, secrets) = (self.clone(), self.secrets(id));
+            let service = self.clone();
             glib::spawn_future_local(async move {
                 if service.end_sign_in(secrets).await.is_err() {
                     log::warn!("OpenAI did not confirm that a removed sign-in has ended.");
                 }
             });
         }
-        self.block(async { self.database.lock().await.delete_ai_connection(id).await })?;
         self.shared.statuses.borrow_mut().remove(id);
         self.update_preferences(|preferences| {
             if preferences.preferred_connection.as_deref() == Some(id) {
@@ -271,17 +418,53 @@ impl AssistantService {
         })
     }
 
-    pub(crate) fn secrets(&self, id: &str) -> StoredSecrets {
-        self.block(async { self.database.lock().await.ai_secrets(id).await }).unwrap_or_default()
+    pub(crate) async fn secrets(&self, id: &str) -> Result<StoredSecrets, String> {
+        let id = id.to_owned();
+        self.queue.ask(|database| async move { database.lock().await.ai_secrets(&id).await }).await
     }
 
-    pub(crate) fn usage(&self, id: &str) -> TokenTotals {
-        self.block(async { self.database.lock().await.ai_usage_totals(id, today()).await }).unwrap_or_default()
+    /// The tokens a connection had used when that was last read. [`Self::refresh_usage`] reads it.
+    pub(crate) fn last_known_usage(&self, id: &str) -> TokenTotals {
+        self.shared.used.borrow().get(id).copied().unwrap_or_default()
+    }
+
+    /// Reads what every connection has used, and tells the listeners when it is not what was known.
+    pub(crate) fn refresh_usage(&self) {
+        let ids: Vec<String> = self.connections().into_iter().map(|stored| stored.connection.id).collect();
+        if ids.is_empty() {
+            return;
+        }
+        let service = self.clone();
+        let read = self.queue.ask(|database| async move {
+            let database = database.lock().await;
+            let mut used = HashMap::new();
+            for id in ids {
+                let totals = database.ai_usage_totals(&id, today()).await?;
+                used.insert(id, totals);
+            }
+            Ok(used)
+        });
+        glib::spawn_future_local(async move {
+            let Ok(used) = read.await else {
+                log::warn!("The tokens used by the assistant could not be read.");
+                return;
+            };
+            if *service.shared.used.borrow() != used {
+                *service.shared.used.borrow_mut() = used;
+                service.changed();
+            }
+        });
+    }
+
+    pub(crate) async fn usage(&self, id: &str) -> Result<TokenTotals, String> {
+        let id = id.to_owned();
+        self.queue.ask(|database| async move { database.lock().await.ai_usage_totals(&id, today()).await }).await
     }
 
     /// The usage of a connection since `since`, by day and kind of work.
-    pub(crate) fn usage_days(&self, id: &str, since: chrono::NaiveDate) -> Vec<crate::application_database::assistant::DayUsage> {
-        self.block(async { self.database.lock().await.ai_usage_days(id, since).await }).unwrap_or_default()
+    pub(crate) async fn usage_days(&self, id: &str, since: chrono::NaiveDate) -> Result<Vec<DayUsage>, String> {
+        let id = id.to_owned();
+        self.queue.ask(|database| async move { database.lock().await.ai_usage_days(&id, since).await }).await
     }
 
     pub(crate) fn status(&self, id: &str) -> Status {
@@ -331,27 +514,27 @@ impl AssistantService {
             .spawn(async move { access.provider(connection).await?.list_models().await })
             .await
             .unwrap_or_else(|_| Err(ProviderError::protocol("The check stopped unexpectedly.")));
+        let status = match result {
+            Ok(models) => {
+                if self.learn_models(&stored.connection, models).await.is_err() {
+                    log::warn!("The models of an assistant connection could not be saved.");
+                }
+                Status::Ready
+            }
+            Err(error) => Status::Problem { kind: error.kind, message: error.full_message() },
+        };
         // The connection may have been changed or removed while it was being asked.
         if self.connection(&id).is_none_or(|now| now.connection != stored.connection) {
             self.shared.statuses.borrow_mut().remove(&id);
             self.changed();
             return;
         }
-        match result {
-            Ok(models) => {
-                if self.set_models(&id, &models).is_err() {
-                    log::warn!("The models of an assistant connection could not be saved.");
-                }
-                self.set_status(&id, Status::Ready);
-            }
-            Err(error) => {
-                self.set_status(&id, Status::Problem { kind: error.kind, message: error.full_message() });
-            }
-        }
+        self.set_status(&id, status);
     }
 
     /// Checks every connection, if the assistant is on. Must be called on the GTK thread.
     pub(crate) fn check_all(&self) {
+        self.read_setup_again();
         if !self.preferences().enabled {
             return;
         }
@@ -367,6 +550,7 @@ impl AssistantService {
             crate::crash_reporting::withhold_error_texts();
         }
         self.prune();
+        self.refresh_usage();
         self.check_all();
         let service = self.clone();
         glib::timeout_add_local(CHECK_EVERY, move || {
@@ -378,12 +562,13 @@ impl AssistantService {
 
     fn prune(&self) {
         self.images.purge_before(now_millis() - super::chat_images::RETENTION_MS);
-        if self.block(async { self.database.lock().await.prune_ai(now_millis(), today()).await }).is_err() {
-            log::warn!("Old assistant records could not be removed.");
-        }
+        self.queue.write("Old assistant records could not be removed.", |database| async move {
+            database.lock().await.prune_ai(now_millis(), today()).await
+        });
     }
 }
 
+pub(crate) mod queue;
 mod signin;
 #[cfg(test)]
 mod tests;

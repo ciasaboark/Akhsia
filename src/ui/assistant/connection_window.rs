@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use akhsia_ai::connection::{Connection, ConnectionKind, Deployment};
+use akhsia_ai::limits::TokenTotals;
 use akhsia_ai::model::ReasoningLevel;
 use akhsia_ai::provider::ModelInfo;
 use akhsia_ai::providers::azure_openai::models_of;
@@ -13,7 +14,7 @@ use relm4::gtk::glib;
 
 use super::connection_draft::ConnectionDraft;
 use super::usage_series::Range;
-use crate::application_database::assistant::StoredSecrets;
+use crate::application_database::assistant::{DayUsage, StoredSecrets};
 use crate::assistant::service::{AssistantService, today};
 use crate::assistant::status::usage_summary;
 
@@ -280,15 +281,82 @@ fn deployments_group(parent: &gtk::Window, editing: &Rc<RefCell<Editing>>, widge
     group
 }
 
-/// Opens the window for `connection`. A new connection is only kept once it is added.
+/// What the window shows of a saved connection that has to be read first.
+#[derive(Default)]
+struct Kept {
+    secrets: StoredSecrets,
+    used: TokenTotals,
+    days: Vec<DayUsage>,
+}
+
+async fn read_kept(service: &AssistantService, id: &str) -> Result<Kept, String> {
+    let secrets = service.secrets(id).await?;
+    let since = Range::LastSixMonths.first_day(today());
+    // The settings can be changed without knowing what was used.
+    let (used, days) = (service.usage(id).await, service.usage_days(id, since).await);
+    if used.is_err() || days.is_err() {
+        log::warn!("The tokens used by an assistant connection could not be read.");
+    }
+    Ok(Kept { secrets, used: used.unwrap_or_default(), days: days.unwrap_or_default() })
+}
+
+/// Opens the window for `connection`. A new connection is only kept once it is added. The window of a saved one is
+/// there at once, and is filled when what it shows has been read.
 pub(super) fn show(parent: Option<&gtk::Window>, service: &AssistantService, connection: Connection, is_new: bool) {
     super::style::install();
-    let secrets = if is_new { StoredSecrets::default() } else { service.secrets(&connection.id) };
+    let title = if is_new { format!("Add {}", connection.kind.offered_title()) } else { connection.title() };
+    let window = adw::Window::builder().title(&title).default_width(560).default_height(680).modal(true).build();
+    window.set_transient_for(parent);
+    if is_new {
+        build(&window, service, connection, is_new, Kept::default());
+    } else {
+        read(&window, service, connection);
+    }
+    window.present();
+}
+
+/// Reads a saved connection and fills its window, or says that it could not be read and offers to try again.
+fn read(window: &adw::Window, service: &AssistantService, connection: Connection) {
+    let view = adw::ToolbarView::new();
+    view.add_top_bar(&adw::HeaderBar::new());
+    let spinner = adw::Spinner::builder().width_request(32).height_request(32).halign(gtk::Align::Center).valign(gtk::Align::Center).build();
+    view.set_content(Some(&spinner));
+    window.set_content(Some(&view));
+    let (window, service) = (window.downgrade(), service.clone());
+    glib::spawn_future_local(async move {
+        let kept = read_kept(&service, &connection.id).await;
+        // Closed while it was read.
+        let Some(window) = window.upgrade().filter(|window| window.is_visible()) else { return };
+        match kept {
+            Ok(kept) => build(&window, &service, connection, false, kept),
+            Err(_) => {
+                log::warn!("An assistant connection could not be read.");
+                let retry = gtk::Button::builder().label("Try Again").halign(gtk::Align::Center).css_classes(["pill"]).build();
+                let failed = adw::StatusPage::builder()
+                    .icon_name("dialog-warning-symbolic")
+                    .title("The Connection Could Not Be Read")
+                    .description("The application's database did not answer. Nothing was changed.")
+                    .child(&retry)
+                    .build();
+                view.set_content(Some(&failed));
+                let window = window.downgrade();
+                retry.connect_clicked(move |_| {
+                    if let Some(window) = window.upgrade() {
+                        read(&window, &service, connection.clone());
+                    }
+                });
+            }
+        }
+    });
+}
+
+/// Fills the window with the settings of `connection`.
+fn build(window: &adw::Window, service: &AssistantService, connection: Connection, is_new: bool, kept: Kept) {
+    let Kept { secrets, used, days } = kept;
     let models = service.connection(&connection.id).map(|stored| stored.models).unwrap_or_default();
-    let used = service.usage(&connection.id);
     let draft = ConnectionDraft::of(&connection, &secrets);
     let limits = connection.limits;
-    let title = if is_new { format!("Add {}", connection.kind.offered_title()) } else { connection.title() };
+    let title = connection.title();
     let id = connection.id.clone();
     let kind = connection.kind;
     let editing = Rc::new(RefCell::new(Editing { base: connection, secrets, draft: draft.clone(), models, is_new }));
@@ -298,8 +366,6 @@ pub(super) fn show(parent: Option<&gtk::Window>, service: &AssistantService, con
         editing.borrow_mut().models = models;
     }
 
-    let window = adw::Window::builder().title(&title).default_width(560).default_height(680).modal(true).build();
-    window.set_transient_for(parent);
     let header = adw::HeaderBar::builder().show_end_title_buttons(false).show_start_title_buttons(false).build();
     let cancel = gtk::Button::with_label("Cancel");
     let save = gtk::Button::builder().label(if is_new { "Add" } else { "Save" }).css_classes(["suggested-action"]).build();
@@ -345,8 +411,7 @@ pub(super) fn show(parent: Option<&gtk::Window>, service: &AssistantService, con
     page.add(&tokens);
     if !is_new {
         let usage = adw::PreferencesGroup::builder().title(usage_summary(&limits, used)).build();
-        let day = today();
-        usage.add(&super::usage_chart::build(service.usage_days(&id, Range::LastSixMonths.first_day(day)), day));
+        usage.add(&super::usage_chart::build(days, today()));
         page.add(&usage);
     }
 
@@ -374,12 +439,18 @@ pub(super) fn show(parent: Option<&gtk::Window>, service: &AssistantService, con
                 "Remove",
                 true,
                 move || {
-                    if let Err(error) = service.remove_connection(&id) {
-                        log::warn!("An assistant connection could not be removed: {error}");
-                    }
-                    if let Some(window) = window.upgrade() {
-                        window.close();
-                    }
+                    let (service, window, id) = (service.clone(), window.clone(), id.clone());
+                    glib::spawn_future_local(async move {
+                        let removed = service.remove_connection(&id).await;
+                        let Some(window) = window.upgrade() else { return };
+                        match removed {
+                            Ok(()) => window.close(),
+                            Err(error) => {
+                                log::warn!("An assistant connection could not be removed: {error}");
+                                crate::ui::template_editor_window::show_message(Some(window.upcast_ref()), "The Connection Was Not Removed", &error);
+                            }
+                        }
+                    });
                 },
                 || {},
             );
@@ -458,30 +529,32 @@ pub(super) fn show(parent: Option<&gtk::Window>, service: &AssistantService, con
 
     save.connect_clicked({
         let (service, editing, widgets, window) = (service.clone(), editing.clone(), widgets.clone(), window.downgrade());
-        move |_| {
+        move |save| {
             let (built, models, is_new) = {
                 let editing = editing.borrow();
                 (editing.draft.build(&editing.base, &editing.secrets), editing.models.clone(), editing.is_new)
             };
-            let saved = built.and_then(|(connection, secrets)| {
+            let (connection, secrets) = match built {
+                Ok(built) => built,
+                Err(message) => return say(&widgets.result, &message, false),
+            };
+            save.set_sensitive(false);
+            let (service, widgets, window, save) = (service.clone(), widgets.clone(), window.clone(), save.clone());
+            glib::spawn_future_local(async move {
                 // Secrets are written only when they were typed here.
                 let typed = (is_new || connection.kind.needs_api_key() || connection.kind.takes_optional_token()).then_some(&secrets);
-                service.save_connection(&connection, typed)?;
-                service.set_models(&connection.id, &models)?;
-                Ok(connection.id)
-            });
-            match saved {
-                Ok(id) => {
-                    let checking = service.clone();
-                    if checking.preferences().enabled {
-                        glib::spawn_future_local(async move { checking.check(id).await });
-                    }
-                    if let Some(window) = window.upgrade() {
-                        window.close();
-                    }
+                let saved = service.save_connection_with(&connection, typed, Some(models)).await;
+                save.set_sensitive(true);
+                if let Err(message) = saved {
+                    return say(&widgets.result, &message, false);
                 }
-                Err(message) => say(&widgets.result, &message, false),
-            }
+                if let Some(window) = window.upgrade() {
+                    window.close();
+                }
+                if service.preferences().enabled {
+                    service.check(connection.id).await;
+                }
+            });
         }
     });
     if editing.borrow().base.kind == ConnectionKind::OpenAiSignIn {
@@ -495,7 +568,7 @@ pub(super) fn show(parent: Option<&gtk::Window>, service: &AssistantService, con
                 }
             }),
         };
-        super::signin_rows::add(&credentials, &window, service, &editing, news);
+        super::signin_rows::add(&credentials, window, service, &editing, news);
     }
 
     cancel.connect_clicked({
@@ -512,7 +585,6 @@ pub(super) fn show(parent: Option<&gtk::Window>, service: &AssistantService, con
     view.set_content(Some(&page));
     view.add_bottom_bar(&testing);
     window.set_content(Some(&view));
-    window.present();
 }
 
 fn say(label: &gtk::Label, message: &str, good: bool) {
@@ -528,6 +600,65 @@ fn say(label: &gtk::Label, message: &str, good: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn settle_until(done: impl Fn() -> bool) {
+        let started = std::time::Instant::now();
+        while !done() {
+            assert!(started.elapsed() < std::time::Duration::from_secs(10), "it never happened");
+            while glib::MainContext::default().iteration(false) {}
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    /// Whether a button with this label is in the window.
+    fn button(widget: &gtk::Widget, label: &str) -> Option<gtk::Button> {
+        if let Some(button) = widget.downcast_ref::<gtk::Button>().filter(|button| button.label().as_deref() == Some(label)) {
+            return Some(button.clone());
+        }
+        let mut child = widget.first_child();
+        while let Some(widget) = child {
+            if let Some(found) = button(&widget, label) {
+                return Some(found);
+            }
+            child = widget.next_sibling();
+        }
+        None
+    }
+
+    /// The window of a saved connection is there while the database is busy, says when its key cannot be read rather
+    /// than showing none, and saves without holding anything up.
+    #[gtk::test]
+    fn the_window_opens_and_saves_while_the_database_is_busy() {
+        use sea_orm::ConnectionTrait;
+        adw::init().unwrap();
+        let directory = std::env::temp_dir().join(format!("akhsia-connection-window-{}", uuid::Uuid::new_v4()));
+        let service = AssistantService::for_test(&directory, std::sync::Arc::new(|_, _| Box::new(akhsia_ai::scripted::ScriptedProvider::new(Vec::new()))));
+        let connection = Connection::new("a", ConnectionKind::Ollama, "Home");
+        service.block(service.save_connection(&connection, None)).unwrap();
+        let sql = |sql: &str| drop(service.block(async { service.database().lock().await.connection().execute_unprepared(sql).await }).unwrap());
+        let title = connection.title();
+        let window = || gtk::Window::list_toplevels().into_iter().filter_map(|window| window.downcast::<adw::Window>().ok()).find(|window| window.title().as_deref() == Some(title.as_str()));
+
+        sql("ALTER TABLE ai_secrets RENAME TO ai_secrets_away");
+        let held = service.block(service.database().lock_owned());
+        show(None, &service, connection, false);
+        let shown = window().expect("a window at once");
+        assert!(button(shown.upcast_ref(), "Save").is_none());
+        drop(held);
+        settle_until(|| button(shown.upcast_ref(), "Try Again").is_some());
+        sql("ALTER TABLE ai_secrets_away RENAME TO ai_secrets");
+        button(shown.upcast_ref(), "Try Again").unwrap().emit_clicked();
+        settle_until(|| button(shown.upcast_ref(), "Save").is_some());
+
+        let held = service.block(service.database().lock_owned());
+        let save = button(shown.upcast_ref(), "Save").unwrap();
+        save.emit_clicked();
+        assert!(!save.is_sensitive(), "it is saved once");
+        assert!(shown.is_visible(), "it is not saved yet");
+        drop(held);
+        settle_until(|| !shown.is_visible());
+        let _ = std::fs::remove_dir_all(directory);
+    }
 
     #[test]
     fn levels_come_from_the_chosen_model_or_all_of_them() {

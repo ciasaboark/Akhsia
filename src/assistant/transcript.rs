@@ -290,6 +290,12 @@ impl Transcript {
         }
     }
 
+    /// The lists that name any of these changes, to be drawn anew as they are.
+    pub(crate) fn lists_of_changes(&self, ids: &[String]) -> Vec<Change> {
+        let names_one = |item: &Item| matches!(item, Item::Changes(rows) if rows.iter().any(|row| ids.contains(&row.id)));
+        self.items.iter().enumerate().filter(|(_, item)| names_one(item)).map(|(index, _)| Change::Updated(index)).collect()
+    }
+
     /// Records what became of changes that were to be taken back. A card whose changes were all taken back says so.
     pub(crate) fn reverted(&mut self, outcomes: &[(String, ChangeState)]) -> Vec<Change> {
         let mut changed = Vec::new();

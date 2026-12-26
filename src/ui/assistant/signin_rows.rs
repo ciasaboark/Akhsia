@@ -159,19 +159,23 @@ impl Rows {
             // An abandoned attempt has nothing to report.
             let Ok(result) = task.await else { return };
             rows.attempt.take();
-            rows.finished(result);
+            rows.finished(result).await;
             rows.show();
         });
     }
 
-    fn finished(&self, result: Result<Session, SignInError>) {
+    async fn finished(&self, result: Result<Session, SignInError>) {
         match result {
             Ok(session) => {
                 let built = {
                     let editing = self.editing.borrow();
                     editing.draft.build(&editing.base, &editing.secrets)
                 };
-                match built.and_then(|(connection, _)| self.service.signed_in(connection, session)) {
+                let kept = match built {
+                    Ok((connection, _)) => self.service.signed_in(connection, session).await,
+                    Err(message) => Err(message),
+                };
+                match kept {
                     Ok((connection, secrets)) => {
                         {
                             let mut editing = self.editing.borrow_mut();
@@ -192,7 +196,7 @@ impl Rows {
                         editing.secrets = StoredSecrets { client_id: Some(client_id), ..editing.secrets.clone() };
                         (editing.base.clone(), editing.secrets.clone(), !editing.is_new)
                     };
-                    if saved && self.service.save_connection(&base, Some(&secrets)).is_err() {
+                    if saved && self.service.save_connection(&base, Some(&secrets)).await.is_err() {
                         log::warn!("The registration of a sign-in could not be saved.");
                     }
                 }
@@ -209,8 +213,7 @@ impl Rows {
         glib::spawn_future_local(async move {
             let ended = rows.service.sign_out(connection).await;
             // Signed out here even when OpenAI could not be told.
-            if let Some(stored) = rows.service.connection(&id) {
-                let secrets = rows.service.secrets(&id);
+            if let (Some(stored), Ok(secrets)) = (rows.service.connection(&id), rows.service.secrets(&id).await) {
                 let mut editing = rows.editing.borrow_mut();
                 editing.base = stored.connection;
                 editing.secrets = secrets;
