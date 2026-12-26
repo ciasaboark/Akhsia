@@ -422,7 +422,7 @@ impl Panel {
                 self.show_queued();
                 self.update_send();
             }
-            Update::Unsent(text) => self.put_back(text),
+            Update::Unsent { words, images } => self.put_back(words, images),
             Update::Selection => self.show_choices(),
             Update::Gates => self.widgets.gates.show(&self.session.open_gates()),
         }
@@ -500,15 +500,23 @@ impl Panel {
         self.widgets.queued_text.set_text(queued.as_deref().unwrap_or_default());
     }
 
-    /// Puts a message that was not sent back in front of what is being written.
-    fn put_back(&self, text: &str) {
+    /// Puts a message that was not sent back in front of what is being written, with its images.
+    fn put_back(self: &Rc<Self>, text: &str, images: &[ChatImage]) {
         let buffer = self.widgets.input.buffer();
         let written = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
         if written.trim().is_empty() {
             buffer.set_text(text);
-        } else {
+        } else if !text.is_empty() {
             buffer.set_text(&format!("{text}\n\n{written}"));
         }
+        let back = images.iter().filter_map(|image| {
+            let png = self.session.service().images().png(&image.id).ok()?;
+            let picture = gdk::Texture::from_bytes(&glib::Bytes::from(&png)).ok()?;
+            Some(Staged { image: image.clone(), thumbnail: card_thumbnail(&picture, &png), picture })
+        });
+        self.staged.borrow_mut().splice(..0, back);
+        self.show_staged();
+        self.update_send();
     }
 
     fn update_send(&self) {
@@ -3166,6 +3174,32 @@ mod tests {
         eprintln!("CARDS SCREENSHOT {}", screenshot(&window, "akhsia-cards.png").display());
         assert!(input.buffer().char_count() > before, "the text is pasted into the composer");
         std::fs::remove_dir_all(&folder).ok();
+        window.destroy();
+    }
+
+    #[gtk::test]
+    fn a_message_taken_back_brings_its_images_with_it() {
+        use crate::assistant::session::gate_tests::{Fixture, retitle};
+        adw::init().unwrap();
+        crate::icons::register();
+        let fixture = Fixture::on(glib::MainContext::default(), vec![retitle(1, "A")]);
+        let panel = build(fixture.session.clone(), Rc::new(|| {}), Rc::new(|| {}), crate::ui::assistant::dock::AttachFolder::none(), &super::Chrome::new());
+        let window = gtk::Window::new();
+        window.set_child(Some(&panel));
+        window.present();
+        settle();
+        let texture = gdk::MemoryTexture::new(2, 2, gdk::MemoryFormat::R8g8b8a8, &glib::Bytes::from_owned(vec![255u8; 16]), 8);
+        let image = fixture.session.add_image("logo.png", "source", &texture.save_to_png_bytes(), 2, 2).unwrap();
+        assert!(fixture.session.send("Go"));
+        assert!(fixture.session.steer_with("look at this", std::slice::from_ref(&image)));
+        // Before the turn has had any chance to take it.
+        fixture.session.take_back();
+        settle();
+        let input = shown::<gtk::TextView>(&panel).into_iter().find(|view| view.is_editable()).unwrap();
+        let buffer = input.buffer();
+        assert_eq!(buffer.text(&buffer.start_iter(), &buffer.end_iter(), false), "look at this", "without the id");
+        assert_eq!(shown::<gtk::Picture>(&panel).len(), 1, "the image is on the message again");
+        fixture.session.stop();
         window.destroy();
     }
 

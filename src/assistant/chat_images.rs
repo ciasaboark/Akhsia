@@ -152,7 +152,7 @@ pub(crate) fn shown_text(text: &str, images: &[ChatImage]) -> String {
     shown
 }
 
-/// The message as the model is given it: the text, then the id of each image, which is how the model looks at it. The
+/// The message as the model is given it: the text, then the id of each image. The images themselves follow the text. The
 /// model is not asked to put the images into a report; that happens only when the user asks for it.
 pub(crate) fn model_text(text: &str, images: &[ChatImage]) -> String {
     if images.is_empty() {
@@ -162,9 +162,10 @@ pub(crate) fn model_text(text: &str, images: &[ChatImage]) -> String {
     if !message.is_empty() {
         message.push_str("\n\n");
     }
-    message.push_str("The user attached these images to the message. Look at one with view_attached_image. Do not add an image to a report unless the user asks for it:\n");
+    message.push_str("The user attached these images to the message, and they follow it in this order. If you cannot see one, say so and do not describe it. To see one again later, use view_attached_image. Do not add an image to a report unless the user asks for it:\n");
     for image in images {
-        message.push_str(&format!("- \"{}\" (attachment_id {}, {}x{})\n", image.name, image.id, image.width, image.height));
+        message.push_str(&akhsia_ai::model::picture_line(&image.name, &image.id, image.width, image.height));
+        message.push('\n');
     }
     message.trim_end().to_owned()
 }

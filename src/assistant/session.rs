@@ -14,9 +14,9 @@ use akhsia_ai::agent::{
 use akhsia_ai::compaction::Compacted;
 use akhsia_ai::error::ProviderError;
 use akhsia_ai::limits::{TokenLimits, TokenTotals};
-use akhsia_ai::model::{Message, ToolCall, Usage};
+use akhsia_ai::model::{Message, Picture, ToolCall, Usage};
 use akhsia_ai::redact::redact;
-use akhsia_ai::steering::Steering;
+use akhsia_ai::steering::{Steering, Written};
 use akhsia_ai::tools::UsageKind;
 use async_trait::async_trait;
 use relm4::gtk::glib;
@@ -47,7 +47,7 @@ pub(crate) enum Update {
     /// The message waiting to be sent to a running turn changed.
     Steering,
     /// A written message that will not be sent, to be put back where it can be written on.
-    Unsent(String),
+    Unsent { words: String, images: Vec<ChatImage> },
     /// What is chosen, or can be chosen, changed.
     Selection,
 }
@@ -136,7 +136,7 @@ struct Running {
     /// Looked at where a call is carried out, so that none starts after the turn was stopped.
     cancelled: Cancelled,
     /// A message the turn was interrupted for, to be sent as soon as it has ended.
-    send_after: Option<String>,
+    send_after: Option<Written>,
     /// What the user writes while the turn runs.
     steering: Steering,
     activity: Activity,
@@ -630,8 +630,8 @@ impl ChatSession {
         let waiting = {
             let mut state = self.state.borrow_mut();
             let Some(running) = state.running.as_mut().filter(|running| !running.stopped) else { return false };
-            let Some(text) = running.steering.take() else { return false };
-            running.send_after = Some(text);
+            let Some(written) = running.steering.take() else { return false };
+            running.send_after = Some(written);
             running.stopped = true;
             running.canceller.cancel();
             running.approval.take()
@@ -683,11 +683,18 @@ impl ChatSession {
         }
     }
 
-    /// Writes to the running turn. The message waits until the turn can take it, and meanwhile nothing more of what
-    /// the model has asked for is started: a request on screen is withdrawn. Returns whether it was taken.
-    /// Adds a message with images to the running turn, as [`ChatSession::steer`] does.
-    pub(crate) fn steer_with(&self, text: &str, images: &[ChatImage]) -> bool {
-        self.steer(&model_text(text.trim(), images))
+    /// A message as it goes to the model, with the pictures of its images.
+    fn written(&self, text: &str, images: &[ChatImage]) -> Written {
+        let text = text.trim();
+        // A picture that is gone is still named in the text, and the model is told to say when it cannot see one.
+        let pictures = images.iter().filter_map(|image| Some(Picture { id: image.id.clone(), png: self.service.images().png(&image.id).ok()? })).collect();
+        Written { words: text.to_owned(), shown: shown_text(text, images), text: model_text(text, images), pictures }
+    }
+
+    /// Hands a message that was not sent back, to be written on.
+    fn hand_back(&self, written: Written) {
+        let images = written.pictures.iter().filter_map(|picture| self.service.images().info(&picture.id).ok()).collect();
+        self.tell(Update::Unsent { words: written.words, images });
     }
 
     /// Writes a note in the chat that is not from the assistant or the user, such as a warning.
@@ -700,15 +707,22 @@ impl ChatSession {
         self.state.borrow().conversation.clone()
     }
 
+    #[cfg(test)]
     pub(crate) fn steer(&self, text: &str) -> bool {
-        let text = text.trim();
-        if text.is_empty() || !self.service.preferences().enabled {
+        self.steer_with(text, &[])
+    }
+
+    /// Writes to the running turn. The message waits until the turn can take it, and meanwhile nothing more of what
+    /// the model has asked for is started: a request on screen is withdrawn. Returns whether it was taken.
+    pub(crate) fn steer_with(&self, text: &str, images: &[ChatImage]) -> bool {
+        if (text.trim().is_empty() && images.is_empty()) || !self.service.preferences().enabled {
             return false;
         }
+        let written = self.written(text, images);
         let waiting = {
             let mut state = self.state.borrow_mut();
             let Some(running) = state.running.as_mut().filter(|running| !running.stopped) else { return false };
-            running.steering.add(text);
+            running.steering.add(written);
             running.approval.take()
         };
         if let Some((call_id, reply)) = waiting {
@@ -723,9 +737,9 @@ impl ChatSession {
         true
     }
 
-    /// The message that has yet to reach the running turn.
+    /// The message that has yet to reach the running turn, as the user is shown it.
     pub(crate) fn queued(&self) -> Option<String> {
-        self.state.borrow().running.as_ref().and_then(|running| running.send_after.clone().or_else(|| running.steering.waiting()))
+        self.state.borrow().running.as_ref().and_then(|running| running.send_after.as_ref().map(|written| written.shown.clone()).or_else(|| running.steering.waiting()))
     }
 
     fn steering_waits(&self) -> bool {
@@ -734,10 +748,10 @@ impl ChatSession {
 
     /// Takes the waiting message back, if the turn has not had it, and hands it to be written on.
     pub(crate) fn take_back(&self) {
-        let text = self.state.borrow_mut().running.as_mut().and_then(|running| running.send_after.take().or_else(|| running.steering.take()));
-        if let Some(text) = text {
+        let written = self.state.borrow_mut().running.as_mut().and_then(|running| running.send_after.take().or_else(|| running.steering.take()));
+        if let Some(written) = written {
             self.tell(Update::Steering);
-            self.tell(Update::Unsent(text));
+            self.hand_back(written);
         }
     }
 
@@ -754,8 +768,11 @@ impl ChatSession {
 
     /// Sends a message with the images the user attached to it, and runs the turn it starts. Returns whether it was sent.
     pub(crate) fn send_with(&self, text: &str, images: &[ChatImage]) -> bool {
-        let text = text.trim();
-        if (text.is_empty() && images.is_empty()) || self.is_running() || self.state.borrow().compacting || !self.state.borrow().shown {
+        !(text.trim().is_empty() && images.is_empty()) && self.send_written(&self.written(text, images))
+    }
+
+    fn send_written(&self, written: &Written) -> bool {
+        if self.is_running() || self.state.borrow().compacting || !self.state.borrow().shown {
             return false;
         }
         let preferences = self.service.preferences();
@@ -811,7 +828,7 @@ impl ChatSession {
             });
             state.generation
         };
-        let shown = shown_text(text, images);
+        let shown = written.shown.clone();
         self.show(|transcript| {
             transcript.begin_turn();
             transcript.push(Item::User(shown.clone()))
@@ -846,7 +863,7 @@ impl ChatSession {
         let switches = preferences.tools;
         let access = self.service.access();
         let context = self.toolbox.app_context();
-        let (session, text, runtime) = (self.clone(), model_text(text, images), self.service.runtime().clone());
+        let (session, text, pictures, runtime) = (self.clone(), written.text.clone(), written.pictures.clone(), self.service.runtime().clone());
         let turn = move |mut history: Vec<Message>| async move {
             let end = match access.provider(job.stored.connection.clone()).await {
                 Ok(provider) => match job.settings(provider.as_ref()).await {
@@ -885,7 +902,7 @@ impl ChatSession {
             };
             let history = {
                 let mut state = session.state.borrow_mut();
-                state.history.push(Message::user(message));
+                state.history.push(Message::user_with(message, pictures));
                 state.history.clone()
             };
             runtime.spawn(turn(history));
@@ -1506,6 +1523,10 @@ impl ChatSession {
                 self.show(|transcript| transcript.push(Item::User(text)));
                 self.tell(Update::Steering);
             }
+            Event::PicturesRefused(error) => {
+                log::warn!("The AI provider did not accept a picture, so the request was sent without it: {}", error.short_message());
+                self.audit("error", "", "picture_refused", &error.full_message());
+            }
             Event::Warning(text) => self.notice(NoticeKind::Warning, text),
             Event::Compacted(outcome) => self.notice(
                 NoticeKind::Information,
@@ -1583,10 +1604,10 @@ impl ChatSession {
         self.state.borrow_mut().transcript.end_turn();
         self.tell(Update::Activity);
         self.tell(Update::Steering);
-        if let Some(text) = unsent
-            && !(resend && self.send(&text))
+        if let Some(written) = unsent
+            && !(resend && self.send_written(&written))
         {
-            self.tell(Update::Unsent(text));
+            self.hand_back(written);
         }
     }
 }

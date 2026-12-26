@@ -1,7 +1,7 @@
 //! Keeping a long conversation within what the model can read: older turns are summarized, or dropped when that
 //! fails. Turns are only ever cut at the user's own messages, so that tool calls stay with their results.
 
-use crate::model::{Block, Message, Role, Usage};
+use crate::model::{Block, Message, Role, Usage, picture_lines};
 use crate::provider::{Provider, Request};
 
 /// The context assumed for a model whose provider does not say how much it can read.
@@ -12,6 +12,19 @@ const FULL_PERCENT: u64 = 70;
 
 /// How many of the latest turns are always kept as they are.
 const KEPT_TURNS: usize = 2;
+
+/// How many of the pictures the user attached stay in the conversation. The latest message with pictures keeps all of its
+/// own. A new one is what makes the older ones go, so that the conversation, which providers cache, is otherwise left as
+/// it is.
+const KEPT_PICTURES: usize = 4;
+
+/// How many of the pictures in the removed part of a conversation are still named, the latest ones.
+const NAMED_PICTURES: usize = 20;
+
+const PICTURES_HEADING: &str = "Images the user attached in that part. To see one again, use view_attached_image:";
+
+/// What a picture is counted as, in tokens.
+const PICTURE_TOKENS: u64 = 1_500;
 
 /// The longest part of one tool result that goes into the text to be summarized, in characters.
 const SUMMARY_RESULT_CHARS: usize = 400;
@@ -36,7 +49,8 @@ pub fn estimate(messages: &[Message]) -> u64 {
         .map(|block| match block {
             Block::Text { text } | Block::Thinking { text } => estimate_text(text),
             Block::ToolCall(call) => estimate_text(&call.input.to_string()) + 16,
-            Block::ToolResult(result) => estimate_text(&result.content) + result.images.len() as u64 * 1_500 + 16,
+            Block::ToolResult(result) => estimate_text(&result.content) + result.images.len() as u64 * PICTURE_TOKENS + 16,
+            Block::Picture(_) => PICTURE_TOKENS,
             Block::Opaque { data, .. } => estimate_text(&data.to_string()),
         })
         .sum()
@@ -53,6 +67,28 @@ pub fn strip_provider_data(messages: &mut Vec<Message>) {
         message.blocks.retain(|block| !matches!(block, Block::Opaque { .. } | Block::Thinking { .. }));
     }
     messages.retain(|message| !message.blocks.is_empty());
+}
+
+/// Puts a note in place of the older pictures the user attached, once there are more than are kept.
+pub fn forget_old_pictures(messages: &mut Vec<Message>) {
+    let mut kept = 0;
+    let mut forgotten = false;
+    for message in messages.iter_mut().rev() {
+        let count = message.pictures().count();
+        if count == 0 {
+            continue;
+        }
+        if kept == 0 || (!forgotten && kept + count <= KEPT_PICTURES) {
+            kept += count;
+            continue;
+        }
+        forgotten = true;
+        message.replace_pictures(|picture| format!("\n(The picture {} is no longer shown here, to save space. If you need to see it again, use view_attached_image.)", picture.id));
+    }
+    if forgotten {
+        // Older thinking blocks are bound to the history they were written in.
+        strip_provider_data(messages);
+    }
 }
 
 /// Where the kept turns begin, if there is anything before them. Keeps `kept` turns, or fewer when that leaves
@@ -81,13 +117,29 @@ fn transcript(messages: &[Message]) -> String {
                     let start: String = result.content.chars().take(SUMMARY_RESULT_CHARS).collect();
                     format!("Result of {}: {start}", result.name)
                 }
-                Block::Thinking { .. } | Block::Opaque { .. } => continue,
+                Block::Picture(_) | Block::Thinking { .. } | Block::Opaque { .. } => continue,
             };
             text.push_str(&line);
             text.push('\n');
         }
     }
     text
+}
+
+/// The ids of the pictures in the part of a conversation that is removed, which a summary may well leave out.
+fn named_pictures(messages: &[Message]) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    for message in messages.iter().filter(|message| message.role == Role::User) {
+        for line in picture_lines(&message.text()) {
+            if !lines.iter().any(|known| known == line) {
+                lines.push(line.to_owned());
+            }
+        }
+    }
+    if lines.is_empty() {
+        return String::new();
+    }
+    format!("\n\n{PICTURES_HEADING}\n{}", lines[lines.len().saturating_sub(NAMED_PICTURES)..].join("\n"))
 }
 
 /// Replaces `messages[..cut]` by a note, in front of the first kept message.
@@ -163,6 +215,7 @@ async fn compact_keeping(
         }
         Err(_) => (DROPPED_NOTE.to_owned(), Compacted::Dropped, Usage::default()),
     };
+    let note = note + &named_pictures(&messages[..cut]);
     replace_before(messages, cut, note);
     Some((outcome, usage))
 }
@@ -191,6 +244,46 @@ mod tests {
                 [Message::user(format!("question {turn}")), Message::assistant(vec![Block::Text { text: format!("answer {turn}") }])]
             })
             .collect()
+    }
+
+    #[tokio::test]
+    async fn the_ids_of_pictures_outlive_the_messages_they_were_in() {
+        let provider = ScriptedProvider::new([Step::text("they asked things"), Step::Fail(ProviderError::protocol("no"))]);
+        let mut messages = turns(5);
+        let line = crate::model::picture_line("logo.png", "p1", 120, 40);
+        messages[0] = Message::user_with(format!("look\n{line}"), vec![crate::model::Picture { id: "p1".into(), png: vec![1] }]);
+        // Once with a summary, and again when the note itself is removed and no summary can be made.
+        for expected in [Compacted::Summarized, Compacted::Dropped] {
+            let (outcome, _) = compact(&provider, &request(), &mut messages).await.unwrap();
+            assert_eq!(outcome, expected);
+            assert_eq!(messages[0].text().matches(&line).count(), 1, "{}", messages[0].text());
+            assert_eq!(messages[0].pictures().count(), 0);
+            messages.extend(turns(2));
+        }
+    }
+
+    #[test]
+    fn a_new_picture_makes_the_oldest_ones_give_way() {
+        let with = |ids: &[&str]| Message::user_with("look", ids.iter().map(|id| crate::model::Picture { id: (*id).into(), png: vec![1] }).collect());
+        let ids = |messages: &[Message]| messages.iter().flat_map(Message::pictures).map(|picture| picture.id.clone()).collect::<Vec<_>>();
+        let mut messages = vec![with(&["a"]), with(&["b", "c"]), Message::user("and?"), with(&["d", "e"])];
+        messages.insert(1, Message::assistant(vec![Block::Opaque { origin: "o".into(), data: serde_json::json!([]) }, Block::Text { text: "ok".into() }]));
+        let before = messages[2..].to_vec();
+        forget_old_pictures(&mut messages);
+        assert_eq!(ids(&messages), ["b", "c", "d", "e"]);
+        assert!(messages[0].text().contains("The picture a is no longer shown here"), "{}", messages[0].text());
+        assert_eq!(messages[1].blocks.len(), 1, "what is bound to the old history goes");
+        assert_eq!(messages[2..], before);
+        let settled = messages.clone();
+        forget_old_pictures(&mut messages);
+        assert_eq!(messages, settled, "nothing more changes until there is a new picture");
+        // An older message does not slip in behind one that had to go, and the latest message keeps all of its own.
+        let mut messages = vec![with(&["a"]), with(&["b", "c"]), with(&["1", "2", "3"])];
+        forget_old_pictures(&mut messages);
+        assert_eq!(ids(&messages), ["1", "2", "3"]);
+        let mut messages = vec![with(&["a"]), with(&["1", "2", "3", "4", "5"])];
+        forget_old_pictures(&mut messages);
+        assert_eq!(ids(&messages), ["1", "2", "3", "4", "5"]);
     }
 
     #[tokio::test]

@@ -94,6 +94,11 @@ fn size_in(value: &Value) -> Option<u64> {
     }
 }
 
+fn picture(png: &[u8]) -> Value {
+    let data = base64::engine::general_purpose::STANDARD.encode(png);
+    json!({"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{data}")}})
+}
+
 /// The pictures of the tool results in a message, each under a line saying which call it belongs to.
 fn pictures(blocks: &[Block]) -> Vec<Value> {
     let mut parts = Vec::new();
@@ -108,10 +113,7 @@ fn pictures(blocks: &[Block]) -> Vec<Value> {
             result.name, result.call_id
         );
         parts.push(json!({"type": "text", "text": label}));
-        parts.extend(result.images.iter().map(|image| {
-            let data = base64::engine::general_purpose::STANDARD.encode(image);
-            json!({"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{data}")}})
-        }));
+        parts.extend(result.images.iter().map(|image| picture(image)));
     }
     parts
 }
@@ -136,10 +138,12 @@ fn messages(request: &Request) -> Vec<Value> {
             continue;
         }
         if message.role == Role::User {
-            if !parts.is_empty() {
+            let attached: Vec<Value> = message.pictures().map(|attached| picture(&attached.png)).collect();
+            if !parts.is_empty() || !attached.is_empty() {
                 if !text.is_empty() {
                     parts.push(json!({"type": "text", "text": text}));
                 }
+                parts.extend(attached);
                 messages.push(json!({"role": "user", "content": parts}));
             } else if !text.is_empty() {
                 messages.push(json!({"role": "user", "content": text}));
@@ -343,6 +347,12 @@ mod tests {
     use crate::model::{Message, ToolResult};
     use crate::provider::ToolDefinition;
     use crate::providers::fake_server::{Answer, FakeServer};
+
+    #[test]
+    fn a_picture_the_user_attached_follows_the_text_of_the_message() {
+        let message = Message::user_with("what is this?", vec![crate::model::Picture { id: "p1".into(), png: vec![1, 2, 3] }]);
+        assert_eq!(messages(&request(vec![message]))[1], json!({"role": "user", "content": [{"type": "text", "text": "what is this?"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,AQID"}}]}));
+    }
 
     fn request(messages: Vec<Message>) -> Request {
         Request {

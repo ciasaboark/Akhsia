@@ -414,6 +414,41 @@ fn an_attached_image_is_named_to_the_user_given_to_the_model_by_id_and_deleted_w
 }
 
 #[test]
+fn an_attached_image_goes_to_the_model_with_the_message_and_comes_back_when_it_is_not_sent() {
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\nbytes";
+    let fixture = Fixture::scripted(glib::MainContext::new(), vec![Step::text("A logo")]);
+    let image = fixture.within(|session| session.add_image("logo.png", "original", PNG, 2, 3)).unwrap();
+    fixture.within(|session| assert!(session.send_with("what is this?", std::slice::from_ref(&image))));
+    fixture.rest();
+    {
+        let state = fixture.session.state.borrow();
+        let message = &state.history[0];
+        assert_eq!(message.pictures().map(|picture| (picture.id.as_str(), picture.png.as_slice())).collect::<Vec<_>>(), [(image.id.as_str(), PNG)]);
+        assert!(message.text().contains(&image.id), "the id is given too");
+    }
+
+    let fixture = Fixture::new(vec![retitle(1, "A")]);
+    let back = Rc::new(RefCell::new(Vec::new()));
+    fixture.session.set_listener({
+        let back = back.clone();
+        move |update| {
+            if let Update::Unsent { words, images } = update {
+                back.borrow_mut().push((words.clone(), images.clone()));
+            }
+        }
+    });
+    let image = fixture.within(|session| session.add_image("logo.png", "original", PNG, 2, 3)).unwrap();
+    fixture.within(|session| {
+        assert!(session.send("Go"));
+        assert!(session.steer_with("and this", std::slice::from_ref(&image)));
+        assert_eq!(session.queued().as_deref(), Some("and this\n[image: logo.png]"), "the user is not shown ids");
+        session.stop();
+    });
+    fixture.wait_until(|session| !session.is_running());
+    assert_eq!(*back.borrow(), [(String::from("and this"), vec![image])]);
+}
+
+#[test]
 fn a_message_that_was_not_sent_is_handed_back() {
     type End = fn(&ChatSession);
     let ways: [End; 3] = [ChatSession::stop, ChatSession::take_back, ChatSession::new_conversation];
@@ -423,8 +458,8 @@ fn a_message_that_was_not_sent_is_handed_back() {
         fixture.session.set_listener({
             let back = back.clone();
             move |update| {
-                if let Update::Unsent(text) = update {
-                    back.borrow_mut().push(text.clone());
+                if let Update::Unsent { words, .. } = update {
+                    back.borrow_mut().push(words.clone());
                 }
             }
         });
@@ -491,8 +526,8 @@ fn leaving_the_chat_revokes_everything_and_stops_the_turn() {
     fixture.session.set_listener({
         let back = back.clone();
         move |update| {
-            if let Update::Unsent(text) = update {
-                back.borrow_mut().push(text.clone());
+            if let Update::Unsent { words, .. } = update {
+                back.borrow_mut().push(words.clone());
             }
         }
     });
@@ -523,8 +558,8 @@ fn leaving_the_chat_revokes_everything_and_stops_the_turn() {
     fixture.session.set_listener({
         let back = back.clone();
         move |update| {
-            if let Update::Unsent(text) = update {
-                back.borrow_mut().push(text.clone());
+            if let Update::Unsent { words, .. } = update {
+                back.borrow_mut().push(words.clone());
             }
         }
     });
@@ -611,8 +646,8 @@ fn stopping_after_asking_to_send_now_cancels_the_message_too() {
     fixture.session.set_listener({
         let back = back.clone();
         move |update| {
-            if let Update::Unsent(text) = update {
-                back.borrow_mut().push(text.clone());
+            if let Update::Unsent { words, .. } = update {
+                back.borrow_mut().push(words.clone());
             }
         }
     });
@@ -1003,4 +1038,19 @@ fn only_the_settings_that_were_shown_are_read_without_asking() {
     fixture.asked_for(Gate::ReadSettings, Reply::AllowAndRemember);
     assert_eq!(fixture.ask(), Seen::Through("Read settings"));
     fixture.asked_for(Gate::ReadSettings, Reply::Deny);
+}
+
+#[test]
+fn a_refused_picture_is_recorded_and_the_chat_shows_only_the_answer() {
+    use akhsia_ai::error::{ErrorKind, ProviderError};
+    let refusal = ProviderError::new(ErrorKind::ServiceDown, "image input is not supported", &[]);
+    let fixture = Fixture::scripted(glib::MainContext::new(), vec![Step::Fail(refusal), Step::text("I cannot see it")]);
+    let image = fixture.within(|session| session.add_image("logo.png", "original", b"\x89PNG\r\n\x1a\nbytes", 2, 3)).unwrap();
+    fixture.within(|session| assert!(session.send_with("what is this?", std::slice::from_ref(&image))));
+    fixture.rest();
+    let items = fixture.items();
+    assert!(matches!(items.as_slice(), [Item::User(_), Item::Response(text)] if text == "I cannot see it"), "{items:?}");
+    let database = fixture.session.service().database();
+    let records = fixture.session.service().block(async { database.lock().await.ai_audit(&AuditFilter { limit: 200, ..AuditFilter::default() }).await }).unwrap();
+    assert!(records.iter().any(|record| record.status == "picture_refused" && record.content.contains("image input is not supported")));
 }
