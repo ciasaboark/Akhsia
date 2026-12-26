@@ -829,8 +829,8 @@ mod tests {
         settle(600);
         assert_eq!(*passed.borrow(), ["f"]);
         let down = scroller.vadjustment();
-        // A page that fits has 20 pixels more space below it than it needs to be in the middle.
-        assert_eq!((down.upper() - down.page_size() - down.value()).round(), 20.0, "the last page is in the middle");
+        // A page that fits has 34 pixels more space below it than it needs to be in the middle.
+        assert_eq!((down.upper() - down.page_size() - down.value()).round(), 34.0, "the last page is in the middle");
         // Another one is chosen while the view is still on its way.
         selector.set_selected(1);
         settle(100);
@@ -866,12 +866,55 @@ mod tests {
         let (window, scroller, selector) = shown(7109, &["a", "b", "c"]);
         assert_eq!(chosen(&selector), "c");
         let down = scroller.vadjustment();
-        // A page that fits has 20 pixels more space below it than it needs to be in the middle.
-        assert_eq!((down.upper() - down.page_size() - down.value()).round(), 20.0, "the last page is in the middle");
+        // A page that fits has 34 pixels more space below it than it needs to be in the middle.
+        assert_eq!((down.upper() - down.page_size() - down.value()).round(), 34.0, "the last page is in the middle");
         // The window changes size: the page still fits, and is still the one shown.
         window.set_default_size(1300, 900);
         settle(500);
         assert_eq!(chosen(&selector), "c");
+        window.destroy();
+    }
+
+    #[relm4::gtk::test]
+    fn a_fitted_page_fills_a_large_window_except_for_its_heading() {
+        fn fit_button(widget: &relm4::gtk::Widget) -> Option<relm4::gtk::ToggleButton> {
+            if widget.tooltip_text().is_some_and(|text| text == "Zoom to fit the whole page") {
+                return widget.clone().downcast().ok();
+            }
+            let mut child = widget.first_child();
+            while let Some(current) = child {
+                if let Some(found) = fit_button(&current) {
+                    return Some(found);
+                }
+                child = current.next_sibling();
+            }
+            None
+        }
+        let window = relm4::gtk::Window::builder().default_width(1500).default_height(950).build();
+        let mut layout = layout_of(&["a", "b", "c"], None);
+        let mut landscape = layout.page_setup.clone();
+        landscape.orientation = crate::state::PageOrientationV1::Landscape;
+        layout.page_definitions[1].setup = Some(landscape);
+        let (view, selector) = built(7111, &layout);
+        window.set_child(Some(&view));
+        window.present();
+        settle(500);
+        let scroller = page_scroller(&view).unwrap();
+        let fitted = |width: f64, height: f64| {
+            ((f64::from(scroller.width()) - 76.0) / width).min((f64::from(scroller.height()) - 76.0) / height)
+        };
+        // The canvas has two upright pages and one on its side, the space between them, and the margins above and below.
+        let zoom = || (scroller.vadjustment().upper() - 72.0 * 2.0 - 84.0 * 2.0) / (792.0 * 2.0 + 612.0);
+        assert!((zoom() - fitted(612.0, 792.0)).abs() < 0.01, "{}", zoom());
+        // The zoom stays when another page set is chosen, and the button fits that one although it is on already.
+        selector.set_selected(1);
+        settle(500);
+        assert!((zoom() - fitted(612.0, 792.0)).abs() < 0.01, "{}", zoom());
+        let button = fit_button(&view).unwrap();
+        button.emit_clicked();
+        settle(200);
+        assert!(button.is_active() && chosen(&selector) == "b");
+        assert!((zoom() - fitted(792.0, 612.0)).abs() < 0.01, "{}", zoom());
         window.destroy();
     }
 }

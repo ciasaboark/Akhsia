@@ -32,7 +32,7 @@ The buttons in the toolbar change the size of the pages.
 | --- | --- |
 | **Zoom out** and **Zoom in** | Change the size one step at a time. |
 | **Zoom to the original size** | Shows the pages at 100%. |
-| **Zoom to fit the available width** | Sizes the pages of the active page set to the window, and keeps them that way as the window changes size. This is how the viewer starts. Scrolling to a page set with pages of another size does not change the zoom. |
+| **Zoom to fit the whole page** | Makes the pages of the active page set as large as they can be with a whole page in view, and keeps them that way as the window changes size. This is how the viewer starts. Scrolling to a page set with pages of another size does not change the zoom. |
 | **Enter a zoom level** | Opens a small prompt where you type a percentage and select **Apply**. |
 
 The zoom can be anything from 25% to 500%. The button that matches the way you chose the zoom is shown as pressed. When you zoom in

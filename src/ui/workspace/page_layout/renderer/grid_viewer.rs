@@ -1,6 +1,6 @@
 //! Page-set viewer: the rendered pages of every page set in one zoomable, continuous list with a minimap.
 //!
-//! One page is centered with slivers of its neighbors visible. The user can
+//! One page is centered with an edge of its neighbors visible. The user can
 //! scroll smoothly, jump page to page with the arrow keys, zoom, and click the
 //! minimap to move around. The active page set is the one with the page nearest
 //! the middle of the view. `page_stack` works out where the pages go.
@@ -923,7 +923,7 @@ impl Viewer {
         }
     }
 
-    /// Chooses the zoom at which one page of the active page set fits with neighbor slivers showing.
+    /// Chooses the zoom at which one page of the active page set fits in the viewport.
     fn fit_zoom(&self) -> f64 {
         let state = self.state.borrow();
         let Some(pages) = &state.pages else { return 1.0 };
@@ -935,12 +935,11 @@ impl Viewer {
                 .min(height / page_height)
                 .clamp(MIN_ZOOM, 4.0);
         }
-        // Leave room for a sliver of the neighbors on every side.
-        let width = f64::from(self.scroller.width()).max(400.0) - (PAGE_GAP_PX + 40.0) * 2.0;
-        let height = f64::from(self.scroller.height()).max(300.0) - (PAGE_GAP_PX + 24.0) * 2.0;
-        (width / page_width)
-            .min(height / page_height)
-            .clamp(MIN_ZOOM, 1.5)
+        // Leave room for the page set's heading above the page, and as much on the other sides, where it shows an edge
+        // of the pages beside and below.
+        let width = f64::from(self.scroller.width()).max(400.0) - HEADING_PX * 2.0;
+        let height = f64::from(self.scroller.height()).max(300.0) - HEADING_PX * 2.0;
+        (width / page_width).min(height / page_height).clamp(MIN_ZOOM, MAX_ZOOM)
     }
 
     /// Re-fits the focused page to the viewport and centers it.
@@ -1633,6 +1632,7 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
                 Rc::new(move || target.borrow().upgrade().map_or(100.0, |viewer| viewer.state.borrow().zoom * 100.0))
             },
             range: (MIN_ZOOM * 100.0, MAX_ZOOM * 100.0),
+            fit_tooltip: "Zoom to fit the whole page",
         },
         ZoomMode::Fit,
     );

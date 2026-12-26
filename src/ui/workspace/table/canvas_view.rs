@@ -127,6 +127,7 @@ pub(crate) fn build_toolbar(report_title: &str) -> gtk::Box {
             showing_view().map_or(zoom_state().factor * 100.0, |view| view.state.borrow().layout.zoom() * 100.0)
         }),
         range: (MIN_ZOOM * 100.0, MAX_ZOOM * 100.0),
+        fit_tooltip: "Zoom to fit the available width",
     };
     let bar = ZoomBar::new(actions, zoom_state().mode);
     toolbar.append(bar.widget());
