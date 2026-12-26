@@ -35,6 +35,8 @@ pub(crate) struct ZoomActions {
     pub(crate) current_percent: Rc<dyn Fn() -> f64>,
     /// The lowest and highest percentage the popover accepts.
     pub(crate) range: (f64, f64),
+    /// What the fit button does here, for its tooltip.
+    pub(crate) fit_tooltip: &'static str,
 }
 
 /// The zoom controls as one widget.
@@ -70,7 +72,7 @@ impl ZoomBar {
         actual.set_tooltip_text(Some("Zoom to the original size"));
         let fit = gtk::ToggleButton::new();
         fit.set_icon_name("zoom-fit-symbolic");
-        fit.set_tooltip_text(Some("Zoom to fit the available width"));
+        fit.set_tooltip_text(Some(actions.fit_tooltip));
         let custom = gtk::ToggleButton::new();
         custom.set_icon_name("zoom-custom-symbolic");
         custom.set_tooltip_text(Some("Enter a zoom level"));
@@ -171,12 +173,12 @@ impl ZoomBar {
                 if bar.syncing.get() {
                     return;
                 }
-                if button.is_active() {
-                    action();
-                } else {
-                    // Clicking the one that is on does not turn it off; another choice does.
+                if !button.is_active() {
+                    // Clicking the one that is on does not turn it off; another choice does. It is applied again, as
+                    // what is in view may have another size than what was fitted before.
                     bar.set_mode(bar.mode.get());
                 }
+                action();
             });
         }
         bar

@@ -40,6 +40,11 @@ What has changed in each version of Akhsia.
 - You can now keep working in the template editor while a template is being saved.
 - Fixed a bug where the window could freeze while the AI assistant was used and the application was busy, for example with a scheduled report.
 - The AI assistant's audit log, list of changes and connection settings now say when they could not be read, with a button to try again. They used to look empty.
+- The page set view now shows all of a report's page sets in one continuous list. The drop-down follows the page set you are looking at, and Page Up and Page Down go on into the next page set.
+- The page minimap now shows the whole report, with a line between page sets.
+- Page numbers in the page set view's status line now count through the whole report, as they do when printing.
+- Zooming to fit in the page set view now makes a page as large as the window allows. It used to stop at 150% and leave a lot of space around the page.
+- Fixed a bug where the page set view could jump back to the first page when you clicked it.
 
 ## 1.0.2
 

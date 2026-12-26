@@ -761,8 +761,8 @@ mod tests {
         show(7105, &layout);
         let (scroller, _) = show(7105, &layout_of(&["new", "a", "b", "c"], None));
         settle(600);
-        assert_eq!(at(&scroller), (310.0, 520.0));
         assert_eq!(renderer::grid_viewer::current_place().unwrap(), before);
+        assert!(at(&scroller).0 == 310.0 && at(&scroller).1 > 1500.0, "the new page set is above: {:?}", at(&scroller));
 
         // The page set is deleted: the next one starts as usual, fitted to the window.
         let (_, selector) = show(7105, &layout_of(&["new", "b", "c"], None));
@@ -774,6 +774,147 @@ mod tests {
         show(7105, &layout_of(&["b", "c"], None));
         settle(600);
         assert_eq!(renderer::grid_viewer::current_place().unwrap(), fitted);
+        window.destroy();
+    }
+
+    /// Shows a report's view in a window of its own, and lets it settle.
+    fn shown(report_id: u64, ids: &[&str]) -> (relm4::gtk::Window, relm4::gtk::ScrolledWindow, relm4::gtk::DropDown) {
+        let window = relm4::gtk::Window::builder().default_width(900).default_height(700).build();
+        let (view, selector) = built(report_id, &layout_of(ids, None));
+        window.set_child(Some(&view));
+        window.present();
+        settle(500);
+        (window, page_scroller(&view).unwrap(), selector)
+    }
+
+    #[relm4::gtk::test]
+    fn scrolling_changes_the_active_page_set_to_the_one_in_the_middle() {
+        let (window, scroller, selector) = shown(7106, &["a", "b", "c", "d"]);
+        assert_eq!(chosen(&selector), "a");
+        let down = scroller.vadjustment();
+        let end = down.upper() - down.page_size();
+        assert!(end > down.page_size() * 2.0, "all page sets are in one list");
+        let mut seen = vec![chosen(&selector)];
+        for step in 1..=100 {
+            down.set_value(end * f64::from(step) / 100.0);
+            seen.push(chosen(&selector));
+        }
+        seen.dedup();
+        assert_eq!(seen, ["a", "b", "c", "d"]);
+        assert_eq!(layout_adapter::shown_page_set(7106, &["a", "b", "c", "d"]).as_deref(), Some("d"));
+        window.destroy();
+    }
+
+    #[relm4::gtk::test]
+    fn the_pages_stay_where_they_are_when_they_take_the_keyboard() {
+        let (window, scroller, selector) = shown(7110, &["a", "b", "c"]);
+        selector.grab_focus();
+        scroller.vadjustment().set_value(900.0);
+        settle(50);
+        let pages = scroller.child().and_then(|viewport| viewport.first_child()).unwrap();
+        assert!(pages.grab_focus());
+        settle(100);
+        assert_eq!(scroller.vadjustment().value(), 900.0);
+        window.destroy();
+    }
+
+    #[relm4::gtk::test]
+    fn choosing_a_page_set_scrolls_to_it_without_passing_through_the_others() {
+        let (window, scroller, selector) = shown(7107, &["a", "b", "c", "d", "e", "f"]);
+        let zoom = renderer::grid_viewer::current_place().unwrap();
+        let passed = Rc::new(RefCell::new(Vec::new()));
+        let record = passed.clone();
+        selector.connect_selected_notify(move |selector| record.borrow_mut().push(chosen(selector)));
+        selector.set_selected(5);
+        settle(600);
+        assert_eq!(*passed.borrow(), ["f"]);
+        let down = scroller.vadjustment();
+        // A page that fits has 34 pixels more space below it than it needs to be in the middle.
+        assert_eq!((down.upper() - down.page_size() - down.value()).round(), 34.0, "the last page is in the middle");
+        // Another one is chosen while the view is still on its way.
+        selector.set_selected(1);
+        settle(100);
+        selector.set_selected(3);
+        settle(600);
+        assert_eq!(*passed.borrow(), ["f", "b", "d"]);
+        let place = renderer::grid_viewer::current_place().unwrap();
+        // The same zoom, with the page in the middle.
+        selector.set_selected(0);
+        settle(600);
+        assert_eq!(renderer::grid_viewer::current_place().unwrap(), zoom);
+        assert_ne!(place, zoom);
+        window.destroy();
+    }
+
+    #[relm4::gtk::test]
+    fn one_page_at_a_time_also_goes_through_all_page_sets() {
+        let (window, _, selector) = shown(7108, &["a", "b", "c"]);
+        renderer::grid_viewer::set_view_options(|options| options.single = true);
+        selector.set_selected(2);
+        settle(400);
+        assert_eq!(chosen(&selector), "c");
+        // Back in the list, it is still at the same page.
+        renderer::grid_viewer::set_view_options(|options| options.single = false);
+        settle(400);
+        assert_eq!(chosen(&selector), "c");
+        window.destroy();
+    }
+
+    #[relm4::gtk::test]
+    fn a_view_opens_at_the_page_set_viewed_last() {
+        layout_adapter::set_shown_page_set(7109, "c", vec!["a".into(), "b".into(), "c".into()]);
+        let (window, scroller, selector) = shown(7109, &["a", "b", "c"]);
+        assert_eq!(chosen(&selector), "c");
+        let down = scroller.vadjustment();
+        // A page that fits has 34 pixels more space below it than it needs to be in the middle.
+        assert_eq!((down.upper() - down.page_size() - down.value()).round(), 34.0, "the last page is in the middle");
+        // The window changes size: the page still fits, and is still the one shown.
+        window.set_default_size(1300, 900);
+        settle(500);
+        assert_eq!(chosen(&selector), "c");
+        window.destroy();
+    }
+
+    #[relm4::gtk::test]
+    fn a_fitted_page_fills_a_large_window_except_for_its_heading() {
+        fn fit_button(widget: &relm4::gtk::Widget) -> Option<relm4::gtk::ToggleButton> {
+            if widget.tooltip_text().is_some_and(|text| text == "Zoom to fit the whole page") {
+                return widget.clone().downcast().ok();
+            }
+            let mut child = widget.first_child();
+            while let Some(current) = child {
+                if let Some(found) = fit_button(&current) {
+                    return Some(found);
+                }
+                child = current.next_sibling();
+            }
+            None
+        }
+        let window = relm4::gtk::Window::builder().default_width(1500).default_height(950).build();
+        let mut layout = layout_of(&["a", "b", "c"], None);
+        let mut landscape = layout.page_setup.clone();
+        landscape.orientation = crate::state::PageOrientationV1::Landscape;
+        layout.page_definitions[1].setup = Some(landscape);
+        let (view, selector) = built(7111, &layout);
+        window.set_child(Some(&view));
+        window.present();
+        settle(500);
+        let scroller = page_scroller(&view).unwrap();
+        let fitted = |width: f64, height: f64| {
+            ((f64::from(scroller.width()) - 76.0) / width).min((f64::from(scroller.height()) - 76.0) / height)
+        };
+        // The canvas has two upright pages and one on its side, the space between them, and the margins above and below.
+        let zoom = || (scroller.vadjustment().upper() - 72.0 * 2.0 - 84.0 * 2.0) / (792.0 * 2.0 + 612.0);
+        assert!((zoom() - fitted(612.0, 792.0)).abs() < 0.01, "{}", zoom());
+        // The zoom stays when another page set is chosen, and the button fits that one although it is on already.
+        selector.set_selected(1);
+        settle(500);
+        assert!((zoom() - fitted(612.0, 792.0)).abs() < 0.01, "{}", zoom());
+        let button = fit_button(&view).unwrap();
+        button.emit_clicked();
+        settle(200);
+        assert!(button.is_active() && chosen(&selector) == "b");
+        assert!((zoom() - fitted(792.0, 612.0)).abs() < 0.01, "{}", zoom());
         window.destroy();
     }
 }
