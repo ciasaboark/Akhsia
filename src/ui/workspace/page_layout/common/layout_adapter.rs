@@ -142,6 +142,15 @@ pub(crate) fn plan_queries_for_page_set(page_set: &PageSetSummary) -> (Vec<Strin
     )
 }
 
+/// Like [`plan_queries_for_page_set`], for one render plan that has several page sets.
+pub(crate) fn plan_queries_for_page_sets(page_sets: &[PageSetSummary]) -> (Vec<String>, Vec<Option<Rc<QueryResult>>>) {
+    let queries = available_queries();
+    if queries.is_empty() {
+        return page_sets.iter().map(|page_set| (query_key(page_set.query_uuid), page_set.query_result.clone().map(Rc::new))).unzip();
+    }
+    queries.iter().map(|query| (query_key(query.uuid), query.result.clone())).unzip()
+}
+
 /// Describes the data needed to synthesize one default page set for a query.
 #[derive(Clone, Debug)]
 pub(crate) struct DefaultQueryPageSetSpecV1 {
