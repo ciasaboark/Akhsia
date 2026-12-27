@@ -1,7 +1,8 @@
 //! Suggestions for the SQL editor. This knows neither the editor nor databases: it gets the SQL and the names that are
 //! known, and says what fits and which names it misses.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::fmt;
 use std::ops::Range;
 
 use scan::{Part, Place, Scan, Source};
@@ -48,6 +49,15 @@ pub(crate) struct SqlMetadata {
     pub(crate) databases: Vec<SqlDatabaseMetadata>,
     /// What the database puts around names that need it, when it says so.
     pub(crate) quote: Option<char>,
+    /// The columns of tables that were looked up as a query names them.
+    pub(crate) described: HashMap<Vec<SqlWrittenName>, Vec<String>>,
+}
+
+/// One part of a name as a query has it. Without quotes, the database decides about its case.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub(crate) struct SqlWrittenName {
+    pub(crate) name: String,
+    pub(crate) is_quoted: bool,
 }
 
 /// A table, by the names that the database gives.
@@ -61,18 +71,37 @@ pub(crate) struct SqlTableId {
 /// Names to read from a database.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum SqlNamesWanted {
-    /// The tables of the connection's own database, and which other databases there are.
+    /// The tables of the connection's own database.
     Overview,
+    /// Which other databases there are.
+    Databases,
     /// The tables of another database.
     Database(String),
     /// The columns of a table.
     Columns(SqlTableId),
+    /// The columns of a table that is not known, by the name that the query gives it.
+    Described(Vec<SqlWrittenName>),
+}
+
+/// What it is, to go on with "could not be loaded".
+impl fmt::Display for SqlNamesWanted {
+    fn fmt(&self, to: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let joined = |parts: &mut dyn Iterator<Item = &String>| parts.filter(|part| !part.is_empty()).cloned().collect::<Vec<_>>().join(".");
+        match self {
+            Self::Overview => write!(to, "table names"),
+            Self::Databases => write!(to, "the list of databases"),
+            Self::Database(name) => write!(to, "table names of {name}"),
+            Self::Columns(table) => write!(to, "field names of {}", joined(&mut [&table.database, &table.schema, &table.name].into_iter())),
+            Self::Described(name) => write!(to, "field names of {}", joined(&mut name.iter().map(|part| &part.name))),
+        }
+    }
 }
 
 /// What was read for one [`SqlNamesWanted`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum SqlNamesFound {
     Overview(SqlMetadata),
+    Databases(Vec<String>),
     Database(Vec<SqlSchemaMetadata>),
     Columns(Vec<String>),
 }
@@ -81,7 +110,16 @@ impl SqlMetadata {
     /// Adds what was read. What it belongs to may be gone by now, and then it is dropped.
     pub(crate) fn add(&mut self, wanted: &SqlNamesWanted, found: SqlNamesFound) {
         match (wanted, found) {
-            (_, SqlNamesFound::Overview(all)) => *self = all,
+            // What is read by itself stays.
+            (_, SqlNamesFound::Overview(all)) => {
+                *self = Self { databases: std::mem::take(&mut self.databases), described: std::mem::take(&mut self.described), ..all };
+            }
+            (_, SqlNamesFound::Databases(names)) => {
+                self.databases = names.into_iter().map(|name| SqlDatabaseMetadata { name, schemas: None }).collect();
+            }
+            (SqlNamesWanted::Described(name), SqlNamesFound::Columns(columns)) => {
+                self.described.insert(name.clone(), columns);
+            }
             (SqlNamesWanted::Database(name), SqlNamesFound::Database(schemas)) => {
                 if let Some(database) = self.databases.iter_mut().find(|database| database.name == *name) {
                     database.schemas = Some(schemas);
@@ -218,10 +256,25 @@ impl SqlCompletionRequest<'_> {
     fn names(&self, name: &[Part]) -> Vec<String> {
         name.iter()
             .flat_map(|part| match part {
-                Part::Name(name) => vec![name.clone()],
+                Part::Name(name, _) => vec![name.clone()],
                 Part::SelectedSchema => self.selected_schema.map(|schema| schema.split('.').map(str::to_owned).collect()).unwrap_or_default(),
             })
             .collect()
+    }
+
+    /// The table of `source` as the database is to be asked for it. Nothing while the schema is not chosen.
+    fn written(&self, source: &Source) -> Option<Vec<SqlWrittenName>> {
+        let mut parts = Vec::new();
+        for part in &source.name {
+            match part {
+                Part::Name(name, is_quoted) => parts.push(SqlWrittenName { name: name.clone(), is_quoted: *is_quoted }),
+                Part::SelectedSchema => parts.extend(self.selected_schema?.split('.').map(|name| {
+                    let is_quoted = !name.chars().all(scan::is_word_char);
+                    SqlWrittenName { name: name.to_owned(), is_quoted }
+                })),
+            }
+        }
+        (!parts.is_empty() && parts.iter().all(|part| !part.name.is_empty())).then_some(parts)
     }
 
     /// Returns completion items for one SQL editor cursor position.
@@ -244,7 +297,8 @@ impl SqlCompletionRequest<'_> {
 
     /// The names that are not known yet and that this SQL has a use for.
     pub(crate) fn names_needed(&self) -> Vec<SqlNamesWanted> {
-        let Some(metadata) = self.metadata else { return Vec::new() };
+        let nothing = SqlMetadata::default();
+        let metadata = self.metadata.unwrap_or(&nothing);
         let scan = self.scan();
         let mut needed = Vec::new();
         let mut add = |wanted| {
@@ -252,17 +306,28 @@ impl SqlCompletionRequest<'_> {
                 needed.push(wanted);
             }
         };
-        if source_at(&scan).is_none()
-            && let Some(database) = metadata.unread_database(&self.names(&scan.qualifier))
-        {
-            add(SqlNamesWanted::Database(database.to_owned()));
-        }
-        for source in scan.sources.iter().filter(|source| !is_cte(source, &scan)).take(MOST_SOURCES) {
-            let name = self.names(&source.name);
-            if let Some(database) = name.split_last().and_then(|(_, qualifier)| metadata.unread_database(qualifier)) {
+        if source_at(&scan).is_none() && !scan.qualifier.is_empty() {
+            let qualifier = self.names(&scan.qualifier);
+            if let Some(database) = metadata.unread_database(&qualifier) {
                 add(SqlNamesWanted::Database(database.to_owned()));
+            } else if scan.place == Place::Table && metadata.scope(&qualifier).is_empty() && qualifier.first().is_some_and(|name| metadata.database(name).is_none()) {
+                add(SqlNamesWanted::Databases);
             }
-            for (id, table) in metadata.tables_named(&name) {
+        }
+        // The one at the cursor comes first.
+        let at_cursor = source_at(&scan);
+        let others = scan.sources.iter().filter(|source| at_cursor.is_none_or(|at_cursor| !std::ptr::eq(at_cursor, *source)));
+        for source in at_cursor.into_iter().chain(others).filter(|source| !is_cte(source, &scan)).take(MOST_SOURCES) {
+            let written = self.written(source);
+            if written.as_ref().is_some_and(|written| metadata.described.contains_key(written)) {
+                continue;
+            }
+            let known = metadata.tables_named(&self.names(&source.name));
+            // While a table's name is being written, it is not one yet.
+            if known.is_empty() && scan.place == Place::Expression && let Some(written) = written {
+                add(SqlNamesWanted::Described(written));
+            }
+            for (id, table) in known {
                 if table.columns.is_none() {
                     add(SqlNamesWanted::Columns(id));
                 }
@@ -322,10 +387,12 @@ impl SqlCompletionRequest<'_> {
         if is_cte(source, scan) {
             return Vec::new();
         }
-        metadata
-            .tables_named(&self.names(&source.name))
+        let described = self.written(source).and_then(|written| metadata.described.get(&written));
+        let known = if described.is_some() { Vec::new() } else { metadata.tables_named(&self.names(&source.name)) };
+        described
             .into_iter()
-            .flat_map(|(_, table)| table.columns.iter().flatten())
+            .chain(known.into_iter().filter_map(|(_, table)| table.columns.as_ref()))
+            .flatten()
             .filter(|column| matches_prefix(column, &scan.prefix))
             .map(|column| writer.item(column, SqlCompletionKind::Column))
             .collect()
@@ -334,13 +401,13 @@ impl SqlCompletionRequest<'_> {
 
 /// The table that the name before the cursor's dot stands for. Where a table is to be written, it stands for none.
 fn source_at(scan: &Scan) -> Option<&Source> {
-    let [Part::Name(name)] = scan.qualifier.as_slice() else { return None };
+    let [Part::Name(name, _)] = scan.qualifier.as_slice() else { return None };
     (scan.place != Place::Table).then(|| scan.sources.iter().find(|source| source.qualifier().is_some_and(|qualifier| same(qualifier, name)))).flatten()
 }
 
 /// Whether this reads from a query that WITH gave a name, which hides a table of the same name.
 fn is_cte(source: &Source, scan: &Scan) -> bool {
-    matches!(source.name.as_slice(), [Part::Name(name)] if scan.ctes.iter().any(|cte| same(cte, name)))
+    matches!(source.name.as_slice(), [Part::Name(name, _)] if scan.ctes.iter().any(|cte| same(cte, name)))
 }
 
 /// The tables and schemas in what is named before the dot.
@@ -1044,7 +1111,7 @@ mod tests {
     /// Each source as `name.with.dots alias`.
     fn sources(sql: &str) -> Vec<String> {
         let text = |part: &Part| match part {
-            Part::Name(name) => name.clone(),
+            Part::Name(name, _) => name.clone(),
             Part::SelectedSchema => String::from("*"),
         };
         let found = scan(sql, 0, false).sources;
@@ -1145,7 +1212,9 @@ mod tests {
         assert_eq!(offered("Generic SQL", "select * from shop.audit.|", &metadata, None).0, ["events"]);
         let read = SqlNamesWanted::Database(String::from("archive"));
         assert_eq!(needed(&metadata, "select * from archive."), [read.clone()]);
-        assert_eq!(needed(&metadata, "select * from Archive.old.orders o where o."), [read.clone()]);
+        // Fields do not wait for the tables of the whole database.
+        let of = |name: &[&str]| SqlNamesWanted::Described(name.iter().map(|name| SqlWrittenName { name: (*name).into(), is_quoted: false }).collect());
+        assert_eq!(needed(&metadata, "select * from Archive.old.orders o where o."), [of(&["Archive", "old", "orders"])]);
 
         let mut old = schema("old", &[("orders", &[])]);
         old.tables[0].columns = None;
@@ -1178,13 +1247,45 @@ mod tests {
             let request = SqlCompletionRequest { sql_variant: "Generic SQL", sql_text: sql, cursor: 0, metadata: Some(&metadata), selected_schema: Some("audit") };
             let name = |wanted: SqlNamesWanted| match wanted {
                 SqlNamesWanted::Columns(table) => format!("{}.{}", table.schema, table.name),
-                other => format!("{other:?}"),
+                other => other.to_string(),
             };
             request.names_needed().into_iter().map(name).collect::<Vec<_>>()
         };
         assert_eq!(needed("select 1"), Vec::<String>::new());
-        assert_eq!(needed("select * from foo, ??schema??.events e, foo again, unknown"), ["public.foo", "audit.events"]);
+        assert_eq!(needed("select * from foo, ??schema??.events e, foo again, unknown"), ["public.foo", "audit.events", "field names of unknown"]);
         assert_eq!(needed("with foo as (select 1) select * from foo"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn fields_of_tables_that_are_not_listed_are_looked_up_by_their_written_name() {
+        let needed = |marked: &str, metadata: Option<&SqlMetadata>, schema: Option<&str>| {
+            let cursor = marked.find('|').unwrap();
+            let request = SqlCompletionRequest { sql_variant: "Generic SQL", sql_text: &marked.replace('|', ""), cursor, metadata, selected_schema: schema };
+            request.names_needed()
+        };
+        let sql = "select table1.| from foo.\"Bar\".table1";
+        let wanted = needed(sql, None, None);
+        let part = |name: &str, is_quoted| SqlWrittenName { name: name.into(), is_quoted };
+        assert_eq!(wanted, [SqlNamesWanted::Described(vec![part("foo", false), part("Bar", true), part("table1", false)])]);
+        assert_eq!(wanted[0].to_string(), "field names of foo.Bar.table1");
+
+        let mut metadata = SqlMetadata::default();
+        metadata.add(&wanted[0], SqlNamesFound::Columns(vec!["field1".into()]));
+        // Lists that come later do not take them away.
+        metadata.add(&SqlNamesWanted::Databases, SqlNamesFound::Databases(vec!["foo".into()]));
+        metadata.add(&SqlNamesWanted::Overview, SqlNamesFound::Overview(test_metadata()));
+        assert_eq!((metadata.databases.len(), metadata.schemas.is_empty()), (1, false));
+        assert_eq!(offered("Generic SQL", sql, &metadata, None).0, ["field1"]);
+        assert_eq!(needed(sql, Some(&metadata), None), []);
+
+        // Not while the name is being written, nor for what is no table.
+        for sql in ["select * from foo.bar.tab|", "select * from foo.bar.table1 t|", "select * from extract(year from a.b), (select 1) s where |",
+            "select extract(year from a.b), trim(both from c) where x is distinct from d and |", "select * from ??schema??.t where |"] {
+            assert!(!needed(sql, None, None).iter().any(|wanted| matches!(wanted, SqlNamesWanted::Described(_))), "{sql}");
+        }
+        assert_eq!(needed("select | from ??schema??.t", None, Some("a.b c")), [SqlNamesWanted::Described(vec![part("a", false), part("b c", true), part("t", false)])]);
+        assert_eq!(needed("select | from (select x from t) s", None, None), [SqlNamesWanted::Described(vec![part("t", false)])]);
+        assert_eq!(needed("select * from nowhere.|", None, None), [SqlNamesWanted::Databases]);
     }
 
     #[test]

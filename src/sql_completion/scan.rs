@@ -40,7 +40,8 @@ impl Token {
 /// One part of a name with dots.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Part {
-    Name(String),
+    /// A name, and whether it is in quotes.
+    Name(String, bool),
     SelectedSchema,
 }
 
@@ -56,7 +57,7 @@ impl Source {
     /// What its columns can be written with.
     pub(super) fn qualifier(&self) -> Option<&str> {
         self.alias.as_deref().or(match self.name.last() {
-            Some(Part::Name(name)) => Some(name),
+            Some(Part::Name(name, _)) => Some(name),
             _ => None,
         })
     }
@@ -269,7 +270,7 @@ fn qualifier(tokens: &mut Vec<Token>, cursor: usize) -> Vec<Part> {
 fn part(token: &Token) -> Part {
     match token.kind {
         Kind::SelectedSchema => Part::SelectedSchema,
-        _ => Part::Name(token.text.clone()),
+        _ => Part::Name(token.text.clone(), token.kind == Kind::Quoted),
     }
 }
 
@@ -358,10 +359,31 @@ fn after_brackets(tokens: &[Token]) -> usize {
     tokens.len()
 }
 
+/// Whether the FROM at `index` is followed by tables, and not by a value as in `extract(year from sold)`, `trim(both from
+/// name)` and `a is distinct from b`.
+fn names_tables(tokens: &[Token], index: usize) -> bool {
+    if let [.., before, distinct] = &tokens[..index]
+        && distinct.is(&["distinct"])
+        && before.is(&["is", "not"])
+    {
+        return false;
+    }
+    let mut depth = 0;
+    for at in (0..index).rev() {
+        match tokens[at].kind {
+            Kind::Close => depth += 1,
+            Kind::Open if depth > 0 => depth -= 1,
+            Kind::Open => return tokens[at + 1].kind == Kind::Open || tokens[at + 1].is(&["select", "with", "from", "delete"]),
+            _ => {}
+        }
+    }
+    true
+}
+
 fn sources(tokens: &[Token]) -> Vec<Source> {
     let mut found = Vec::new();
     for (index, token) in tokens.iter().enumerate() {
-        if !token.is(&["from", "join", "update", "into"]) || follows_dot(tokens, index) {
+        if !token.is(&["from", "join", "update", "into"]) || follows_dot(tokens, index) || (token.is(&["from"]) && !names_tables(tokens, index)) {
             continue;
         }
         let mut at = index + 1;

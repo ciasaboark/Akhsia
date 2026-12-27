@@ -5,10 +5,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
+use odbc_api::handles::{SqlText, Statement, StatementImpl, slice_to_utf8};
 use odbc_api::{Connection, Cursor, Error as OdbcError};
 
 use super::structure::{TableStructure, Wanted};
-use crate::sql_completion::{SqlDatabaseMetadata, SqlMetadata, SqlNamesFound, SqlNamesWanted, SqlSchemaMetadata, SqlTableMetadata};
+use crate::sql_completion::{SqlMetadata, SqlNamesFound, SqlNamesWanted, SqlSchemaMetadata, SqlTableMetadata, SqlWrittenName};
 use crate::state::ConnectionProfile;
 
 /// How long connecting may take, and connecting and reading together.
@@ -88,18 +89,15 @@ pub(super) fn names(connection: &Connection<'static>, wanted: &SqlNamesWanted, s
         SqlNamesWanted::Overview => {
             let source = source(connection.current_catalog().unwrap_or_default());
             let schemas = by_schema(source.tables(None)?);
-            // Not every database can say which others there are.
-            let databases = source.databases().unwrap_or_else(|error| {
-                log::info!("The other databases of an ODBC connection could not be listed: {error}");
-                Vec::new()
-            });
             Ok(SqlNamesFound::Overview(SqlMetadata {
                 schemas,
-                databases: databases.into_iter().map(|name| SqlDatabaseMetadata { name, schemas: None }).collect(),
                 quote: connection.identifier_quote_char().ok().flatten().filter(|quote| !quote.is_whitespace()),
                 database: source.catalog,
+                ..SqlMetadata::default()
             }))
         }
+        SqlNamesWanted::Databases => Ok(SqlNamesFound::Databases(source(connection.current_catalog().unwrap_or_default()).databases()?)),
+        SqlNamesWanted::Described(name) => Ok(SqlNamesFound::Columns(source(String::new()).described(name)?)),
         SqlNamesWanted::Database(name) => Ok(SqlNamesFound::Database(by_schema(source(name.clone()).tables(None)?))),
         SqlNamesWanted::Columns(table) => {
             let wanted = TableStructure {
@@ -108,7 +106,15 @@ pub(super) fn names(connection: &Connection<'static>, wanted: &SqlNamesWanted, s
                 kind: String::new(),
                 columns: Vec::new(),
             };
-            Ok(SqlNamesFound::Columns(source(table.database.clone()).columns(&wanted)?.into_iter().map(|(name, _)| name).collect()))
+            let source = source(table.database.clone());
+            let parts = [&table.database, &table.schema, &table.name].into_iter().filter(|part| !part.is_empty());
+            let name: Vec<_> = parts.map(|part| SqlWrittenName { name: part.clone(), is_quoted: true }).collect();
+            // Describing one table can be far quicker than searching the catalog, but needs the right to read the table.
+            let columns = source.described(&name).or_else(|error| {
+                log::debug!("A table could not be described, so its fields are looked up: {error}");
+                source.columns(&wanted).map(|columns| columns.into_iter().map(|(name, _)| name).collect())
+            })?;
+            Ok(SqlNamesFound::Columns(columns))
         }
     }
 }
@@ -176,6 +182,28 @@ impl Source<'_> {
             .collect())
     }
 
+    /// The columns that a query on the table would have. The query is prepared but not run, and would find no rows.
+    fn described(&self, name: &[SqlWrittenName]) -> Result<Vec<String>, String> {
+        let quote = self.connection.identifier_quote_char().ok().flatten().filter(|quote| !quote.is_whitespace()).unwrap_or('"');
+        let sql = format!("SELECT * FROM {} WHERE 1 = 0", written(name, quote));
+        let refused = |error: OdbcError| failed("The database could not describe the table", TIMEOUT, &error);
+        let left = self.time_left()?;
+        let mut statement = self.connection.preallocate().map_err(refused)?.into_handle();
+        let _ = statement.set_query_timeout_sec(left);
+        let columns = column_names(&mut statement, &sql).map_err(refused);
+        if columns.is_err() && self.connection.is_dead().unwrap_or(true) {
+            // See `rows`.
+            std::mem::forget(statement);
+        }
+        columns
+    }
+
+    /// In seconds.
+    fn time_left(&self) -> Result<usize, String> {
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() { Err(too_slow(TIMEOUT)) } else { Ok(left.as_secs().max(1) as usize) }
+    }
+
     fn is_here(&self, row: &Row) -> bool {
         self.catalog.is_empty() || filled(&row[0]).is_none_or(|catalog| catalog == self.catalog)
     }
@@ -187,13 +215,10 @@ impl Source<'_> {
         call: impl for<'c> FnOnce(&'c mut odbc_api::Preallocated<odbc_api::handles::StatementImpl<'s>>) -> Result<odbc_api::CursorImpl<odbc_api::handles::StatementRef<'c>>, OdbcError>,
     ) -> Result<Vec<Row>, String> {
         let refused = |error: OdbcError| failed("The ODBC driver could not list tables and columns", TIMEOUT, &error);
-        let left = self.deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Err(too_slow(TIMEOUT));
-        }
+        let left = self.time_left()?;
         let mut statement = self.connection.preallocate().map_err(refused)?;
         // Not every driver has this limit; the thread that waits for this one always does.
-        let _ = statement.set_query_timeout_sec(left.as_secs().max(1) as usize);
+        let _ = statement.set_query_timeout_sec(left);
         let rows = self.fetch(&mut statement, positions, call, refused);
         if rows.is_err() && self.connection.is_dead().unwrap_or(true) {
             // Freeing a statement of a lost connection fails, and the library panics then. The driver frees it with the
@@ -227,6 +252,27 @@ impl Source<'_> {
         }
         Ok(rows)
     }
+}
+
+fn column_names(statement: &mut StatementImpl<'_>, sql: &str) -> Result<Vec<String>, OdbcError> {
+    statement.prepare(&SqlText::new(sql)).into_result(statement)?;
+    let count = statement.num_result_cols().into_result(statement)?;
+    let mut names = Vec::new();
+    for column in 1..=u16::try_from(count).unwrap_or_default() {
+        let mut name = Vec::with_capacity(TEXT_WIDTH);
+        statement.col_name(column, &mut name).into_result(statement)?;
+        names.extend(slice_to_utf8(&name));
+    }
+    Ok(names)
+}
+
+/// A name for use in SQL. What is not in quotes consists of letters, digits, `_` and `$`.
+fn written(name: &[SqlWrittenName], quote: char) -> String {
+    let part = |part: &SqlWrittenName| match part.is_quoted {
+        true => format!("{quote}{}{quote}", part.name.replace(quote, &format!("{quote}{quote}"))),
+        false => part.name.clone(),
+    };
+    name.iter().map(part).collect::<Vec<_>>().join(".")
 }
 
 /// The table that a row describes, unless it is one that the database keeps for itself or is no table at all.
@@ -289,6 +335,13 @@ mod tests {
     }
 
     #[test]
+    fn names_are_written_so_that_they_stay_names() {
+        let part = |name: &str, is_quoted| SqlWrittenName { name: name.to_owned(), is_quoted };
+        assert_eq!(written(&[part("foo", false), part("a\"; drop table b", true)], '"'), "foo.\"a\"\"; drop table b\"");
+        assert_eq!(written(&[part("My Table", true)], '`'), "`My Table`");
+    }
+
+    #[test]
     fn a_driver_that_does_not_answer_is_not_waited_for() {
         let started = Instant::now();
         let slow = within(Duration::from_millis(50), |_| {
@@ -318,6 +371,10 @@ mod tests {
         assert!(overview.schemas.iter().flat_map(|schema| &schema.tables).all(|table| table.columns.is_none()));
         let table = SqlTableId { database: overview.database.clone(), schema: overview.schemas[0].name.clone(), name: "order_items".into() };
         assert_eq!(names(SqlNamesWanted::Columns(table)), SqlNamesFound::Columns(vec!["id".into(), "note".into()]));
+        let part = |name: &str, is_quoted| SqlWrittenName { name: name.to_owned(), is_quoted };
+        assert_eq!(names(SqlNamesWanted::Described(vec![part("ORDER_ITEMS", false)])), SqlNamesFound::Columns(vec!["id".into(), "note".into()]));
+        let missing = SqlNamesWanted::Described(vec![part("nothing", true)]);
+        assert!(super::names(&connection, &missing, &AtomicBool::new(false)).is_err());
         let one = ask(&["ORDER_ITEMS"]);
         assert_eq!(one.len(), 1);
         assert_eq!(one[0].columns.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["id", "note"]);

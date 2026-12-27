@@ -52,6 +52,7 @@ What has changed in each version of Akhsia.
 - The SQL editor now suggests names after `??schema??.`, after `database.schema.`, and for every table in a list such as `FROM a, b`.
 - The SQL editor now puts quotes around suggested names that need them.
 - The SQL editor's suggestions are no longer cut off after 12. Scroll the list, or use the arrow keys, Page Up and Page Down, to see the rest.
+- The SQL editor suggests the fields of a table as soon as the query names it, without waiting for the list of all tables. When names load slowly or cannot be loaded, a line under the editor says which.
 - Added "Refresh Table and Field Names" to the SQL editor's right-click menu.
 
 ## 1.0.2

@@ -38,9 +38,10 @@ fn markup(connection: &str, status: &NamesStatus) -> Option<String> {
         NamesStatus::NotConnected => format!("Autocomplete for table and field names is not currently available. {} to enable it.", connect("Connect now")),
         NamesStatus::Connecting => format!("Connecting to {connection}…"),
         NamesStatus::ConnectFailed(message) => format!("Could not connect to {connection}: {} {}", sentence(message), connect("Try again")),
-        NamesStatus::Loading => String::from("Loading table and field names…"),
-        NamesStatus::Failed(message) => {
-            format!("Table and field names could not be loaded: {} {}", sentence(message), link(RETRY, "Try again", String::from("Load the names again")))
+        NamesStatus::Loading(wanted) => format!("Loading {}…", glib::markup_escape_text(&wanted.to_string())),
+        NamesStatus::Failed(wanted, message) => {
+            let wanted = glib::markup_escape_text(&wanted.to_string());
+            format!("Could not load {wanted}: {} {}", sentence(message), link(RETRY, "Try again", String::from("Load the names again")))
         }
     })
 }
@@ -49,7 +50,7 @@ fn markup(connection: &str, status: &NamesStatus) -> Option<String> {
 /// after them.
 fn sentence(message: &str) -> String {
     let said = message.split_once("Message: ").map_or(message, |(_, said)| said);
-    let line = said.trim().lines().next().unwrap_or_default().trim_end();
+    let line = said.trim().lines().next().unwrap_or_default().trim_end_matches([';', ' ', '\t', '\r']);
     let end = if line.ends_with(['.', '!', '?']) { "" } else { "." };
     format!("{}{end}", glib::markup_escape_text(line))
 }
@@ -57,6 +58,7 @@ fn sentence(message: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sql_completion::SqlNamesWanted;
 
     #[test]
     fn the_line_only_shows_when_there_is_something_to_say() {
@@ -68,7 +70,8 @@ mod tests {
         assert!(failed.contains("No &lt;host&gt;. <a") && !failed.contains("08001"), "{failed}");
         let odbc = of(NamesStatus::ConnectFailed(String::from("Unable to connect: ODBC emitted an error calling 'SQLDriverConnect':\nState: 08001, Native error: 101, Message: Connection refused\n\tIs it running?"))).unwrap();
         assert!(odbc.contains(": Connection refused. <a"), "{odbc}");
-        for status in [NamesStatus::NotConnected, NamesStatus::Connecting, NamesStatus::Loading, NamesStatus::Failed(String::from("a & b"))] {
+        assert_eq!(sentence("Message: No such table;\nError"), "No such table.");
+        for status in [NamesStatus::NotConnected, NamesStatus::Connecting, NamesStatus::Loading(SqlNamesWanted::Overview), NamesStatus::Failed(SqlNamesWanted::Database(String::from("<R&D>")), String::from("a & b"))] {
             let markup = of(status).unwrap();
             assert!(relm4::gtk::pango::parse_markup(&markup.replace("<a ", "<span ").replace("href=", "font_desc=").replace("title=", "lang=").replace("</a>", "</span>"), '\0').is_ok(), "{markup}");
         }

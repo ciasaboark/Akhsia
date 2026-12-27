@@ -1465,7 +1465,7 @@ fn install_keyword_completion(
             act(&names, connection_name.as_deref());
         }
     };
-    let hint = super::sql_names_hint::build(act(SqlNames::connect), act(SqlNames::refresh));
+    let hint = super::sql_names_hint::build(act(SqlNames::connect), act(SqlNames::retry));
     let menu = gtk::gio::Menu::new();
     menu.append(Some("Refresh Table and Field Names"), Some("sql-names.refresh"));
     editor_view.set_extra_menu(Some(&menu));
