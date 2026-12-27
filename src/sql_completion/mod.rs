@@ -8,8 +8,6 @@ use scan::{Part, Place, Scan, Source};
 
 mod scan;
 
-/// The most suggestions that are shown.
-const MOST: usize = 12;
 /// The most tables of a query whose columns are read, and the most tables that one name is taken to mean.
 const MOST_SOURCES: usize = 20;
 const MOST_MEANINGS: usize = 4;
@@ -232,8 +230,11 @@ impl SqlCompletionRequest<'_> {
         let characters = |at: usize| self.sql_text[..at].chars().count();
         let mut items = self.items(&scan);
         let mut seen = HashSet::new();
-        items.retain(|item| seen.insert((item.kind, item.insert_text.to_lowercase())));
-        items.truncate(MOST);
+        items.retain(|item| {
+            // Some databases tell tables apart by case alone.
+            let name = if item.kind == SqlCompletionKind::Table { item.insert_text.clone() } else { item.insert_text.to_lowercase() };
+            seen.insert((item.kind, name))
+        });
         SqlCompletion {
             items,
             is_begun: !scan.qualifier.is_empty() || scan.prefix.chars().count() >= 2,
@@ -379,7 +380,6 @@ fn all_tables(metadata: &SqlMetadata, prefix: &str, writer: &Writer) -> Vec<SqlC
         .iter()
         .flat_map(|schema| schema.tables.iter().map(move |table| (schema, table)))
         .filter(|(_, table)| matches_prefix(&table.name, prefix))
-        .take(MOST * 4)
         .map(|(schema, table)| {
             let mut item = writer.item(&table.name, SqlCompletionKind::Table);
             if several && !schema.name.is_empty() {
@@ -1107,6 +1107,18 @@ mod tests {
         assert_eq!(names("Snowflake"), ["\"Orders\"", "\"items\"", "LINES"]);
         let quoted = SqlMetadata { quote: Some('`'), ..metadata.clone() };
         assert_eq!(offered("Generic SQL", "select * from ord|", &quoted, None).1, "select * from `Order Details`");
+    }
+
+    #[test]
+    fn every_name_is_offered() {
+        let names: Vec<String> = (0..3000).map(|number| format!("t{number}")).chain(["Case".into(), "case".into()]).collect();
+        let columns: Vec<&str> = names[..1200].iter().map(String::as_str).collect();
+        let tables: Vec<(&str, &[&str])> = names.iter().map(|name| (name.as_str(), columns.as_slice())).collect();
+        let metadata = SqlMetadata { schemas: vec![schema("main", &tables)], ..SqlMetadata::default() };
+        let found = |sql| offered("Generic SQL", sql, &metadata, None).0.len();
+        assert_eq!(found("select * from |"), 1 + 3002);
+        assert_eq!(found("select * from t29|"), 1 + 10 + 100);
+        assert_eq!(found("select t1.| from t1"), 1200);
     }
 
     #[test]

@@ -40,6 +40,7 @@ pub(crate) mod scheduler_window;
 mod shell;
 pub(crate) mod sql_check_memo;
 mod sql_names_hint;
+mod sql_suggestions;
 mod status_bar;
 pub(crate) mod tab_strip;
 pub(crate) mod column_layout;

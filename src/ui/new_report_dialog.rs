@@ -26,6 +26,7 @@ use adw::prelude::*;
 
 
 use super::manage_prompts::build_prompt_manager_panel;
+use super::sql_suggestions::Suggestions;
 use super::report_editor::query_tab::{
     QueryEditorState, QueryListBehavior, build_query_list_panel, initial_queries_for_dialog,
     install_query_list_handlers,
@@ -304,7 +305,7 @@ struct SqlKeywordCompletion {
     /// Floating keyword suggestion list anchored to the editor caret.
     popover: gtk::Popover,
     /// List of visible keyword choices in the floating popover.
-    listbox: gtk::ListBox,
+    list: Suggestions,
     /// Current SQL variant used to choose keyword proposals.
     sql_variant: Rc<RefCell<String>>,
     /// Current connection name used to load database metadata.
@@ -1436,14 +1437,21 @@ fn install_keyword_completion(
     selected_schema: Option<String>,
     prompt_names: Rc<RefCell<Vec<String>>>,
 ) -> SqlKeywordCompletion {
-    let listbox = gtk::ListBox::new();
-    listbox.set_selection_mode(gtk::SelectionMode::Single);
-    listbox.add_css_class("sql-keyword-completion-list");
+    // Choosing needs the list, and the list what choosing does.
+    let chosen: Rc<RefCell<Option<Box<dyn Fn(&str)>>>> = Rc::default();
+    let list = Suggestions::new({
+        let chosen = chosen.clone();
+        move |name| {
+            if let Some(choose) = chosen.borrow().as_ref() {
+                choose(name);
+            }
+        }
+    });
 
     let popover = gtk::Popover::builder()
         .autohide(false)
         .has_arrow(false)
-        .child(&listbox)
+        .child(&list.root)
         .build();
     popover.add_css_class("sql-keyword-completion-popover");
     popover.set_parent(editor_view);
@@ -1470,7 +1478,7 @@ fn install_keyword_completion(
 
     let completion = SqlKeywordCompletion {
         popover,
-        listbox,
+        list,
         sql_variant: Rc::new(RefCell::new(String::from("Generic SQL"))),
         connection_name,
         names,
@@ -1486,16 +1494,7 @@ fn install_keyword_completion(
         let editor_buffer = editor_buffer.clone();
         let editor_view = editor_view.clone();
         let completion_for_rows = completion.clone();
-        completion.listbox.connect_row_activated(move |_, row| {
-            if let Some(keyword) = keyword_from_completion_row(row) {
-                insert_keyword_completion(
-                    &editor_buffer,
-                    &editor_view,
-                    &completion_for_rows,
-                    &keyword,
-                );
-            }
-        });
+        chosen.replace(Some(Box::new(move |name| insert_keyword_completion(&editor_buffer, &editor_view, &completion_for_rows, name))));
     }
 
     {
@@ -1668,11 +1667,19 @@ fn install_keyword_completion_key_handling(
 
         match key {
             gdk::Key::Down => {
-                move_keyword_completion_selection(&completion, 1);
+                completion.list.move_by(1);
                 glib::Propagation::Stop
             }
             gdk::Key::Up => {
-                move_keyword_completion_selection(&completion, -1);
+                completion.list.move_by(-1);
+                glib::Propagation::Stop
+            }
+            gdk::Key::Page_Down | gdk::Key::KP_Page_Down => {
+                completion.list.move_page(1);
+                glib::Propagation::Stop
+            }
+            gdk::Key::Page_Up | gdk::Key::KP_Page_Up => {
+                completion.list.move_page(-1);
                 glib::Propagation::Stop
             }
             gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::Tab => {
@@ -1684,6 +1691,7 @@ fn install_keyword_completion_key_handling(
                 glib::Propagation::Stop
             }
             gdk::Key::Escape => {
+                completion.waiting.set(None);
                 completion.popover.popdown();
                 glib::Propagation::Stop
             }
@@ -1829,10 +1837,7 @@ fn update_keyword_completion_popup(
             return;
         }
 
-        populate_keyword_completion_rows(&completion.listbox, &matches);
-        if let Some(first_row) = completion.listbox.row_at_index(0) {
-            completion.listbox.select_row(Some(&first_row));
-        }
+        completion.list.show(&matches, 0);
         point_keyword_completion_at_cursor(editor_buffer, editor_view, completion);
         completion.popover.popup();
         return;
@@ -1855,12 +1860,9 @@ fn update_keyword_completion_popup(
     }
 
     // The names may have come while the user was choosing already. The first one was chosen by itself.
-    let selected = completion.listbox.selected_row().filter(|row| completion.popover.is_visible() && row.index() > 0).and_then(|row| keyword_from_completion_row(&row));
-    populate_keyword_completion_rows(&completion.listbox, &matches);
-    let selected = selected.and_then(|selected| matches.iter().position(|keyword| *keyword == selected)).unwrap_or(0);
-    if let Some(row) = completion.listbox.row_at_index(selected as i32) {
-        completion.listbox.select_row(Some(&row));
-    }
+    let selected = completion.list.selected().filter(|(position, _)| completion.popover.is_visible() && *position > 0);
+    let selected = selected.and_then(|(_, name)| matches.iter().position(|keyword| *keyword == name)).unwrap_or(0);
+    completion.list.show(&matches, selected);
     point_keyword_completion_at_cursor(editor_buffer, editor_view, completion);
     completion.popover.popup();
 }
@@ -1977,34 +1979,13 @@ fn point_keyword_completion_at_cursor(
     completion.popover.set_pointing_to(Some(&pointing_to));
 }
 
-/// Moves the selected completion row by one signed step.
-fn move_keyword_completion_selection(completion: &SqlKeywordCompletion, direction: i32) {
-    let Some(selected_row) = completion.listbox.selected_row() else {
-        if let Some(first_row) = completion.listbox.row_at_index(0) {
-            completion.listbox.select_row(Some(&first_row));
-        }
-        return;
-    };
-
-    let next_index = (selected_row.index() + direction).max(0);
-    if let Some(next_row) = completion.listbox.row_at_index(next_index) {
-        completion.listbox.select_row(Some(&next_row));
-    }
-}
-
 /// Inserts the currently selected keyword completion.
 fn insert_selected_keyword_completion(
     editor_buffer: &sourceview5::Buffer,
     editor_view: &sourceview5::View,
     completion: &SqlKeywordCompletion,
 ) {
-    let Some(selected_row) = completion.listbox.selected_row() else {
-        return;
-    };
-    let Some(keyword) = keyword_from_completion_row(&selected_row) else {
-        return;
-    };
-
+    let Some((_, keyword)) = completion.list.selected() else { return };
     insert_keyword_completion(editor_buffer, editor_view, completion, &keyword);
 }
 
@@ -2033,6 +2014,8 @@ fn insert_keyword_completion(
     editor_buffer.delete(&mut editor_buffer.iter_at_offset(start), &mut editor_buffer.iter_at_offset(end));
     editor_buffer.insert(&mut editor_buffer.iter_at_offset(start), keyword);
     editor_buffer.end_user_action();
+    // The names that this choice has read are not to open the list again.
+    completion.waiting.set(None);
     completion.popover.popdown();
     editor_view.grab_focus();
 }
@@ -2783,8 +2766,14 @@ fn install_sql_editor_css() {
             min-width: 160px;
         }
 
+        .sql-keyword-completion-list {
+            background: none;
+        }
+
         .sql-keyword-completion-list row {
             border-radius: 4px;
+            min-height: 0;
+            padding: 0;
         }
 
         .report-description-editor {

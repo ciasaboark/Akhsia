@@ -51,6 +51,7 @@ What has changed in each version of Akhsia.
 - The SQL editor now suggests the names of tables, fields, schemas and databases for ODBC connections too, once they are connected. While they are not, a line under the editor offers to connect.
 - The SQL editor now suggests names after `??schema??.`, after `database.schema.`, and for every table in a list such as `FROM a, b`.
 - The SQL editor now puts quotes around suggested names that need them.
+- The SQL editor's suggestions are no longer cut off after 12. Scroll the list, or use the arrow keys, Page Up and Page Down, to see the rest.
 - Added "Refresh Table and Field Names" to the SQL editor's right-click menu.
 
 ## 1.0.2
