@@ -45,6 +45,11 @@ query easier to read.
 **Suggestions.** As you type, the editor suggests the names of tables and columns that the connection has, and SQL keywords.
 Choose a suggestion with the arrow keys and Return, or with the mouse. The suggestions depend on the **SQL Variant**.
 
+For the names in an ODBC database, Akhsia has to be connected to it. When it is not, a line under the editor says so. Choose
+**Connect now** in that line to connect. Typing never connects by itself, so you are not asked to sign in unless you choose this
+or run the report. If tables or columns were changed since you connected, right-click in the editor and choose **Refresh Table
+and Field Names**.
+
 ![The editor suggesting a table name](images/sql-autocomplete.png)
 
 **Error checking.** Akhsia checks the SQL as you write it. A line under the editor says whether it is valid. When it is not, the

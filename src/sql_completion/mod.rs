@@ -1,11 +1,23 @@
-use std::collections::BTreeSet;
-use std::collections::HashMap;
-use std::time::{Duration, Instant};
+//! Suggestions for the SQL editor. This knows neither the editor nor databases: it gets the SQL and the names that are
+//! known, and says what fits and which names it misses.
+
+use std::collections::{BTreeSet, HashSet};
+use std::ops::Range;
+
+use scan::{Part, Place, Scan, Source};
+
+mod scan;
+
+/// The most suggestions that are shown.
+const MOST: usize = 12;
+/// The most tables of a query whose columns are read, and the most tables that one name is taken to mean.
+const MOST_SOURCES: usize = 20;
+const MOST_MEANINGS: usize = 4;
 
 /// Describes one database schema available to SQL completion.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct SqlSchemaMetadata {
-    /// Schema name as exposed by the database.
+    /// Schema name as exposed by the database. Empty in databases without schemas.
     pub(crate) name: String,
     /// Tables or views contained by this schema.
     pub(crate) tables: Vec<SqlTableMetadata>,
@@ -16,39 +28,144 @@ pub(crate) struct SqlSchemaMetadata {
 pub(crate) struct SqlTableMetadata {
     /// Table or view name as exposed by the database.
     pub(crate) name: String,
-    /// Columns contained by this table or view.
-    pub(crate) columns: Vec<String>,
+    /// Columns contained by this table or view, once they were read.
+    pub(crate) columns: Option<Vec<String>>,
+}
+
+/// Another database that the same connection can read.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct SqlDatabaseMetadata {
+    pub(crate) name: String,
+    /// What is in it, once that was read.
+    pub(crate) schemas: Option<Vec<SqlSchemaMetadata>>,
 }
 
 /// Describes database objects available to SQL completion.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct SqlMetadata {
+    /// The database that the connection is for. Empty when it has no name.
+    pub(crate) database: String,
     /// Schemas visible through the selected report connection.
     pub(crate) schemas: Vec<SqlSchemaMetadata>,
+    pub(crate) databases: Vec<SqlDatabaseMetadata>,
+    /// What the database puts around names that need it, when it says so.
+    pub(crate) quote: Option<char>,
 }
 
-/// Identifies the syntactic area around the SQL editor cursor.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum SqlCompletionContext {
-    /// Cursor is in an expression, such as SELECT, WHERE, ON, or ORDER BY.
-    Expression,
-    /// Cursor is in a table-source position, such as FROM or JOIN.
-    TableSource,
-    /// Cursor is defining a new alias after a table name or AS.
-    AliasDefinition,
-    /// Cursor follows a qualifier and dot, such as `alias.` or `schema.`.
-    QualifiedMember { qualifier: String },
-    /// Cursor context could not be identified confidently.
-    Unknown,
+/// A table, by the names that the database gives.
+#[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
+pub(crate) struct SqlTableId {
+    pub(crate) database: String,
+    pub(crate) schema: String,
+    pub(crate) name: String,
+}
+
+/// Names to read from a database.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub(crate) enum SqlNamesWanted {
+    /// The tables of the connection's own database, and which other databases there are.
+    Overview,
+    /// The tables of another database.
+    Database(String),
+    /// The columns of a table.
+    Columns(SqlTableId),
+}
+
+/// What was read for one [`SqlNamesWanted`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SqlNamesFound {
+    Overview(SqlMetadata),
+    Database(Vec<SqlSchemaMetadata>),
+    Columns(Vec<String>),
+}
+
+impl SqlMetadata {
+    /// Adds what was read. What it belongs to may be gone by now, and then it is dropped.
+    pub(crate) fn add(&mut self, wanted: &SqlNamesWanted, found: SqlNamesFound) {
+        match (wanted, found) {
+            (_, SqlNamesFound::Overview(all)) => *self = all,
+            (SqlNamesWanted::Database(name), SqlNamesFound::Database(schemas)) => {
+                if let Some(database) = self.databases.iter_mut().find(|database| database.name == *name) {
+                    database.schemas = Some(schemas);
+                }
+            }
+            (SqlNamesWanted::Columns(table), SqlNamesFound::Columns(columns)) => {
+                let schemas = if table.database == self.database {
+                    Some(&mut self.schemas)
+                } else {
+                    self.databases.iter_mut().find(|database| database.name == table.database).and_then(|database| database.schemas.as_mut())
+                };
+                let schema = schemas.and_then(|schemas| schemas.iter_mut().find(|schema| schema.name == table.schema));
+                if let Some(table) = schema.and_then(|schema| schema.tables.iter_mut().find(|found| found.name == table.name)) {
+                    table.columns = Some(columns);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The schemas that `qualifier`, which stands before a table's name, can mean, each with its database.
+    fn scope(&self, qualifier: &[String]) -> Vec<(&str, &SqlSchemaMetadata)> {
+        let own = |fits: &dyn Fn(&str) -> bool| self.schemas.iter().filter(|schema| fits(&schema.name)).map(|schema| (self.database.as_str(), schema)).collect::<Vec<_>>();
+        match qualifier {
+            [] => own(&|_| true),
+            [name] => {
+                let schemas = own(&|schema| same(schema, name));
+                if schemas.is_empty() { self.in_database(name, "") } else { schemas }
+            }
+            [.., database, schema] => self.in_database(database, schema),
+        }
+    }
+
+    fn in_database(&self, database: &str, schema: &str) -> Vec<(&str, &SqlSchemaMetadata)> {
+        self.database(database)
+            .map(|(name, schemas)| schemas.iter().filter(|found| same(&found.name, schema)).map(|found| (name, found)).collect())
+            .unwrap_or_default()
+    }
+
+    /// A database whose schemas are known.
+    fn database(&self, name: &str) -> Option<(&str, &[SqlSchemaMetadata])> {
+        if !name.is_empty() && same(&self.database, name) {
+            return Some((&self.database, &self.schemas));
+        }
+        let database = self.databases.iter().find(|database| same(&database.name, name))?;
+        Some((&database.name, database.schemas.as_deref()?))
+    }
+
+    /// The tables that a name in a query can mean.
+    fn tables_named(&self, name: &[String]) -> Vec<(SqlTableId, &SqlTableMetadata)> {
+        let Some((table, qualifier)) = name.split_last() else { return Vec::new() };
+        self.scope(qualifier)
+            .into_iter()
+            .flat_map(|(database, schema)| {
+                schema.tables.iter().filter(|found| same(&found.name, table)).map(move |found| {
+                    (SqlTableId { database: database.to_owned(), schema: schema.name.clone(), name: found.name.clone() }, found)
+                })
+            })
+            .take(MOST_MEANINGS)
+            .collect()
+    }
+
+    /// The other database that `qualifier` starts with, when what is in it is not known yet.
+    fn unread_database(&self, qualifier: &[String]) -> Option<&str> {
+        let name = match qualifier {
+            [] => return None,
+            [name] if self.schemas.iter().any(|schema| same(&schema.name, name)) => return None,
+            [name] | [.., name, _] => name,
+        };
+        self.databases.iter().find(|database| database.schemas.is_none() && same(&database.name, name)).map(|database| database.name.as_str())
+    }
 }
 
 /// Identifies where one completion item came from.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum SqlCompletionKind {
     /// SQL keyword for the selected dialect.
     Keyword,
     /// Alias already defined in the current SQL text.
     Alias,
+    /// Another database of the same connection.
+    Database,
     /// Database schema name.
     Schema,
     /// Database table or view name.
@@ -62,275 +179,281 @@ pub(crate) enum SqlCompletionKind {
 /// One SQL completion option returned by the pure completion engine.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct SqlCompletionItem {
-    /// User-facing text shown in the completion popup.
+    /// The bare name.
     pub(crate) label: String,
-    /// Text inserted into the editor when this completion is accepted.
+    /// Text inserted into the editor when this completion is accepted: with quotes where the name needs them, and with
+    /// its schema where the database has several.
     pub(crate) insert_text: String,
     /// Completion source used by the UI for future grouping or icons.
     pub(crate) kind: SqlCompletionKind,
 }
 
-/// Tracks one alias visible in the current SQL statement.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct SqlAlias {
-    /// Alias users should type in expression contexts.
-    pub(crate) alias: String,
-    /// Optional schema that qualifies the table.
-    pub(crate) schema: Option<String>,
-    /// Table name referenced by the alias.
-    pub(crate) table: String,
+/// The SQL in the editor and what is known of the database.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SqlCompletionRequest<'a> {
+    pub(crate) sql_variant: &'a str,
+    pub(crate) sql_text: &'a str,
+    /// In characters.
+    pub(crate) cursor: usize,
+    pub(crate) metadata: Option<&'a SqlMetadata>,
+    /// The schema that stands for `??schema??`.
+    pub(crate) selected_schema: Option<&'a str>,
 }
 
-/// Tracks one table source visible to expression completion.
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct SqlSource {
-    /// Optional schema that qualifies the source table.
-    schema: Option<String>,
-    /// Table or view name referenced by the source.
-    table: String,
-    /// Optional alias assigned to the source.
-    alias: Option<String>,
+/// What to offer at the cursor.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SqlCompletion {
+    pub(crate) items: Vec<SqlCompletionItem>,
+    /// Whether enough is written to offer them without being asked: two characters, or a name and a dot.
+    pub(crate) is_begun: bool,
+    /// The characters that the chosen one replaces.
+    pub(crate) replace: Range<usize>,
 }
 
-impl SqlSource {
-    /// Returns the SQL qualifier users should type for this source.
-    fn effective_qualifier(&self) -> &str {
-        self.alias.as_deref().unwrap_or(&self.table)
-    }
-}
-
-/// Caches database metadata for one app session so completion stays responsive.
-#[derive(Debug)]
-pub(crate) struct SqlMetadataCache {
-    /// Maximum age before metadata is fetched again.
-    ttl: Duration,
-    /// Cached metadata keyed by stable connection id.
-    entries: HashMap<u64, CachedSqlMetadata>,
-}
-
-/// Stores one cached metadata value and when it was read.
-#[derive(Clone, Debug)]
-struct CachedSqlMetadata {
-    /// Metadata returned to the SQL completion engine.
-    metadata: SqlMetadata,
-    /// Monotonic timestamp used for TTL checks.
-    loaded_at: Instant,
-}
-
-impl SqlMetadataCache {
-    /// Creates an empty metadata cache with one expiration duration.
-    pub(crate) fn new(ttl: Duration) -> Self {
-        Self {
-            ttl,
-            entries: HashMap::new(),
-        }
+impl SqlCompletionRequest<'_> {
+    fn scan(&self) -> Scan {
+        let cursor = self.sql_text.char_indices().nth(self.cursor).map_or(self.sql_text.len(), |(at, _)| at);
+        scan::scan(self.sql_text, cursor, self.sql_variant == "MySQL")
     }
 
-    /// Returns cached metadata or loads and stores a fresh copy.
-    pub(crate) fn metadata_for_connection<F>(
-        &mut self,
-        connection_id: u64,
-        load_metadata: F,
-    ) -> Result<SqlMetadata, String>
-    where
-        F: FnOnce() -> Result<SqlMetadata, String>,
-    {
-        if let Some(cached_metadata) = self.entries.get(&connection_id) {
-            if cached_metadata.loaded_at.elapsed() <= self.ttl {
-                return Ok(cached_metadata.metadata.clone());
-            }
-        }
-
-        let metadata = load_metadata()?;
-        self.entries.insert(
-            connection_id,
-            CachedSqlMetadata {
-                metadata: metadata.clone(),
-                loaded_at: Instant::now(),
-            },
-        );
-        Ok(metadata)
-    }
-
-    /// Clears every cached metadata entry, usually after connection edits.
-    pub(crate) fn invalidate_all(&mut self) {
-        self.entries.clear();
-    }
-}
-
-/// Returns completion items for one SQL editor cursor position.
-pub(crate) fn complete_sql(
-    sql_variant: &str,
-    sql_text: &str,
-    cursor_char_offset: usize,
-    metadata: Option<&SqlMetadata>,
-) -> Vec<SqlCompletionItem> {
-    let completion_input = completion_input_at(sql_text, cursor_char_offset);
-    let context = detect_completion_context(sql_text, cursor_char_offset);
-    let sources = extract_sql_sources(sql_text);
-    let aliases = aliases_from_sources(&sources);
-    let ctes = extract_cte_names(sql_text);
-    let mut items = Vec::new();
-
-    match context {
-        SqlCompletionContext::TableSource => {
-            items.extend(table_source_completions(
-                metadata,
-                &ctes,
-                completion_input.qualifier.as_deref(),
-                &completion_input.prefix,
-            ));
-            items.extend(keyword_completions(
-                sql_variant,
-                &completion_input.prefix,
-                &["SELECT", "WITH"],
-            ));
-        }
-        SqlCompletionContext::QualifiedMember { qualifier } => {
-            items.extend(qualified_member_completions(
-                metadata,
-                &sources,
-                &qualifier,
-                &completion_input.prefix,
-            ));
-        }
-        SqlCompletionContext::AliasDefinition => {
-            /*
-             * Alias definitions should not offer existing aliases; accepting
-             * one would usually create a duplicate or confusing alias.
-             */
-            items.extend(keyword_completions(
-                sql_variant,
-                &completion_input.prefix,
-                &["AS"],
-            ));
-        }
-        SqlCompletionContext::Expression | SqlCompletionContext::Unknown => {
-            items.extend(alias_completions(&aliases, &completion_input.prefix));
-            items.extend(source_qualifier_completions(
-                &sources,
-                &completion_input.prefix,
-            ));
-            items.extend(visible_source_column_completions(
-                metadata,
-                &sources,
-                &completion_input.prefix,
-            ));
-            if let Some(metadata) = metadata {
-                items.extend(schema_completions(metadata, &completion_input.prefix));
-            }
-            items.extend(keyword_completions(
-                sql_variant,
-                &completion_input.prefix,
-                &[],
-            ));
-        }
-    }
-
-    dedupe_completion_items(items)
-        .into_iter()
-        .take(12)
-        .collect()
-}
-
-/// Detects the SQL completion context at one cursor character offset.
-pub(crate) fn detect_completion_context(
-    sql_text: &str,
-    cursor_char_offset: usize,
-) -> SqlCompletionContext {
-    let input = completion_input_at(sql_text, cursor_char_offset);
-    if let Some(qualifier) = input.qualifier {
-        return SqlCompletionContext::QualifiedMember { qualifier };
-    }
-
-    let before_prefix = slice_to_char(sql_text, input.prefix_start_char);
-    let tokens = sql_words(before_prefix);
-    let Some(last_token) = tokens.last().map(|value| value.to_ascii_lowercase()) else {
-        return SqlCompletionContext::Unknown;
-    };
-
-    if matches!(last_token.as_str(), "from" | "join" | "update" | "into") {
-        return SqlCompletionContext::TableSource;
-    }
-
-    if last_token == "as" && previous_token_is_table_source(&tokens) {
-        return SqlCompletionContext::AliasDefinition;
-    }
-
-    if looks_like_alias_definition_without_as(&tokens) {
-        return SqlCompletionContext::AliasDefinition;
-    }
-
-    SqlCompletionContext::Expression
-}
-
-/// Extracts table aliases from FROM/JOIN clauses using a tolerant scanner.
-pub(crate) fn extract_sql_aliases(sql_text: &str) -> Vec<SqlAlias> {
-    aliases_from_sources(&extract_sql_sources(sql_text))
-}
-
-/// Extracts visible table sources from FROM/JOIN clauses using a tolerant scanner.
-fn extract_sql_sources(sql_text: &str) -> Vec<SqlSource> {
-    let tokens = sql_words(sql_text);
-    let mut sources = Vec::new();
-    let mut index = 0;
-
-    while index < tokens.len() {
-        let token = tokens[index].to_ascii_lowercase();
-        if token != "from" && token != "join" {
-            index += 1;
-            continue;
-        }
-
-        let Some(table_token) = tokens.get(index + 1) else {
-            index += 1;
-            continue;
-        };
-
-        if is_sql_subquery_start(table_token) {
-            index += 1;
-            continue;
-        }
-
-        let (schema, table) = split_schema_table_name(table_token);
-        let alias_index = if tokens
-            .get(index + 2)
-            .is_some_and(|candidate| candidate.eq_ignore_ascii_case("as"))
-        {
-            index + 3
-        } else {
-            index + 2
-        };
-
-        let alias = tokens
-            .get(alias_index)
-            .filter(|alias| is_alias_token(alias))
-            .cloned();
-
-        sources.push(SqlSource {
-            schema,
-            table,
-            alias,
-        });
-
-        index += 1;
-    }
-
-    sources
-}
-
-/// Builds alias records from sources that explicitly define an alias.
-fn aliases_from_sources(sources: &[SqlSource]) -> Vec<SqlAlias> {
-    sources
-        .iter()
-        .filter_map(|source| {
-            source.alias.as_ref().map(|alias| SqlAlias {
-                alias: alias.clone(),
-                schema: source.schema.clone(),
-                table: source.table.clone(),
+    /// `name` with the selected schema filled in. Without one, any schema can be meant.
+    fn names(&self, name: &[Part]) -> Vec<String> {
+        name.iter()
+            .flat_map(|part| match part {
+                Part::Name(name) => vec![name.clone()],
+                Part::SelectedSchema => self.selected_schema.map(|schema| schema.split('.').map(str::to_owned).collect()).unwrap_or_default(),
             })
+            .collect()
+    }
+
+    /// Returns completion items for one SQL editor cursor position.
+    pub(crate) fn complete(&self) -> SqlCompletion {
+        let scan = self.scan();
+        let characters = |at: usize| self.sql_text[..at].chars().count();
+        let mut items = self.items(&scan);
+        let mut seen = HashSet::new();
+        items.retain(|item| seen.insert((item.kind, item.insert_text.to_lowercase())));
+        items.truncate(MOST);
+        SqlCompletion {
+            items,
+            is_begun: !scan.qualifier.is_empty() || scan.prefix.chars().count() >= 2,
+            replace: characters(scan.replace.start)..characters(scan.replace.end),
+        }
+    }
+
+    /// The names that are not known yet and that this SQL has a use for.
+    pub(crate) fn names_needed(&self) -> Vec<SqlNamesWanted> {
+        let Some(metadata) = self.metadata else { return Vec::new() };
+        let scan = self.scan();
+        let mut needed = Vec::new();
+        let mut add = |wanted| {
+            if !needed.contains(&wanted) {
+                needed.push(wanted);
+            }
+        };
+        if source_at(&scan).is_none()
+            && let Some(database) = metadata.unread_database(&self.names(&scan.qualifier))
+        {
+            add(SqlNamesWanted::Database(database.to_owned()));
+        }
+        for source in scan.sources.iter().filter(|source| !is_cte(source, &scan)).take(MOST_SOURCES) {
+            let name = self.names(&source.name);
+            if let Some(database) = name.split_last().and_then(|(_, qualifier)| metadata.unread_database(qualifier)) {
+                add(SqlNamesWanted::Database(database.to_owned()));
+            }
+            for (id, table) in metadata.tables_named(&name) {
+                if table.columns.is_none() {
+                    add(SqlNamesWanted::Columns(id));
+                }
+            }
+        }
+        needed
+    }
+
+    fn items(&self, scan: &Scan) -> Vec<SqlCompletionItem> {
+        let prefix = scan.prefix.as_str();
+        let writer = Writer::new(self, scan);
+        let keywords = |extra: &[&str]| if scan.in_quotes { Vec::new() } else { keyword_completions(self.sql_variant, prefix, extra) };
+        if scan.place == Place::Text {
+            return Vec::new();
+        }
+        if !scan.qualifier.is_empty() {
+            let Some(metadata) = self.metadata else { return Vec::new() };
+            return match source_at(scan) {
+                Some(source) => self.columns(metadata, source, scan, &writer),
+                None => members(metadata, &self.names(&scan.qualifier), prefix, &writer),
+            };
+        }
+        let mut items = Vec::new();
+        match scan.place {
+            Place::Text => {}
+            // No other names, as accepting one would usually create a duplicate or confusing alias.
+            Place::Alias => items.extend(keywords(&["AS"])),
+            Place::Table => {
+                items.extend(scan.ctes.iter().filter(|cte| matches_prefix(cte, prefix)).map(|cte| writer.item(cte, SqlCompletionKind::Cte)));
+                if let Some(metadata) = self.metadata {
+                    items.extend(schema_names(&metadata.schemas, prefix, &writer));
+                    items.extend(all_tables(metadata, prefix, &writer));
+                    items.extend(database_names(metadata, prefix, &writer));
+                }
+                items.extend(keywords(&["SELECT", "WITH"]));
+            }
+            Place::Expression => {
+                for source in &scan.sources {
+                    if let Some(qualifier) = source.qualifier().filter(|qualifier| matches_prefix(qualifier, prefix)) {
+                        let kind = if source.alias.is_some() { SqlCompletionKind::Alias } else { SqlCompletionKind::Table };
+                        items.push(writer.item(qualifier, kind));
+                    }
+                }
+                if let Some(metadata) = self.metadata {
+                    for source in &scan.sources {
+                        items.extend(self.columns(metadata, source, scan, &writer));
+                    }
+                    items.extend(schema_names(&metadata.schemas, prefix, &writer));
+                }
+                items.extend(keywords(&[]));
+            }
+        }
+        items
+    }
+
+    fn columns(&self, metadata: &SqlMetadata, source: &Source, scan: &Scan, writer: &Writer) -> Vec<SqlCompletionItem> {
+        if is_cte(source, scan) {
+            return Vec::new();
+        }
+        metadata
+            .tables_named(&self.names(&source.name))
+            .into_iter()
+            .flat_map(|(_, table)| table.columns.iter().flatten())
+            .filter(|column| matches_prefix(column, &scan.prefix))
+            .map(|column| writer.item(column, SqlCompletionKind::Column))
+            .collect()
+    }
+}
+
+/// The table that the name before the cursor's dot stands for. Where a table is to be written, it stands for none.
+fn source_at(scan: &Scan) -> Option<&Source> {
+    let [Part::Name(name)] = scan.qualifier.as_slice() else { return None };
+    (scan.place != Place::Table).then(|| scan.sources.iter().find(|source| source.qualifier().is_some_and(|qualifier| same(qualifier, name)))).flatten()
+}
+
+/// Whether this reads from a query that WITH gave a name, which hides a table of the same name.
+fn is_cte(source: &Source, scan: &Scan) -> bool {
+    matches!(source.name.as_slice(), [Part::Name(name)] if scan.ctes.iter().any(|cte| same(cte, name)))
+}
+
+/// The tables and schemas in what is named before the dot.
+fn members(metadata: &SqlMetadata, qualifier: &[String], prefix: &str, writer: &Writer) -> Vec<SqlCompletionItem> {
+    let mut items: Vec<_> = metadata
+        .scope(qualifier)
+        .into_iter()
+        .flat_map(|(_, schema)| &schema.tables)
+        .filter(|table| matches_prefix(&table.name, prefix))
+        .map(|table| writer.item(&table.name, SqlCompletionKind::Table))
+        .collect();
+    if let [name] = qualifier
+        && let Some((_, schemas)) = metadata.database(name)
+    {
+        items.extend(schema_names(schemas, prefix, writer));
+    }
+    items
+}
+
+fn schema_names(schemas: &[SqlSchemaMetadata], prefix: &str, writer: &Writer) -> Vec<SqlCompletionItem> {
+    let named = schemas.iter().filter(|schema| !schema.name.is_empty() && matches_prefix(&schema.name, prefix));
+    named.map(|schema| writer.item(&schema.name, SqlCompletionKind::Schema)).collect()
+}
+
+fn database_names(metadata: &SqlMetadata, prefix: &str, writer: &Writer) -> Vec<SqlCompletionItem> {
+    let others = metadata.databases.iter().map(|database| &database.name);
+    // The connection's own is only worth a name where there are others.
+    let own = Some(&metadata.database).filter(|name| !name.is_empty() && !metadata.databases.is_empty());
+    others.chain(own).filter(|name| matches_prefix(name, prefix)).map(|name| writer.item(name, SqlCompletionKind::Database)).collect()
+}
+
+/// All tables. Where there are several schemas they are written with theirs, as the database may look in another one.
+fn all_tables(metadata: &SqlMetadata, prefix: &str, writer: &Writer) -> Vec<SqlCompletionItem> {
+    let several = metadata.schemas.len() > 1;
+    metadata
+        .schemas
+        .iter()
+        .flat_map(|schema| schema.tables.iter().map(move |table| (schema, table)))
+        .filter(|(_, table)| matches_prefix(&table.name, prefix))
+        .take(MOST * 4)
+        .map(|(schema, table)| {
+            let mut item = writer.item(&table.name, SqlCompletionKind::Table);
+            if several && !schema.name.is_empty() {
+                item.insert_text = format!("{}.{}", writer.write(&schema.name, false), item.insert_text);
+            }
+            item
         })
         .collect()
+}
+
+/// Writes names so that the database understands them.
+struct Writer {
+    quote: char,
+    /// Whether a name in this case has to be in quotes, as the database would change it.
+    is_changed: fn(char) -> bool,
+    in_quotes: bool,
+}
+
+impl Writer {
+    fn new(request: &SqlCompletionRequest, scan: &Scan) -> Self {
+        let usual = if request.sql_variant == "MySQL" { '`' } else { '"' };
+        Self {
+            quote: request.metadata.and_then(|metadata| metadata.quote).unwrap_or(usual),
+            is_changed: match request.sql_variant {
+                "PostgreSQL" => char::is_uppercase,
+                "Snowflake" => char::is_lowercase,
+                _ => |_| false,
+            },
+            in_quotes: scan.in_quotes,
+        }
+    }
+
+    fn write(&self, name: &str, in_quotes: bool) -> String {
+        let is_plain = name.starts_with(|value: char| value.is_alphabetic() || value == '_')
+            && name.chars().all(|value| value.is_alphanumeric() || value == '_')
+            && !name.contains(self.is_changed)
+            && !RESERVED.iter().any(|word| name.eq_ignore_ascii_case(word));
+        if is_plain && !in_quotes {
+            return name.to_owned();
+        }
+        let quote = self.quote;
+        format!("{quote}{}{quote}", name.replace(quote, &format!("{quote}{quote}")))
+    }
+
+    fn item(&self, name: &str, kind: SqlCompletionKind) -> SqlCompletionItem {
+        // Other names that the query itself gives are written as they are there.
+        let as_is = matches!(kind, SqlCompletionKind::Alias | SqlCompletionKind::Cte) && !self.in_quotes && name.chars().all(scan::is_word_char);
+        SqlCompletionItem {
+            label: name.to_owned(),
+            insert_text: if as_is { name.to_owned() } else { self.write(name, self.in_quotes) },
+            kind,
+        }
+    }
+}
+
+/// Words that are no names unless they are in quotes.
+const RESERVED: [&str; 60] = [
+    "all", "and", "as", "asc", "between", "by", "case", "cast", "check", "column", "constraint", "create", "cross", "default", "delete", "desc",
+    "distinct", "drop", "else", "end", "except", "exists", "false", "foreign", "from", "full", "group", "having", "in", "index", "inner",
+    "insert", "intersect", "into", "is", "join", "key", "left", "like", "limit", "not", "null", "offset", "on", "or", "order", "outer",
+    "primary", "references", "right", "select", "set", "table", "then", "true", "union", "user", "when", "where", "with",
+];
+
+/// Names are compared without regard to case, as most databases do.
+fn same(one: &str, other: &str) -> bool {
+    one.eq_ignore_ascii_case(other) || (!one.is_ascii() && one.to_lowercase() == other.to_lowercase())
+}
+
+/// Returns whether a candidate matches the typed prefix ignoring case.
+fn matches_prefix(candidate: &str, prefix: &str) -> bool {
+    match candidate.get(..prefix.len()) {
+        Some(start) if start.eq_ignore_ascii_case(prefix) => true,
+        _ => !prefix.is_ascii() && candidate.to_lowercase().starts_with(&prefix.to_lowercase()),
+    }
 }
 
 /// Returns keyword completions using the typed prefix casing style.
@@ -367,18 +490,6 @@ pub(crate) fn sql_keyword_seed_text(sql_variant: &str) -> String {
         .join("\n")
 }
 
-/// Returns whether a candidate matches the typed prefix ignoring case.
-fn matches_prefix(candidate: &str, prefix: &str) -> bool {
-    candidate
-        .to_ascii_lowercase()
-        .starts_with(&prefix.to_ascii_lowercase())
-}
-
-/// Returns whether one character can be part of a SQL completion token.
-fn is_sql_completion_identifier_char(value: char) -> bool {
-    value.is_ascii_alphanumeric() || value == '_'
-}
-
 /// Applies the user's current keyword casing preference to one completion.
 pub(crate) fn apply_completion_keyword_case(keyword: &str, prefix: &str) -> String {
     if prefix
@@ -404,376 +515,6 @@ pub(crate) fn apply_completion_keyword_case(keyword: &str, prefix: &str) -> Stri
     }
 
     keyword.to_ascii_uppercase()
-}
-
-/// Returns alias completions for expression contexts.
-fn alias_completions(aliases: &[SqlAlias], prefix: &str) -> Vec<SqlCompletionItem> {
-    aliases
-        .iter()
-        .filter(|alias| matches_prefix(&alias.alias, prefix))
-        .map(|alias| SqlCompletionItem {
-            label: alias.alias.clone(),
-            insert_text: alias.alias.clone(),
-            kind: SqlCompletionKind::Alias,
-        })
-        .collect()
-}
-
-/// Returns visible source qualifiers for expression contexts.
-fn source_qualifier_completions(sources: &[SqlSource], prefix: &str) -> Vec<SqlCompletionItem> {
-    sources
-        .iter()
-        .filter(|source| matches_prefix(source.effective_qualifier(), prefix))
-        .map(|source| SqlCompletionItem {
-            label: source.effective_qualifier().to_string(),
-            insert_text: source.effective_qualifier().to_string(),
-            kind: if source.alias.is_some() {
-                SqlCompletionKind::Alias
-            } else {
-                SqlCompletionKind::Table
-            },
-        })
-        .collect()
-}
-
-/// Returns table, schema, and CTE completions for table-source contexts.
-fn table_source_completions(
-    metadata: Option<&SqlMetadata>,
-    ctes: &[String],
-    qualifier: Option<&str>,
-    prefix: &str,
-) -> Vec<SqlCompletionItem> {
-    let mut items = Vec::new();
-
-    if let Some(metadata) = metadata {
-        if let Some(schema_name) = qualifier {
-            items.extend(schema_table_completions(metadata, schema_name, prefix));
-        } else {
-            items.extend(schema_completions(metadata, prefix));
-            items.extend(all_table_completions(metadata, prefix));
-        }
-    }
-
-    if qualifier.is_none() {
-        items.extend(
-            ctes.iter()
-                .filter(|cte| matches_prefix(cte, prefix))
-                .map(|cte| SqlCompletionItem {
-                    label: cte.clone(),
-                    insert_text: cte.clone(),
-                    kind: SqlCompletionKind::Cte,
-                }),
-        );
-    }
-
-    items
-}
-
-/// Returns table completions from one schema qualifier.
-fn schema_table_completions(
-    metadata: &SqlMetadata,
-    schema_name: &str,
-    prefix: &str,
-) -> Vec<SqlCompletionItem> {
-    metadata
-        .schemas
-        .iter()
-        .filter(|schema| schema.name.eq_ignore_ascii_case(schema_name))
-        .flat_map(|schema| {
-            schema
-                .tables
-                .iter()
-                .filter(|table| matches_prefix(&table.name, prefix))
-                .map(|table| SqlCompletionItem {
-                    label: table.name.clone(),
-                    insert_text: table.name.clone(),
-                    kind: SqlCompletionKind::Table,
-                })
-        })
-        .collect()
-}
-
-/// Returns schema completions when a table source may be schema-qualified.
-fn schema_completions(metadata: &SqlMetadata, prefix: &str) -> Vec<SqlCompletionItem> {
-    metadata
-        .schemas
-        .iter()
-        .filter(|schema| matches_prefix(&schema.name, prefix))
-        .map(|schema| SqlCompletionItem {
-            label: schema.name.clone(),
-            insert_text: schema.name.clone(),
-            kind: SqlCompletionKind::Schema,
-        })
-        .collect()
-}
-
-/// Returns all visible table completions without requiring a schema qualifier.
-fn all_table_completions(metadata: &SqlMetadata, prefix: &str) -> Vec<SqlCompletionItem> {
-    metadata
-        .schemas
-        .iter()
-        .flat_map(|schema| {
-            schema
-                .tables
-                .iter()
-                .filter(|table| matches_prefix(&table.name, prefix))
-                .map(|table| SqlCompletionItem {
-                    label: table.name.clone(),
-                    insert_text: table.name.clone(),
-                    kind: SqlCompletionKind::Table,
-                })
-        })
-        .collect()
-}
-
-/// Returns column or table completions after a qualifier and dot.
-fn qualified_member_completions(
-    metadata: Option<&SqlMetadata>,
-    sources: &[SqlSource],
-    qualifier: &str,
-    prefix: &str,
-) -> Vec<SqlCompletionItem> {
-    let Some(metadata) = metadata else {
-        return Vec::new();
-    };
-
-    if let Some(source) = sources
-        .iter()
-        .find(|source| source.effective_qualifier().eq_ignore_ascii_case(qualifier))
-    {
-        return source_column_completions(metadata, source, prefix);
-    }
-
-    schema_table_completions(metadata, qualifier, prefix)
-}
-
-/// Returns columns from visible sources in expression contexts.
-fn visible_source_column_completions(
-    metadata: Option<&SqlMetadata>,
-    sources: &[SqlSource],
-    prefix: &str,
-) -> Vec<SqlCompletionItem> {
-    let Some(metadata) = metadata else {
-        return Vec::new();
-    };
-
-    sources
-        .iter()
-        .flat_map(|source| source_column_completions(metadata, source, prefix))
-        .collect()
-}
-
-/// Returns column completions for a resolved source.
-fn source_column_completions(
-    metadata: &SqlMetadata,
-    source: &SqlSource,
-    prefix: &str,
-) -> Vec<SqlCompletionItem> {
-    metadata
-        .schemas
-        .iter()
-        .filter(|schema| {
-            source
-                .schema
-                .as_ref()
-                .is_none_or(|source_schema| schema.name.eq_ignore_ascii_case(source_schema))
-        })
-        .flat_map(|schema| schema.tables.iter())
-        .find(|table| table.name.eq_ignore_ascii_case(&source.table))
-        .map(|table| {
-            table
-                .columns
-                .iter()
-                .filter(|column| matches_prefix(column, prefix))
-                .map(|column| SqlCompletionItem {
-                    label: column.clone(),
-                    insert_text: column.clone(),
-                    kind: SqlCompletionKind::Column,
-                })
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// Removes duplicate labels while preserving first-match priority.
-fn dedupe_completion_items(items: Vec<SqlCompletionItem>) -> Vec<SqlCompletionItem> {
-    let mut seen = BTreeSet::new();
-    let mut deduped = Vec::new();
-
-    for item in items {
-        let key = format!("{:?}:{}", item.kind, item.label.to_ascii_lowercase());
-        if seen.insert(key) {
-            deduped.push(item);
-        }
-    }
-
-    deduped
-}
-
-/// Captures the typed prefix and optional qualifier at the cursor.
-fn completion_input_at(sql_text: &str, cursor_char_offset: usize) -> CompletionInput {
-    let cursor_byte_offset = byte_offset_for_char(sql_text, cursor_char_offset);
-    let before_cursor = &sql_text[..cursor_byte_offset];
-    let prefix_start_byte = before_cursor
-        .char_indices()
-        .rev()
-        .find_map(|(index, value)| {
-            if is_sql_completion_identifier_char(value) {
-                None
-            } else {
-                Some(index + value.len_utf8())
-            }
-        })
-        .unwrap_or(0);
-
-    let prefix = before_cursor[prefix_start_byte..].to_string();
-    let before_prefix = &before_cursor[..prefix_start_byte];
-    let qualifier = qualifier_before_dot(before_prefix);
-
-    CompletionInput {
-        prefix,
-        prefix_start_char: before_cursor[..prefix_start_byte].chars().count(),
-        qualifier,
-    }
-}
-
-/// Stores parsed input around the cursor for context detection and matching.
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct CompletionInput {
-    /// Text fragment immediately before the cursor.
-    prefix: String,
-    /// Character offset where the current prefix starts.
-    prefix_start_char: usize,
-    /// Qualifier before a dot, if the cursor is completing `qualifier.prefix`.
-    qualifier: Option<String>,
-}
-
-/// Returns the identifier immediately before a trailing dot.
-fn qualifier_before_dot(before_prefix: &str) -> Option<String> {
-    let trimmed = before_prefix.trim_end();
-    let without_dot = trimmed.strip_suffix('.')?;
-    let qualifier = without_dot
-        .chars()
-        .rev()
-        .take_while(|value| is_sql_completion_identifier_char(*value))
-        .collect::<String>()
-        .chars()
-        .rev()
-        .collect::<String>();
-
-    if qualifier.is_empty() {
-        None
-    } else {
-        Some(qualifier)
-    }
-}
-
-/// Converts a character offset into a safe byte offset.
-fn byte_offset_for_char(value: &str, char_offset: usize) -> usize {
-    value
-        .char_indices()
-        .nth(char_offset)
-        .map(|(index, _)| index)
-        .unwrap_or(value.len())
-}
-
-/// Returns text up to one character offset.
-fn slice_to_char(value: &str, char_offset: usize) -> &str {
-    &value[..byte_offset_for_char(value, char_offset)]
-}
-
-/// Tokenizes SQL-ish text for tolerant, incomplete-query scanning.
-fn sql_words(sql_text: &str) -> Vec<String> {
-    let mut tokens = Vec::new();
-    let mut current = String::new();
-
-    for value in sql_text.chars() {
-        if is_sql_completion_identifier_char(value) || value == '.' {
-            current.push(value);
-        } else if !current.is_empty() {
-            tokens.push(std::mem::take(&mut current));
-        }
-    }
-
-    if !current.is_empty() {
-        tokens.push(current);
-    }
-
-    tokens
-}
-
-/// Returns whether the AS token appears after a table source target.
-fn previous_token_is_table_source(tokens: &[String]) -> bool {
-    let Some(as_index) = tokens.len().checked_sub(1) else {
-        return false;
-    };
-
-    tokens[..as_index]
-        .iter()
-        .rev()
-        .take(3)
-        .any(|token| matches!(token.to_ascii_lowercase().as_str(), "from" | "join"))
-}
-
-/// Returns whether the token stream looks like `FROM table alias_prefix`.
-fn looks_like_alias_definition_without_as(tokens: &[String]) -> bool {
-    let Some(table_source_index) = tokens.len().checked_sub(2) else {
-        return false;
-    };
-
-    matches!(
-        tokens[table_source_index].to_ascii_lowercase().as_str(),
-        "from" | "join"
-    )
-}
-
-/// Returns whether one token starts a subquery rather than a table name.
-fn is_sql_subquery_start(token: &str) -> bool {
-    token.starts_with('(')
-}
-
-/// Splits `schema.table` into schema/table parts.
-fn split_schema_table_name(token: &str) -> (Option<String>, String) {
-    let mut parts = token.rsplitn(2, '.');
-    let table = parts.next().unwrap_or_default().to_string();
-    let schema = parts.next().map(str::to_string);
-    (schema, table)
-}
-
-/// Returns whether one token is acceptable as an alias candidate.
-fn is_alias_token(token: &str) -> bool {
-    let lowered = token.to_ascii_lowercase();
-    !matches!(
-        lowered.as_str(),
-        "on" | "where"
-            | "join"
-            | "left"
-            | "right"
-            | "inner"
-            | "outer"
-            | "full"
-            | "cross"
-            | "group"
-            | "order"
-            | "limit"
-            | "union"
-    )
-}
-
-/// Extracts CTE names from simple WITH clauses.
-fn extract_cte_names(sql_text: &str) -> Vec<String> {
-    let tokens = sql_words(sql_text);
-    let mut ctes = Vec::new();
-
-    for window in tokens.windows(2) {
-        if window[0].eq_ignore_ascii_case("with") || window[0].ends_with(',') {
-            if !window[1].eq_ignore_ascii_case("recursive") {
-                ctes.push(window[1].trim_end_matches(',').to_string());
-            }
-        }
-    }
-
-    ctes
 }
 
 /// Returns whether the typed prefix looks like title-case SQL.
@@ -949,48 +690,31 @@ fn dialect_sql_keywords(sql_variant: &str) -> &'static [&'static str] {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        SqlCompletionContext, SqlCompletionItem, SqlCompletionKind, SqlMetadata, SqlMetadataCache,
-        SqlSchemaMetadata, SqlTableMetadata, complete_sql, detect_completion_context,
-        extract_sql_aliases, sql_keyword_seed_text,
-    };
-    use std::cell::Cell;
-    use std::time::Duration;
+    use super::scan::{Place, scan};
+    use super::*;
+
+    /// The suggestions alone, for the many tests that look at nothing else.
+    fn complete_sql(sql_variant: &str, sql_text: &str, cursor: usize, metadata: Option<&SqlMetadata>) -> Vec<SqlCompletionItem> {
+        SqlCompletionRequest { sql_variant, sql_text, cursor, metadata, selected_schema: None }.complete().items
+    }
 
     /// Builds fake database metadata so completion can be tested without a live DB.
     fn test_metadata() -> SqlMetadata {
         SqlMetadata {
             schemas: vec![
-                SqlSchemaMetadata {
-                    name: "public".to_string(),
-                    tables: vec![
-                        SqlTableMetadata {
-                            name: "foo".to_string(),
-                            columns: vec![
-                                "id".to_string(),
-                                "name".to_string(),
-                                "created_at".to_string(),
-                            ],
-                        },
-                        SqlTableMetadata {
-                            name: "device_log".to_string(),
-                            columns: vec![
-                                "device_id".to_string(),
-                                "timestamp".to_string(),
-                                "value".to_string(),
-                            ],
-                        },
-                    ],
-                },
-                SqlSchemaMetadata {
-                    name: "audit".to_string(),
-                    tables: vec![SqlTableMetadata {
-                        name: "events".to_string(),
-                        columns: vec!["event_id".to_string(), "event_type".to_string()],
-                    }],
-                },
+                schema("public", &[("foo", &["id", "name", "created_at"]), ("device_log", &["device_id", "timestamp", "value"])]),
+                schema("audit", &[("events", &["event_id", "event_type"])]),
             ],
+            ..SqlMetadata::default()
         }
+    }
+
+    fn schema(name: &str, tables: &[(&str, &[&str])]) -> SqlSchemaMetadata {
+        let tables = tables.iter().map(|(name, columns)| SqlTableMetadata {
+            name: (*name).to_owned(),
+            columns: Some(columns.iter().map(|column| (*column).to_owned()).collect()),
+        });
+        SqlSchemaMetadata { name: name.to_owned(), tables: tables.collect() }
     }
 
     /// Returns labels from completion items for compact assertions.
@@ -1289,62 +1013,180 @@ mod tests {
     }
 
     #[test]
-    fn context_detection_identifies_core_contexts() {
-        /*
-         * Context detection is intentionally scanner-based so autocomplete can
-         * still work while SQL is incomplete. These cases cover the main
-         * branches the UI will depend on.
-         */
-        let (sql_text, cursor) = sql_with_cursor("select b_ from foo as bar");
-        assert_eq!(
-            detect_completion_context(&sql_text, cursor),
-            SqlCompletionContext::Expression
-        );
+    fn the_place_of_the_cursor_is_found_in_unfinished_sql() {
+        for (sql, expected) in [
+            ("|", Place::Expression),
+            ("select b| from foo as bar", Place::Expression),
+            ("select * from f|", Place::Table),
+            ("select * from foo, f|", Place::Table),
+            ("select * from foo a, (select 1) b, f|", Place::Table),
+            ("select * from foo left join |", Place::Table),
+            ("select a, b| from foo", Place::Expression),
+            ("select * from foo where a in (1, b|", Place::Expression),
+            ("select * from foo where a in (select b from c|", Place::Table),
+            ("select * from (|", Place::Table),
+            ("select count(|", Place::Expression),
+            ("select * from foo as b|", Place::Alias),
+            ("select * from foo b|", Place::Alias),
+            ("select * from sales.foo b|", Place::Alias),
+            ("select * from foo b w|", Place::Expression),
+            ("select 1 from foo; select b|", Place::Expression),
+            ("update f|", Place::Table),
+            ("select * from foo where a = 'from |", Place::Text),
+            ("select 1 -- from |", Place::Text),
+            ("select 'it''s' /* from */ from f|", Place::Table),
+        ] {
+            let cursor = sql.find('|').unwrap();
+            assert_eq!(scan(&sql.replace('|', ""), cursor, false).place, expected, "{sql}");
+        }
+    }
 
-        let (sql_text, cursor) = sql_with_cursor("select * from f_");
-        assert_eq!(
-            detect_completion_context(&sql_text, cursor),
-            SqlCompletionContext::TableSource
-        );
-
-        let (sql_text, cursor) = sql_with_cursor("select bar._ from foo as bar");
-        assert_eq!(
-            detect_completion_context(&sql_text, cursor),
-            SqlCompletionContext::QualifiedMember {
-                qualifier: "bar".to_string()
-            }
-        );
-
-        let (sql_text, cursor) = sql_with_cursor("select * from foo as b_");
-        assert_eq!(
-            detect_completion_context(&sql_text, cursor),
-            SqlCompletionContext::AliasDefinition
-        );
+    /// Each source as `name.with.dots alias`.
+    fn sources(sql: &str) -> Vec<String> {
+        let text = |part: &Part| match part {
+            Part::Name(name) => name.clone(),
+            Part::SelectedSchema => String::from("*"),
+        };
+        let found = scan(sql, 0, false).sources;
+        found.iter().map(|source| format!("{} {}", source.name.iter().map(text).collect::<Vec<_>>().join("."), source.alias.as_deref().unwrap_or("-"))).collect()
     }
 
     #[test]
-    fn alias_extraction_supports_as_and_plain_aliases() {
-        /*
-         * Users commonly write both `foo AS f` and `foo f`. The alias scanner
-         * should tolerate both forms because autocomplete runs on incomplete
-         * SQL before full parser validation can succeed.
-         */
-        let aliases = extract_sql_aliases(
-            "select * from public.foo as f join audit.events e on e.event_id = f.id",
-        );
+    fn the_tables_of_a_query_are_found_however_they_are_written() {
+        assert_eq!(sources("select * from public.foo as f join audit.events e on e.event_id = f.id"), ["public.foo f", "audit.events e"]);
+        assert_eq!(sources("select * from a, b x, c where 1 = 1"), ["a -", "b x", "c -"]);
+        assert_eq!(sources("select * from ??schema??.orders o"), ["*.orders o"]);
+        assert_eq!(sources("select * from db.sales.\"Order \"\"Items\"\"\" i, `x y`, [a b].[c d]"), ["db.sales.Order \"Items\" i", "x y -", "a b.c d -"]);
+        assert_eq!(sources("select * from (select id from inside) t, after"), [" t", "after -", "inside -"]);
+        assert_eq!(sources("select a[1] from numbers(1, 2) n -- from no\n join last"), [" n", "last -"]);
+        assert_eq!(sources("select * from sales. where a = 1"), Vec::<String>::new());
+        assert_eq!(sources("select 1 from first; select 2 from second"), ["first -"]);
+    }
 
-        assert!(
-            aliases.iter().any(|alias| alias.alias == "f"
-                && alias.schema.as_deref() == Some("public")
-                && alias.table == "foo"),
-            "Alias extraction should identify schema-qualified AS aliases."
-        );
-        assert!(
-            aliases
-                .iter()
-                .any(|alias| alias.alias == "e" && alias.table == "events"),
-            "Alias extraction should identify plain JOIN aliases."
-        );
+    /// What is inserted where `|` is, and the SQL after the first suggestion is chosen.
+    fn offered(variant: &str, sql: &str, metadata: &SqlMetadata, selected_schema: Option<&str>) -> (Vec<String>, String) {
+        let cursor = sql[..sql.find('|').unwrap()].chars().count();
+        let sql_text = sql.replacen('|', "", 1);
+        let found = SqlCompletionRequest { sql_variant: variant, sql_text: &sql_text, cursor, metadata: Some(metadata), selected_schema }.complete();
+        let first = found.items.first().map(|item| item.insert_text.clone()).unwrap_or_default();
+        let characters: Vec<char> = sql_text.chars().collect();
+        let (start, end) = (&characters[..found.replace.start], &characters[found.replace.end..]);
+        let names = found.items.into_iter().filter(|item| item.kind != SqlCompletionKind::Keyword).map(|item| item.insert_text).collect();
+        (names, start.iter().collect::<String>() + &first + &end.iter().collect::<String>())
+    }
+
+    #[test]
+    fn the_schema_that_is_chosen_for_the_report_is_filled_in() {
+        let metadata = test_metadata();
+        let names = |sql, schema| offered("Generic SQL", sql, &metadata, schema).0;
+        assert_eq!(names("select * from ??schema??.|", Some("audit")), ["events"]);
+        assert_eq!(names("select * from ??schema??.|", None), ["foo", "device_log", "events"]);
+        assert_eq!(names("select e.| from ??schema??.events e", Some("audit")), ["event_id", "event_type"]);
+        assert_eq!(names("select events.| from ??schema??.events", None), ["event_id", "event_type"]);
+    }
+
+    #[test]
+    fn names_that_need_quotes_get_them() {
+        let one = |tables| SqlMetadata { schemas: vec![schema("", tables)], ..SqlMetadata::default() };
+        let metadata = one(&[("Order Details", &["Unit Price", "order", "größe"]), ("a\"b", &[])]);
+        let after = |variant, sql| offered(variant, sql, &metadata, None).1;
+        assert_eq!(after("Generic SQL", "select * from ord|"), "select * from \"Order Details\"");
+        assert_eq!(after("MySQL", "select * from ord|"), "select * from `Order Details`");
+        assert_eq!(after("Generic SQL", "select * from a|"), "select * from \"a\"\"b\"");
+        // With a quote that is there already, open or closed.
+        assert_eq!(after("Generic SQL", "select * from \"Order D| where"), "select * from \"Order Details\" where");
+        assert_eq!(after("Generic SQL", "select * from \"Order D|\" where"), "select * from \"Order Details\" where");
+        assert_eq!(after("Generic SQL", "select d.\"Un| from \"Order Details\" d"), "select d.\"Unit Price\" from \"Order Details\" d");
+        assert_eq!(after("Generic SQL", "select d.or| from \"Order Details\" d"), "select d.\"order\" from \"Order Details\" d");
+        assert_eq!(after("Generic SQL", "select d.grö| from \"Order Details\" d"), "select d.größe from \"Order Details\" d");
+
+        let cases = one(&[("Orders", &[]), ("items", &[]), ("LINES", &[])]);
+        let names = |variant| offered(variant, "select * from |", &cases, None).0;
+        assert_eq!(names("Generic SQL"), ["Orders", "items", "LINES"]);
+        assert_eq!(names("PostgreSQL"), ["\"Orders\"", "items", "\"LINES\""]);
+        assert_eq!(names("Snowflake"), ["\"Orders\"", "\"items\"", "LINES"]);
+        let quoted = SqlMetadata { quote: Some('`'), ..metadata.clone() };
+        assert_eq!(offered("Generic SQL", "select * from ord|", &quoted, None).1, "select * from `Order Details`");
+    }
+
+    #[test]
+    fn tables_come_with_their_schema_where_there_are_several() {
+        let metadata = test_metadata();
+        assert_eq!(offered("Generic SQL", "select * from ev|", &metadata, None).1, "select * from audit.events");
+        assert_eq!(offered("Generic SQL", "select * from audit.ev|", &metadata, None).1, "select * from audit.events");
+        let one = SqlMetadata { schemas: vec![schema("main", &[("events", &[])])], ..SqlMetadata::default() };
+        assert_eq!(offered("Generic SQL", "select * from ev|", &one, None).1, "select * from events");
+    }
+
+    #[test]
+    fn other_databases_are_read_when_they_are_named() {
+        let mut metadata = SqlMetadata {
+            database: String::from("shop"),
+            databases: vec![SqlDatabaseMetadata { name: String::from("archive"), schemas: None }],
+            ..test_metadata()
+        };
+        let needed = |metadata: &SqlMetadata, sql: &str| {
+            SqlCompletionRequest { sql_variant: "Generic SQL", sql_text: sql, cursor: sql.chars().count(), metadata: Some(metadata), selected_schema: None }.names_needed()
+        };
+        assert_eq!(offered("Generic SQL", "select * from arc|", &metadata, None).0, ["archive"]);
+        assert_eq!(offered("Generic SQL", "select * from shop.|", &metadata, None).0, ["public", "audit"]);
+        assert_eq!(offered("Generic SQL", "select * from shop.audit.|", &metadata, None).0, ["events"]);
+        let read = SqlNamesWanted::Database(String::from("archive"));
+        assert_eq!(needed(&metadata, "select * from archive."), [read.clone()]);
+        assert_eq!(needed(&metadata, "select * from Archive.old.orders o where o."), [read.clone()]);
+
+        let mut old = schema("old", &[("orders", &[])]);
+        old.tables[0].columns = None;
+        metadata.add(&read, SqlNamesFound::Database(vec![old]));
+        assert_eq!(needed(&metadata, "select * from archive."), []);
+        assert_eq!(offered("Generic SQL", "select * from archive.|", &metadata, None).0, ["old"]);
+        assert_eq!(offered("Generic SQL", "select * from archive.old.|", &metadata, None).0, ["orders"]);
+        let columns = needed(&metadata, "select * from Archive.old.Orders o where o.");
+        assert_eq!(columns, [SqlNamesWanted::Columns(SqlTableId { database: "archive".into(), schema: "old".into(), name: "orders".into() })]);
+        metadata.add(&columns[0], SqlNamesFound::Columns(vec![String::from("total")]));
+        assert_eq!(offered("Generic SQL", "select * from archive.old.orders o where o.|", &metadata, None).0, ["total"]);
+        assert_eq!(needed(&metadata, "select * from archive.old.orders o where o."), []);
+    }
+
+    #[test]
+    fn a_database_without_schemas_is_named_directly_before_its_tables() {
+        let metadata = SqlMetadata { database: String::from("shop"), schemas: vec![schema("", &[("orders", &["id"])])], ..SqlMetadata::default() };
+        assert_eq!(offered("MySQL", "select * from shop.|", &metadata, None).0, ["orders"]);
+        assert_eq!(offered("MySQL", "select o.| from shop.orders o", &metadata, None).0, ["id"]);
+        assert_eq!(offered("MySQL", "select * from |", &metadata, None).0, ["orders"]);
+    }
+
+    #[test]
+    fn only_columns_of_tables_in_the_query_are_needed() {
+        let mut metadata = test_metadata();
+        for table in metadata.schemas.iter_mut().flat_map(|schema| &mut schema.tables) {
+            table.columns = None;
+        }
+        let needed = |sql: &str| {
+            let request = SqlCompletionRequest { sql_variant: "Generic SQL", sql_text: sql, cursor: 0, metadata: Some(&metadata), selected_schema: Some("audit") };
+            let name = |wanted: SqlNamesWanted| match wanted {
+                SqlNamesWanted::Columns(table) => format!("{}.{}", table.schema, table.name),
+                other => format!("{other:?}"),
+            };
+            request.names_needed().into_iter().map(name).collect::<Vec<_>>()
+        };
+        assert_eq!(needed("select 1"), Vec::<String>::new());
+        assert_eq!(needed("select * from foo, ??schema??.events e, foo again, unknown"), ["public.foo", "audit.events"]);
+        assert_eq!(needed("with foo as (select 1) select * from foo"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn numbers_and_texts_bring_up_nothing() {
+        let metadata = test_metadata();
+        let begun = |sql: &str| {
+            let request = SqlCompletionRequest { sql_variant: "Generic SQL", sql_text: sql, cursor: sql.chars().count(), metadata: Some(&metadata), selected_schema: None };
+            let found = request.complete();
+            found.is_begun && !found.items.is_empty()
+        };
+        assert!(begun("select fr"));
+        for sql in ["select 12", "select 1.", "select 'na", "select n", "select -- na"] {
+            assert!(!begun(sql), "{sql}");
+        }
     }
 
     #[test]
@@ -1366,83 +1208,6 @@ mod tests {
                 kind: SqlCompletionKind::Column,
             }),
             "Column completions should preserve kind metadata."
-        );
-    }
-
-    #[test]
-    fn metadata_cache_reuses_fresh_entries_and_can_be_invalidated() {
-        /*
-         * Metadata inspection can touch the database, so the app should reuse a
-         * fresh per-connection snapshot. Invalidating the cache after connection
-         * edits forces the next completion request to reload metadata.
-         */
-        let load_count = Cell::new(0);
-        let mut cache = SqlMetadataCache::new(Duration::from_secs(60));
-
-        let first = cache
-            .metadata_for_connection(10, || {
-                load_count.set(load_count.get() + 1);
-                Ok(test_metadata())
-            })
-            .expect("Initial metadata load should succeed.");
-        let second = cache
-            .metadata_for_connection(10, || {
-                load_count.set(load_count.get() + 1);
-                Ok(SqlMetadata::default())
-            })
-            .expect("Fresh cached metadata should be returned.");
-
-        assert_eq!(
-            load_count.get(),
-            1,
-            "Fresh metadata should be reused without calling the loader again."
-        );
-        assert_eq!(
-            first, second,
-            "The cache should return the original metadata while it is fresh."
-        );
-
-        cache.invalidate_all();
-        let _ = cache
-            .metadata_for_connection(10, || {
-                load_count.set(load_count.get() + 1);
-                Ok(SqlMetadata::default())
-            })
-            .expect("Metadata should reload after invalidation.");
-
-        assert_eq!(
-            load_count.get(),
-            2,
-            "Invalidating the cache should force a subsequent reload."
-        );
-    }
-
-    #[test]
-    fn metadata_cache_reloads_expired_entries() {
-        /*
-         * A zero-duration TTL gives a deterministic way to exercise expiration
-         * without sleeping. Production uses a two-hour TTL.
-         */
-        let load_count = Cell::new(0);
-        let mut cache = SqlMetadataCache::new(Duration::ZERO);
-
-        let _ = cache
-            .metadata_for_connection(10, || {
-                load_count.set(load_count.get() + 1);
-                Ok(test_metadata())
-            })
-            .expect("Initial metadata load should succeed.");
-        let _ = cache
-            .metadata_for_connection(10, || {
-                load_count.set(load_count.get() + 1);
-                Ok(test_metadata())
-            })
-            .expect("Expired metadata should reload.");
-
-        assert_eq!(
-            load_count.get(),
-            2,
-            "Expired metadata should call the loader again."
         );
     }
 }

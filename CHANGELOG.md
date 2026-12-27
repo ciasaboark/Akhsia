@@ -48,6 +48,10 @@ What has changed in each version of Akhsia.
 - Page numbers in the page set view's status line now count through the whole report, as they do when printing.
 - Zooming to fit in the page set view now makes a page as large as the window allows. It used to stop at 150% and leave a lot of space around the page.
 - Fixed a bug where the page set view could jump back to the first page when you clicked it.
+- The SQL editor now suggests the names of tables, fields, schemas and databases for ODBC connections too, once they are connected. While they are not, a line under the editor offers to connect.
+- The SQL editor now suggests names after `??schema??.`, after `database.schema.`, and for every table in a list such as `FROM a, b`.
+- The SQL editor now puts quotes around suggested names that need them.
+- Added "Refresh Table and Field Names" to the SQL editor's right-click menu.
 
 ## 1.0.2
 

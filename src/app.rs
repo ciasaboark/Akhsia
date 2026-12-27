@@ -42,9 +42,9 @@ use crate::query_execution::{
 use crate::report_storage::{
     PersistedReportPreview, import_report_with_version, normalize_report_path, save_report,
 };
-use crate::sql_completion::SqlMetadataCache;
+use crate::sql_names::{NamesRequest, SqlNames};
 use crate::state::{
-    AppState, ConnectionProfile, ConnectionRuntimeState, ConnectionType, ExecutionErrorAction,
+    AppState, ConnectionProfile, ConnectionRuntimeState, ExecutionErrorAction,
     ExecutionState, OpenReportState, QueryPart, QueryResult, QueryRunInputs, ReportAssetsV1, ReportAttachmentsV1,
     ReportDefinition, ReportLayout, ReportPrompt, ReportQuery, ReportSelection,
     CopyKind, next_select_all_target, selection_to_clipboard_text,
@@ -56,7 +56,7 @@ use crate::ui::workspace::page_layout::common::runtime::PageLayoutQueryRuntime;
 use crate::ui::workspace::page_layout::renderer::report_preview;
 use crate::ui::{
     EditReportDraft, NewReportDraft, ReportDialogInitialTab, ReportEditorQueryDiffV2, ShellCommand,
-    ShellComponent, ShellInput, ShellOutput, SqlCompletionMetadataProvider, action_state_for_state,
+    ShellComponent, ShellInput, ShellOutput, action_state_for_state,
     blueprint::error_dialog::AkhErrorDialog, show_about_window, show_desktop_integration_prompt,
     show_edit_connection_window, show_edit_query_dialog_at_tab, show_imported_report_dialog,
     show_manage_connections_window, show_new_report_dialog, show_preferences_window,
@@ -72,8 +72,6 @@ const EXECUTION_POLL_INTERVAL_MS: u64 = 16;
 const PROGRESS_SHOWN_EVERY_MS: u64 = 100;
 /// Short delay that lets GTK paint the refresh overlay before query work begins.
 const EXECUTION_START_DELAY_MS: u64 = 250;
-/// Duration that database metadata remains fresh for SQL completion.
-const SQL_METADATA_CACHE_TTL: Duration = Duration::from_secs(2 * 60 * 60);
 /// Amount of effective scroll movement needed before Ctrl-wheel changes zoom.
 
 /// Returns a stable path used when deciding whether a report file is already open.
@@ -327,7 +325,10 @@ pub(crate) struct AppModel {
     preference_store: PreferenceStore,
     /// Follows the size and state of the main window, to remember them.
     window_tracker: Rc<crate::window_state::Tracker>,
-    sql_metadata_cache: Rc<RefCell<SqlMetadataCache>>,
+    /// The names of tables and columns that SQL editors suggest.
+    sql_names: SqlNames,
+    /// Connections that an open SQL editor asked for, whether or not a report uses them.
+    editor_connections: HashSet<String>,
     next_connection_id: Rc<Cell<u64>>,
     next_report_id: u64,
     next_execution_token: u64,
@@ -466,6 +467,8 @@ pub(crate) enum AppInput {
         connection_name: String,
         result: Result<(), String>,
     },
+    /// An SQL editor needs a connection, or none any more, to suggest names.
+    EditorNames(NamesRequest),
     /// Reports that a Save As dialog was dismissed without choosing a path.
     SaveReportAsCanceled,
     /// Clears the active report table selection.
@@ -2192,19 +2195,24 @@ impl SimpleComponent for AppModel {
         let state_window_at_start = state.settings.window.main;
         let state_assistant_placement = state.settings.window.assistant_panel;
         let state_assistant_attach_dir = state.settings.files.last_assistant_attach_dir.clone();
+        let connection_profiles = Rc::new(RefCell::new(loaded_connection_profiles));
+        let connection_manager = ConnectionManager::default();
+        let sql_names = SqlNames::new(connection_profiles.clone(), connection_manager.clone(), {
+            let input_sender = sender.input_sender().clone();
+            move |request| input_sender.emit(AppInput::EditorNames(request))
+        });
         let mut model = AppModel {
             services,
             scheduler_exit_pending: false,
             state,
             shell,
             accelerators,
-            connection_profiles: Rc::new(RefCell::new(loaded_connection_profiles)),
-            connection_manager: ConnectionManager::default(),
+            connection_profiles,
+            connection_manager,
             window_tracker: Rc::new(crate::window_state::Tracker::new(state_window_at_start)),
             preference_store,
-            sql_metadata_cache: Rc::new(RefCell::new(SqlMetadataCache::new(
-                SQL_METADATA_CACHE_TTL,
-            ))),
+            sql_names,
+            editor_connections: HashSet::new(),
             next_connection_id: Rc::new(Cell::new(next_connection_id)),
             next_report_id: 1,
             next_execution_token: 1,
@@ -2568,6 +2576,7 @@ impl SimpleComponent for AppModel {
             } => {
                 self.apply_manual_connection_result(connection_name, result);
             }
+            AppInput::EditorNames(request) => self.handle_editor_names(request, &sender),
             AppInput::SaveReportAsCanceled => {
                 self.pending_save_flow = None;
             }
@@ -2694,7 +2703,7 @@ impl AppModel {
         for profile in reconnect_profiles {
             self.connect_profile(profile, sender);
         }
-        self.sql_metadata_cache.borrow_mut().invalidate_all();
+        self.sql_names.forget();
         self.sync_shell_state();
         self.sync_accelerators();
         saved
@@ -2794,7 +2803,7 @@ impl AppModel {
     /// closes or changes connection. Inactive reports and all query-level targets
     /// still count; footer selection alone never owns a database session.
     fn sync_report_connection_usage(&mut self) {
-        let names = open_report_connection_names(&self.state.loaded_reports);
+        let names = self.connection_names_in_use();
         let ids = self
             .state
             .connection_profiles
@@ -2808,35 +2817,33 @@ impl AppModel {
             .retain(|name, _| names.contains(name));
     }
 
-    /// Builds the metadata provider used by SQL editor completion dialogs.
-    fn sql_completion_metadata_provider(&self) -> SqlCompletionMetadataProvider {
-        let connection_profiles = self.connection_profiles.clone();
-        let metadata_cache = self.sql_metadata_cache.clone();
+    /// The connections that may be open: those of open reports, and those that an open SQL editor asked for.
+    fn connection_names_in_use(&self) -> HashSet<String> {
+        let mut names = open_report_connection_names(&self.state.loaded_reports);
+        names.extend(self.editor_connections.iter().cloned());
+        names
+    }
 
-        Rc::new(move |connection_name| {
-            let connection_name = connection_name.filter(|value| !value.trim().is_empty())?;
-            let profile = connection_profiles
-                .borrow()
-                .iter()
-                .find(|profile| profile.name == connection_name)
-                .cloned()?;
-
-            if profile.connection_type != ConnectionType::Sqlite {
-                return None;
+    /// Does what an SQL editor needs to suggest names.
+    fn handle_editor_names(&mut self, request: NamesRequest, sender: &ComponentSender<Self>) {
+        match request {
+            NamesRequest::Connect(name) => {
+                let Some(profile) = self.state.connection_profile_by_name(&name).cloned() else { return };
+                self.editor_connections.insert(name);
+                self.connect_profile(profile, sender);
             }
-
-            match metadata_cache
-                .borrow_mut()
-                .metadata_for_connection(profile.id, || {
-                    crate::query_execution::sqlite::inspect_metadata(&profile)
-                }) {
-                Ok(metadata) => Some(metadata),
-                Err(error) => {
-                    eprintln!("{error}");
-                    None
+            NamesRequest::Lost(name) => {
+                if let Some(state) = self.state.connection_runtime_states.get_mut(&name).filter(|state| state.is_connected()) {
+                    *state = ConnectionRuntimeState::Disconnected;
                 }
+                self.sync_shell_state();
             }
-        })
+            NamesRequest::Closed => {
+                self.editor_connections.clear();
+                self.sync_report_connection_usage();
+                self.sync_shell_state();
+            }
+        }
     }
 
     /// Returns why a report should be treated as unsafe before execution.
@@ -2854,6 +2861,7 @@ impl AppModel {
 
     /// Pushes the latest application state into the running shell component.
     fn sync_shell_state(&self) {
+        self.sql_names.connections_changed(&self.state.connection_runtime_states);
         /*
          * The shell is treated as a pure view over application state. Sending a
          * complete snapshot keeps child components consistent even when several
@@ -3047,7 +3055,7 @@ impl AppModel {
                 show_new_report_dialog(
                     &self.shell_root_window(),
                     &connection_profiles,
-                    self.sql_completion_metadata_provider(),
+                    self.sql_names.clone(),
                     format!("Report{}", self.next_report_id),
                     move |draft| {
                         input_sender.emit(AppInput::CreateReport(draft));
@@ -3390,7 +3398,7 @@ impl AppModel {
         show_edit_query_dialog_at_tab(
             &self.shell_root_window(),
             &connection_profiles,
-            self.sql_completion_metadata_provider(),
+            self.sql_names.clone(),
             EditReportDraft {
                 title: active_report.report.title.clone(),
                 description: active_report.report.description.clone(),
@@ -3455,9 +3463,7 @@ impl AppModel {
         sender: &ComponentSender<Self>,
     ) {
         self.sync_report_connection_usage();
-        if !open_report_connection_names(&self.state.loaded_reports)
-            .contains(&connection_profile.name)
-        {
+        if !self.connection_names_in_use().contains(&connection_profile.name) {
             return;
         }
         let connection_name = connection_profile.name.clone();
@@ -3499,7 +3505,7 @@ impl AppModel {
         connection_name: String,
         result: Result<(), String>,
     ) {
-        if !open_report_connection_names(&self.state.loaded_reports).contains(&connection_name) {
+        if !self.connection_names_in_use().contains(&connection_name) {
             // A connect response can arrive after its last report has closed.
             self.sync_report_connection_usage();
             self.sync_shell_state();
@@ -3711,7 +3717,7 @@ impl AppModel {
         show_imported_report_dialog(
             &self.shell_root_window(),
             &connection_profiles,
-            self.sql_completion_metadata_provider(),
+            self.sql_names.clone(),
             title,
             pending_import.draft.description,
             pending_import.draft.sql,

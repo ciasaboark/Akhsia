@@ -1,10 +1,12 @@
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::sql_completion::{SqlNamesFound, SqlNamesWanted};
 use crate::state::{ConnectionProfile, ConnectionType};
 
 use super::odbc;
@@ -51,6 +53,25 @@ struct ManagedConnectionWorker {
     sender: Sender<ConnectionCommand>,
 }
 
+/// Why names for the SQL editor were not read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum NamesError {
+    /// There is no open connection, and one is never opened for this.
+    NotConnected,
+    /// They were not needed any more.
+    Stopped,
+    Failed(String),
+}
+
+/// Names to read through a connection, if it is open.
+struct NamesRequest {
+    wanted: SqlNamesWanted,
+    /// Set when nobody waits for the names any more.
+    stop: Arc<AtomicBool>,
+    /// Dropped without a call when the connection is given up.
+    respond: Box<dyn FnOnce(Result<SqlNamesFound, NamesError>) + Send>,
+}
+
 /// Commands accepted by one stateful connection worker.
 enum ConnectionCommand {
     /// Opens the backend connection without running report SQL.
@@ -59,6 +80,8 @@ enum ConnectionCommand {
     Disconnect,
     /// Executes one report query, connecting first if needed.
     Execute(QueryWorkItem),
+    /// Reads names for the SQL editor, without ever connecting for that.
+    ReadNames(NamesRequest),
     /// Retires the connection and drains queued work.
     Retire,
 }
@@ -382,6 +405,29 @@ impl ConnectionManager {
         }
 
         response_receiver
+    }
+
+    /// Reads names through the open connection of a profile. This never opens one, as that could ask the user to sign in.
+    pub(crate) fn read_names(
+        &self,
+        connection_id: u64,
+        wanted: SqlNamesWanted,
+        stop: Arc<AtomicBool>,
+        respond: impl FnOnce(Result<SqlNamesFound, NamesError>) + Send + 'static,
+    ) {
+        let worker = self
+            .inner
+            .lock()
+            .expect("connection manager mutex should not be poisoned")
+            .workers
+            .get(&connection_id)
+            .map(|worker| worker.sender.clone());
+        match worker {
+            Some(worker) => {
+                let _ = worker.send(ConnectionCommand::ReadNames(NamesRequest { wanted, stop, respond: Box::new(respond) }));
+            }
+            None => respond(Err(NamesError::NotConnected)),
+        }
     }
 
     /// Requests that a connection worker close its backend connection.
@@ -812,6 +858,14 @@ fn spawn_connection_worker(
                         );
                     }
                 }
+                ConnectionCommand::ReadNames(request) => {
+                    let result = if retired.load(Ordering::SeqCst) || request.stop.load(Ordering::Relaxed) {
+                        Err(NamesError::Stopped)
+                    } else {
+                        backend.read_names(&request.wanted, &request.stop)
+                    };
+                    (request.respond)(result);
+                }
                 ConnectionCommand::Retire => {
                     drain_cancelled_work(&receiver);
                     backend.disconnect();
@@ -964,6 +1018,27 @@ impl StatefulBackend {
         }
     }
 
+    /// Reads names through the connection if it is open. One that turns out to be broken is closed.
+    fn read_names(&mut self, wanted: &SqlNamesWanted, stop: &AtomicBool) -> Result<SqlNamesFound, NamesError> {
+        // The names of SQLite databases are read from their files.
+        let StatefulBackend::Odbc { connection } = self else { return Err(NamesError::NotConnected) };
+        let open = connection.as_ref().ok_or(NamesError::NotConnected)?;
+        // The ODBC library panics when it cannot clean up, which must not end the thread that reports use as well.
+        let result = catch_unwind(AssertUnwindSafe(|| super::odbc_structure::names(open, wanted, stop)));
+        let message = match result {
+            Ok(Ok(found)) => return Ok(found),
+            Ok(Err(_)) if stop.load(Ordering::Relaxed) => return Err(NamesError::Stopped),
+            Ok(Err(message)) if !open.is_dead().unwrap_or(false) => message,
+            _ => {
+                log::info!("The connection was lost while names were read from it");
+                let lost = connection.take();
+                let _ = catch_unwind(AssertUnwindSafe(|| drop(lost)));
+                return Err(NamesError::NotConnected);
+            }
+        };
+        Err(NamesError::Failed(message))
+    }
+
     /// Returns whether this backend currently has a live database handle.
     fn is_connected(&self) -> bool {
         match self {
@@ -1055,7 +1130,7 @@ fn drain_cancelled_work(receiver: &Receiver<ConnectionCommand>) {
             Ok(ConnectionCommand::Connect(response_sender)) => {
                 let _ = response_sender.send(Err(String::from("Connection was cancelled.")));
             }
-            Ok(ConnectionCommand::Disconnect) => {}
+            Ok(ConnectionCommand::Disconnect | ConnectionCommand::ReadNames(_)) => {}
             Ok(ConnectionCommand::Retire) => {}
             Err(mpsc::TryRecvError::Empty) | Err(mpsc::TryRecvError::Disconnected) => break,
         }
@@ -1139,6 +1214,21 @@ fn profile_fingerprint(connection_profile: &ConnectionProfile) -> String {
 #[cfg(test)]
 mod tests {
     /// Releasing the last report must really close SQLite, reject stale opens and allow later reuse.
+    #[test]
+    fn reading_names_never_opens_a_connection() {
+        let wanted = super::SqlNamesWanted::Overview;
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut closed = super::StatefulBackend::Odbc { connection: None };
+        assert_eq!(closed.read_names(&wanted, &stop), Err(super::NamesError::NotConnected));
+        assert!(!closed.is_connected());
+
+        let manager = super::ConnectionManager::default();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        manager.read_names(1, wanted, stop, move |result| sender.send(result).unwrap());
+        assert_eq!(receiver.recv().unwrap(), Err(super::NamesError::NotConnected));
+        assert!(manager.inner.lock().unwrap().workers.is_empty());
+    }
+
     #[test]
     fn report_connection_retention_closes_unused_sessions_and_prevents_reopening() {
         let path = std::env::temp_dir().join(format!("akhsia-report-owned-{}.sqlite", uuid::Uuid::new_v4()));

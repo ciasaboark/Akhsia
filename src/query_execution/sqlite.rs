@@ -314,7 +314,7 @@ pub(crate) fn inspect_metadata(
 
         tables.push(SqlTableMetadata {
             name: table_name,
-            columns,
+            columns: Some(columns),
         });
     }
 
@@ -323,6 +323,7 @@ pub(crate) fn inspect_metadata(
             name: String::from("main"),
             tables,
         }],
+        ..SqlMetadata::default()
     })
 }
 
@@ -598,7 +599,7 @@ mod tests {
         );
         assert!(
             schema.tables.iter().any(|table| table.name == "device_log"
-                && table.columns == ["id", "device_id", "created_at"]),
+                && table.columns.as_deref().unwrap() == ["id", "device_id", "created_at"]),
             "SQLite metadata should include table columns in database order."
         );
         assert!(
@@ -606,7 +607,7 @@ mod tests {
                 .tables
                 .iter()
                 .any(|table| table.name == "active_devices"
-                    && table.columns == ["id", "device_id"]),
+                    && table.columns.as_deref().unwrap() == ["id", "device_id"]),
             "SQLite metadata should include view columns."
         );
 
