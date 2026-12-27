@@ -25,6 +25,7 @@ What has changed in each version of Akhsia.
 - The AI assistant can now see the types of columns, and tell tables from views, in SQLite databases.
 - The AI assistant can now read the tables and columns of databases other than SQLite.
 - The AI assistant can now read long lists of tables and columns page by page, instead of only the beginning.
+- The AI assistant can now search a database's table and column names.
 - Long conversations with the AI assistant now use less memory and stay responsive.
 - Fixed a bug where a number in a list could be split over two lines in the AI assistant's chat.
 - You can now select and copy text across several messages in the AI assistant's chat, your own included.

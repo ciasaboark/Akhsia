@@ -244,48 +244,102 @@ struct Browse {
     #[serde(default)]
     tables: Vec<String>,
     schema: Option<String>,
+    contains: Option<String>,
     #[serde(default)]
     offset: usize,
 }
 
-/// The part of `total` entries that starts at `offset`, and what is said about the rest.
-fn page(what: &str, total: usize, offset: usize) -> Result<(std::ops::Range<usize>, Value), String> {
-    if offset > 0 && offset >= total {
-        return Err(format!("The offset {offset} is past the end: there are {total} {what}, and the first is at offset 0."));
-    }
-    let end = total.min(offset.saturating_add(PAGE));
-    let mut said = json!({ "counted": what, "total": total, "offset": offset, "returned": end - offset, "remaining": total - end });
-    if end < total {
-        said["next_offset"] = json!(end);
-    }
-    Ok((offset..end, said))
+/// What a list is of, and what was looked for in it.
+struct Listing<'a> {
+    /// `tables` or `columns`.
+    what: &'a str,
+    /// How many there are, whether or not they fit `contains`.
+    all: usize,
+    contains: Option<&'a str>,
 }
 
-fn entry(table: &TableStructure) -> Value {
-    let mut entry = json!({ "table": table.name, "kind": table.kind });
-    if let Some(schema) = &table.schema {
-        entry["schema"] = json!(schema);
+impl Listing<'_> {
+    /// The part that starts at `offset` of the `total` entries that fit, and what is said about the rest.
+    fn page(&self, total: usize, offset: usize) -> Result<(std::ops::Range<usize>, Value), String> {
+        let what = self.what;
+        if offset > 0 && offset >= total {
+            return Err(format!("The offset {offset} is past the end: there are {total} {what}, and the first is at offset 0."));
+        }
+        let end = total.min(offset.saturating_add(PAGE));
+        let mut said = json!({ "counted": what, "total": total, "offset": offset, "returned": end - offset, "remaining": total - end });
+        if end < total {
+            said["next_offset"] = json!(end);
+        }
+        let note = self.note(total, offset, end);
+        if !note.is_empty() {
+            said["note"] = json!(note);
+        }
+        Ok((offset..end, said))
     }
-    entry
+
+    /// Tells the model in words where it is in the list, as it may otherwise take a part for the whole. A list that is
+    /// complete needs none.
+    fn note(&self, total: usize, offset: usize, end: usize) -> String {
+        let Self { what, all, contains } = self;
+        let mut said = Vec::new();
+        if let Some(contains) = contains {
+            said.push(format!("All {all} {what} were searched, and {total} of them have {contains:?} in their name."));
+        }
+        if offset > 0 || end < total {
+            let page = if offset.is_multiple_of(PAGE) { format!("page {} of {}: ", offset / PAGE + 1, total.div_ceil(PAGE)) } else { String::new() };
+            let order = if *what == "tables" { ", in alphabetical order within each schema" } else { "" };
+            said.push(format!("This is {page}{what} {} to {end} of {total}{order}.", offset + 1));
+        }
+        if end < total {
+            said.push(format!("{} after these are not shown. To read on, call browse_database_schema again with offset {end} and everything else the same.", total - end));
+        } else if offset > 0 {
+            said.push(format!("The list ends here. The {offset} before these are not shown here."));
+        }
+        if offset > 0 || end < total {
+            said.push(String::from("Do not say that something is not there until you have read every page."));
+            if contains.is_none() {
+                said.push(String::from("To look for a part of a name, use contains instead, which searches all of them at once."));
+            }
+        }
+        said.join(" ")
+    }
+}
+
+fn has(name: &str, contains: Option<&str>) -> bool {
+    contains.is_none_or(|part| name.to_lowercase().contains(&part.to_lowercase()))
 }
 
 /// The tables of a database, or the columns of those named in `wanted`, one page of them.
-fn tables(profile: &ConnectionProfile, wanted: Wanted, offset: usize) -> Result<Value, String> {
+fn tables(profile: &ConnectionProfile, wanted: Wanted, contains: Option<&str>, offset: usize) -> Result<Value, String> {
     let found = structure::read(profile, wanted.clone())?;
-    if wanted.tables.is_empty() { list(&found, wanted.schema.as_deref(), offset) } else { describe(&found, &wanted.tables, offset) }
+    if wanted.tables.is_empty() { list(found, wanted.schema.as_deref(), contains, offset) } else { describe(found, &wanted.tables, contains, offset) }
 }
 
-fn list(found: &[TableStructure], schema: Option<&str>, offset: usize) -> Result<Value, String> {
+fn list(mut found: Vec<TableStructure>, schema: Option<&str>, contains: Option<&str>, offset: usize) -> Result<Value, String> {
+    let listing = Listing { what: "tables", all: found.len(), contains };
     if found.is_empty() {
         return match schema {
             Some(schema) => Err(format!("No tables were found in a schema named \"{schema}\". Call without schema to list those there are.")),
-            None => Ok(json!({ "tables": [], "page": page("tables", 0, offset)?.1, "note": "No tables came back. The database may have none, the sign-in may not be allowed to see them, or the driver may not list them." })),
+            None => Ok(json!({ "tables": [], "note": "No tables came back. The database may have none, the sign-in may not be allowed to see them, or the driver may not list them." })),
         };
     }
-    let (shown, said) = page("tables", found.len(), offset)?;
+    found.retain(|table| has(&table.name, contains));
+    let (shown, said) = listing.page(found.len(), offset)?;
     let more = shown.end < found.len();
-    let mut answer = json!({ "tables": found[shown].iter().map(entry).collect::<Vec<_>>(), "page": said });
-    // Which schemas there are helps to ask for less. They are in order, with the tables of each together.
+    // The tables of a schema are together. What they share is said once, as there can be many.
+    let groups = found[shown].chunk_by(|one, next| one.schema == next.schema).map(|tables| {
+        let mut group = json!({ "names": tables.iter().map(|table| &table.name).collect::<Vec<_>>() });
+        if let Some(schema) = &tables[0].schema {
+            group["schema"] = json!(schema);
+        }
+        let others: BTreeMap<&String, &String> = tables.iter().filter(|table| table.kind != "table").map(|table| (&table.name, &table.kind)).collect();
+        if !others.is_empty() {
+            group["not_tables"] = json!(others);
+        }
+        group
+    });
+    let mut answer = json!({ "tables": groups.collect::<Vec<_>>(), "page": said });
+    // Which schemas there are helps to ask for less.
     let schemas: Vec<&[TableStructure]> = found.chunk_by(|one, next| one.schema == next.schema).collect();
     if more && schemas.len() > 1 {
         answer["schemas"] = schemas.iter().take(MAX_SCHEMAS).map(|tables| json!({ "name": tables[0].schema, "tables": tables.len() })).collect();
@@ -297,15 +351,20 @@ fn list(found: &[TableStructure], schema: Option<&str>, offset: usize) -> Result
 }
 
 /// The columns of all tables are counted together, so that a page is never longer for more tables.
-fn describe(found: &[TableStructure], wanted: &[String], offset: usize) -> Result<Value, String> {
+fn describe(mut found: Vec<TableStructure>, wanted: &[String], contains: Option<&str>, offset: usize) -> Result<Value, String> {
     let missing: Vec<&String> = wanted.iter().filter(|asked| !found.iter().any(|table| table.is_named(asked))).collect();
     if found.is_empty() {
-        return Err(format!("There is no table of any of these names: {missing:?}. Call without tables to list those there are."));
+        return Err(format!("There is no table of any of these names: {missing:?}. Call without tables to list those there are, with contains to look for a part of a name."));
     }
-    let (shown, said) = page("columns", found.iter().map(|table| table.columns.len()).sum(), offset)?;
+    let count = |found: &[TableStructure]| found.iter().map(|table| table.columns.len()).sum::<usize>();
+    let listing = Listing { what: "columns", all: count(&found), contains };
+    for table in &mut found {
+        table.columns.retain(|(name, _)| has(name, contains));
+    }
+    let (shown, said) = listing.page(count(&found), offset)?;
     let mut listed = Vec::new();
     let mut start = 0;
-    for table in found {
+    for table in &found {
         let count = table.columns.len();
         let from = shown.start.clamp(start, start + count) - start;
         let to = shown.end.clamp(start, start + count) - start;
@@ -314,9 +373,10 @@ fn describe(found: &[TableStructure], wanted: &[String], offset: usize) -> Resul
         if from == to && !(count == 0 && offset == 0) {
             continue;
         }
-        let mut entry = entry(table);
-        entry["column_count"] = json!(count);
-        entry["columns"] = table.columns[from..to].iter().map(|(name, kind)| json!({ "name": name, "type": kind })).collect();
+        let mut entry = json!({ "table": table.name, "kind": table.kind, "column_count": count, "columns": table.columns[from..to] });
+        if let Some(schema) = &table.schema {
+            entry["schema"] = json!(schema);
+        }
         listed.push(entry);
     }
     Ok(json!({ "tables": listed, "not_found": missing, "page": said }))
@@ -353,8 +413,12 @@ fn browse(context: &mut Context<'_>, input: Browse) -> Result<Action, String> {
     let wants = if wanted.is_empty() { "read the names of the tables in" } else { "read the names and types of columns in" };
     let asked = wanted.clone();
     let wanted = Wanted { schema: schema.clone(), tables: wanted, most: MAX_DESCRIBED };
+    let contains = match input.contains.as_deref().filter(|part| !part.trim().is_empty()) {
+        Some(part) => Some(asked_name(part, MAX_TABLE_NAME).ok_or("contains must be a part of a name.")?.to_owned()),
+        None => None,
+    };
     let offset = input.offset;
-    let mut action = on_connection(context, &input.name, "Allow browsing the database?", "Allow Browsing", wants, move |profile| tables(&profile, wanted, offset))?;
+    let mut action = on_connection(context, &input.name, "Allow browsing the database?", "Allow Browsing", wants, move |profile| tables(&profile, wanted, contains.as_deref(), offset))?;
     let description = &mut action.preview.description;
     if let Some(schema) = schema {
         description.pop();
@@ -685,6 +749,7 @@ pub(super) fn tools() -> Vec<Tool> {
         properties["tables"] = json!({ "type": "array", "items": { "type": "string" }, "maxItems": MAX_DESCRIBED,
             "description": "Names of tables whose columns to read, each alone or as schema.table. Ask for all you need in one call. Leave out to list the tables." });
         properties["schema"] = json!({ "type": "string", "description": "Only look in this schema." });
+        properties["contains"] = json!({ "type": "string", "description": "Only return names with this text anywhere in them, in any case: names of tables, or names of columns when tables is given. Use this to look for something, as it searches all names at once." });
         properties["offset"] = json!({ "type": "integer", "minimum": 0, "description": "Where to go on: next_offset of the page before, with everything else the same. Leave out to start." });
         object(properties, &["name"])
     };
@@ -694,7 +759,7 @@ pub(super) fn tools() -> Vec<Tool> {
             get_connection,
         ),
         Tool::act(
-            ToolSpec::view("browse_database_schema", Area::Connections, "Connect to a database and read the names and types of its tables and columns.", "Without tables, lists the tables and views; with tables, gives the columns of each of those with their types (empty when none is known), several at once. Long answers come in pages: page says how many tables, or columns of all those tables together, there are in total and how many remain. To get those, call again with offset set to its next_offset. No data. The connection's own settings are read with get_connection.", browse_input).gated(),
+            ToolSpec::view("browse_database_schema", Area::Connections, "Connect to a database and read the names and types of its tables and columns.", "Without tables, lists the tables and views; with tables, gives the columns of each of those as [name, type] (empty when none is known), several at once. To find a table or column by a part of its name, give contains rather than reading everything. Long answers come in pages: page says how many tables, or columns of all those tables together, there are in total and how many remain. To get those, call again with offset set to its next_offset. No data. The connection's own settings are read with get_connection.", browse_input).gated(),
             browse,
         ),
         Tool::act(
@@ -749,19 +814,29 @@ mod tests {
         TableStructure { schema: Some(schema.into()), name: name.into(), kind: "table".into(), columns: (0..columns).map(|index| (format!("c{index}"), "int".into())).collect() }
     }
 
+    /// The tables of a list as `schema.name`.
+    fn listed(answer: &Value) -> Vec<String> {
+        let groups = answer["tables"].as_array().unwrap().iter();
+        groups.flat_map(|group| group["names"].as_array().unwrap().iter().map(|name| format!("{}.{}", group["schema"].as_str().unwrap(), name.as_str().unwrap()))).collect()
+    }
+
+    fn note(answer: &Value) -> &str {
+        answer["page"]["note"].as_str().unwrap_or_default()
+    }
+
     #[test]
     fn a_long_list_of_tables_is_read_page_by_page() {
         let mut all: Vec<TableStructure> = (0..700).map(|index| table("a", &format!("t{index:04}"), 0)).collect();
         all.extend((0..400).map(|index| table("b", &format!("t{index:04}"), 0)));
-        let (mut seen, mut offset, mut pages) = (Vec::new(), 0, 0);
+        let (mut seen, mut offset, mut notes) = (Vec::new(), 0, Vec::new());
         loop {
-            let answer = list(&all, None, offset).unwrap();
-            let shown = answer["tables"].as_array().unwrap();
-            seen.extend(shown.iter().map(|table| format!("{}.{}", table["schema"].as_str().unwrap(), table["table"].as_str().unwrap())));
+            let answer = list(all.clone(), None, None, offset).unwrap();
+            let shown = listed(&answer);
+            seen.extend(shown.iter().cloned());
+            notes.push(note(&answer).to_owned());
             let page = &answer["page"];
             assert_eq!((page["total"].as_u64(), page["returned"].as_u64()), (Some(1100), Some(shown.len() as u64)));
             assert_eq!(page["remaining"], json!(1100 - seen.len()));
-            pages += 1;
             let Some(next) = page.get("next_offset") else {
                 assert!(answer.get("schemas").is_none());
                 break;
@@ -769,14 +844,39 @@ mod tests {
             assert_eq!(answer["schemas"], json!([{ "name": "a", "tables": 700 }, { "name": "b", "tables": 400 }]));
             offset = next.as_u64().unwrap() as usize;
         }
-        assert_eq!(pages, 3);
         assert_eq!(seen, all.iter().map(|table| format!("{}.{}", table.schema.as_ref().unwrap(), table.name)).collect::<Vec<_>>());
-        // A list that just fits has nothing left, and there is nothing past the end.
-        assert_eq!(list(&all[..PAGE], None, 0).unwrap()["page"]["remaining"], json!(0));
-        assert!(list(&all, None, 1100).unwrap_err().contains("1100 tables"));
-        assert!(list(&all, None, usize::MAX).is_err());
-        assert!(list(&[], Some("c"), 0).unwrap_err().contains("\"c\""));
-        assert!(list(&[], None, 0).unwrap()["note"].is_string());
+        assert_eq!(notes.len(), 3);
+        assert!(notes[0].contains("page 1 of 3: tables 1 to 500 of 1100") && notes[0].contains("600 after these are not shown") && notes[0].contains("with offset 500 "), "{}", notes[0]);
+        assert!(notes[1].contains("page 2 of 3: tables 501 to 1000") && notes[1].contains("with offset 1000 "), "{}", notes[1]);
+        assert!(notes[2].contains("page 3 of 3") && notes[2].contains("ends here. The 1000 before") && !notes[2].contains("read on"), "{}", notes[2]);
+        assert!(notes.iter().all(|note| note.contains("until you have read every page") && note.contains("use contains")));
+        // Pages that the model starts elsewhere have no number.
+        let between = list(all.clone(), None, None, 650).unwrap();
+        assert!(note(&between).contains("This is tables 651 to 1100 of 1100"), "{}", note(&between));
+        // A list that just fits is complete, and there is nothing past the end.
+        let whole = list(all[..PAGE].to_vec(), None, None, 0).unwrap();
+        assert_eq!((&whole["page"]["remaining"], note(&whole)), (&json!(0), ""));
+        assert!(list(all.clone(), None, None, 1100).unwrap_err().contains("1100 tables"));
+        assert!(list(all, None, None, usize::MAX).is_err());
+        assert!(list(Vec::new(), Some("c"), None, 0).unwrap_err().contains("\"c\""));
+        assert!(list(Vec::new(), None, None, 0).unwrap()["note"].is_string());
+    }
+
+    #[test]
+    fn a_part_of_a_name_is_looked_for_in_everything() {
+        let mut all: Vec<TableStructure> = (0..1200).map(|index| table("a", &format!("t{index:04}"), 2)).collect();
+        all.push(table("b", "umber_Narwhal_12", 1));
+        let one = list(all.clone(), None, Some("NARWHAL"), 0).unwrap();
+        assert_eq!(listed(&one), ["b.umber_Narwhal_12"]);
+        assert_eq!(note(&one), "All 1201 tables were searched, and 1 of them have \"NARWHAL\" in their name.");
+        let none = list(all.clone(), None, Some("walrus"), 0).unwrap();
+        assert!(none["tables"].as_array().unwrap().is_empty() && note(&none).contains("All 1201 tables were searched, and 0 of them"));
+        // What fits can take several pages as well.
+        let many = list(all.clone(), None, Some("t"), 500).unwrap();
+        assert!(note(&many).contains("page 2 of 3") && !note(&many).contains("use contains"), "{}", note(&many));
+        let columns = describe(all[..3].to_vec(), &names(&["t0000", "t0001", "t0002"]), Some("C1"), 0).unwrap();
+        assert_eq!((&columns["tables"][2]["columns"], &columns["page"]["total"]), (&json!([["c1", "int"]]), &json!(3)));
+        assert!(note(&columns).contains("All 6 columns were searched"));
     }
 
     #[test]
@@ -785,17 +885,18 @@ mod tests {
         let asked = names(&["none", "small", "wide", "gone"]);
         let (mut seen, mut offset, mut parts) = (BTreeMap::<String, Vec<String>>::new(), 0, Vec::new());
         loop {
-            let answer = describe(&found, &asked, offset).unwrap();
+            let answer = describe(found.to_vec(), &asked, None, offset).unwrap();
             assert_eq!(answer["not_found"], json!(["gone"]));
             let tables = answer["tables"].as_array().unwrap();
             parts.push(tables.len());
             for table in tables {
                 let columns = seen.entry(format!("{}.{}", table["schema"].as_str().unwrap(), table["table"].as_str().unwrap())).or_default();
-                columns.extend(table["columns"].as_array().unwrap().iter().map(|column| column["name"].as_str().unwrap().to_owned()));
+                columns.extend(table["columns"].as_array().unwrap().iter().map(|column| column[0].as_str().unwrap().to_owned()));
             }
             let page = &answer["page"];
             assert_eq!((&page["counted"], &page["total"]), (&json!("columns"), &json!(1235)));
             assert_eq!(page["remaining"], json!(1235 - seen.values().map(Vec::len).sum::<usize>()));
+            assert!(note(&answer).contains(&format!("page {} of 3: columns", parts.len())));
             let Some(next) = page.get("next_offset") else { break };
             offset = next.as_u64().unwrap() as usize;
         }
@@ -804,7 +905,7 @@ mod tests {
             let names: Vec<String> = table.columns.iter().map(|(name, _)| name.clone()).collect();
             assert_eq!(seen[&format!("{}.{}", table.schema.as_ref().unwrap(), table.name)], names);
         }
-        assert!(describe(&found, &asked, 1235).is_err());
+        assert!(describe(found.to_vec(), &asked, None, 1235).is_err());
     }
 
     #[test]
@@ -814,20 +915,18 @@ mod tests {
         let mut profile: ConnectionProfile = serde_json::from_value(json!({ "id": 1, "name": "Local", "description": null, "connection_type": "sqlite", "driver_name": "SQLite", "fields": [] })).unwrap();
         profile.fields.push(ConnectionFieldValue { key: "database_file".into(), label: "File".into(), value: path.display().to_string(), required: true, mask_in_ui: false, exclude_from_export: false });
 
-        let all = tables(&profile, wanted(&[]), 0).unwrap();
-        assert_eq!(all["tables"].as_array().unwrap().len(), 4);
-        assert_eq!((&all["tables"][0]["kind"], &all["tables"][3]["kind"]), (&json!("table"), &json!("view")));
-        assert!(all["tables"][0].get("columns").is_none());
+        let all = tables(&profile, wanted(&[]), None, 0).unwrap();
+        assert_eq!(all["tables"], json!([{ "schema": "main", "names": ["orders", "other", "people", "totals"], "not_tables": { "totals": "view" } }]));
 
-        let some = tables(&profile, wanted(&["People", "main.orders", "missing"]), 0).unwrap();
+        let some = tables(&profile, wanted(&["People", "main.orders", "missing"]), None, 0).unwrap();
         let described: Vec<&str> = some["tables"].as_array().unwrap().iter().map(|table| table["table"].as_str().unwrap()).collect();
         assert_eq!(described, ["orders", "people"]);
-        assert_eq!(some["tables"][0]["columns"], json!([{ "name": "id", "type": "INTEGER" }, { "name": "total", "type": "REAL" }]));
-        let view = tables(&profile, wanted(&["totals"]), 0).unwrap();
-        assert_eq!(view["tables"][0]["columns"], json!([{ "name": "total", "type": "REAL" }, { "name": "one", "type": "" }]));
+        assert_eq!(some["tables"][0]["columns"], json!([["id", "INTEGER"], ["total", "REAL"]]));
+        let view = tables(&profile, wanted(&["totals"]), None, 0).unwrap();
+        assert_eq!(view["tables"][0]["columns"], json!([["total", "REAL"], ["one", ""]]));
         assert_eq!(some["not_found"], json!(["missing"]));
 
-        let none = tables(&profile, wanted(&["missing", "gone"]), 0).unwrap_err();
+        let none = tables(&profile, wanted(&["missing", "gone"]), None, 0).unwrap_err();
         assert!(none.contains("missing") && none.contains("gone"), "{none}");
         std::fs::remove_file(path).unwrap();
     }

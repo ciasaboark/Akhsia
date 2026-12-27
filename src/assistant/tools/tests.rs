@@ -1092,6 +1092,8 @@ fn the_request_to_browse_names_the_tables_asked_for() {
     // Nothing is asked of the user for what cannot be done.
     assert!(bench.prepare("browse_database_schema", &json!({"name": "Server", "schema": "a\nb"})).is_err());
     assert!(bench.prepare("browse_database_schema", &json!({"name": "Server", "offset": -1})).is_err());
+    assert!(bench.prepare("browse_database_schema", &json!({"name": "Server", "contains": "a\nb"})).is_err());
+    assert!(bench.prepare("browse_database_schema", &json!({"name": "Server", "contains": "ord"})).unwrap().preview.is_some());
 }
 
 
