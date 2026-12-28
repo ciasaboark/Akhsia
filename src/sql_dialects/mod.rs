@@ -232,6 +232,13 @@ pub(crate) fn all() -> &'static [SqlDialect] {
     &ALL
 }
 
+/// The names of all dialects as a menu shows them: the generic one, and the others in alphabetical order.
+pub(crate) fn names() -> Vec<&'static str> {
+    let mut names: Vec<&str> = ALL.iter().map(|dialect| dialect.name.as_str()).collect();
+    names[1..].sort_unstable_by_key(|name| name.to_lowercase());
+    names
+}
+
 /// The dialect with this name, or the generic one, as a report can come from a newer version of the application.
 pub(crate) fn named(name: &str) -> &'static SqlDialect {
     ALL.iter().find(|dialect| dialect.name == name).unwrap_or(&ALL[0])

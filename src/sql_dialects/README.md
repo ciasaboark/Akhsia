@@ -1,8 +1,10 @@
 # SQL dialects
 
 Each file here describes the SQL of one database: how names are written, its keywords and its functions. The SQL editor
-uses them for its suggestions, for the hint about arguments and to check queries. The **SQL Variant** menu lists the
-files in the order of `FILES` in `mod.rs`. `cargo test sql_dialects` reads all files and reports mistakes.
+uses them for its suggestions, for the hint about arguments and to check queries. `FILES` in `mod.rs` lists them. `cargo test sql_dialects` reads all files and reports mistakes.
+
+Many names of functions were checked against the lists of [sql-formatter](https://github.com/sql-formatter-org/sql-formatter)
+(MIT), and some were taken from them. The About window credits it.
 
 ## A file
 

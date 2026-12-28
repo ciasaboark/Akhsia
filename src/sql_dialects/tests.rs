@@ -139,6 +139,7 @@ fn drivers_and_servers_tell_the_dialect() {
     }
     assert_eq!(named("From the future").name, GENERIC);
     assert_eq!(all()[0].name, GENERIC);
+    assert_eq!((names().len(), &names()[..3]), (22, [GENERIC, "Apache Hive", "Apache Spark SQL"].as_slice()));
 }
 
 /// Queries like those in the documentation of each dialect.

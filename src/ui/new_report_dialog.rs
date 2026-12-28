@@ -1342,8 +1342,8 @@ fn install_insert_prompt_button(
 /// Builds the SQL dialect selector used by validation and future save logic.
 fn build_variant_selector() -> gtk::ComboBoxText {
     let selector = gtk::ComboBoxText::new();
-    for dialect in sql_dialects::all() {
-        selector.append_text(&dialect.name);
+    for name in sql_dialects::names() {
+        selector.append_text(name);
     }
     selector.set_active(Some(0));
     selector.set_tooltip_text(Some("Select the SQL dialect used by this report."));
@@ -1352,9 +1352,9 @@ fn build_variant_selector() -> gtk::ComboBoxText {
 
 /// Selects one SQL dialect in the combo box when that dialect is available.
 fn set_variant_selector_value(selector: &gtk::ComboBoxText, sql_variant: &str) {
-    if let Some(index) = sql_dialects::all()
+    if let Some(index) = sql_dialects::names()
         .iter()
-        .position(|dialect| dialect.name == sql_variant)
+        .position(|name| *name == sql_variant)
     {
         selector.set_active(Some(index as u32));
     }
