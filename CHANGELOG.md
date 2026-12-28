@@ -49,6 +49,7 @@ What has changed in each version of Akhsia.
 - Pages in the page set view are now drawn at the exact size they are shown.
 - The page minimap now fills in faster. It outlines each page first, and shows the page itself once you have been there.
 - Fixed a bug where the page set view flickered and briefly showed other pages while zooming.
+- Scrolling through a wide or long table is now smoother. When you scroll quickly, bars stand in for the text for a moment.
 
 ## 1.0.2
 

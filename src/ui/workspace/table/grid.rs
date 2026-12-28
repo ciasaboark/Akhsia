@@ -401,7 +401,44 @@ pub(super) fn style_override(preference: &TableTextStylePreference) -> Option<St
     })
 }
 
+/// How the text in the body of the table is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BodyText {
+    Drawn,
+    /// As bars about as long as the text, which takes next to no time.
+    Bars,
+}
+
+/// Text smaller than this, in pixels, cannot be read, and is always drawn as bars.
+const SMALLEST_TEXT_PX: f64 = 3.5;
+/// How wide a character is taken to be when its text is drawn as a bar, and how high the bar is, as shares of the font
+/// size.
+const BAR_CHARACTER: (f64, f64) = (0.52, 0.5);
+/// How dark a bar is next to the text it stands for.
+const BAR_OPACITY: f64 = 0.28;
+
+/// Sets how text looks in the table: smoothed in grey, which keeps it free of color fringes, and with its shapes and
+/// distances as they are, so that they are the same at every zoom.
+pub(super) fn use_table_text(cr: &cairo::Context) {
+    if let Ok(mut options) = cairo::FontOptions::new() {
+        options.set_antialias(cairo::Antialias::Gray);
+        options.set_hint_style(cairo::HintStyle::None);
+        options.set_hint_metrics(cairo::HintMetrics::Off);
+        cr.set_font_options(&options);
+    }
+}
+
+/// Draws the text of cells that share a font, which is set up once for all of them.
+struct TextPen {
+    layout: pango::Layout,
+    padding: f64,
+    /// The size of the font in pixels.
+    size: f64,
+    text: BodyText,
+}
+
 /// Everything needed to draw the grid once.
+#[derive(Clone, Copy)]
 pub(super) struct GridPainter<'a> {
     pub(super) layout: &'a GridLayout,
     pub(super) result: &'a QueryResult,
@@ -427,51 +464,88 @@ pub(super) fn alternate_shade(base: (f64, f64, f64, f64)) -> (f64, f64, f64, f64
 }
 
 impl GridPainter<'_> {
-    /// Draws the part of the grid inside `view`, given as left, top, right and bottom in content
-    /// coordinates. The context's origin is the content's origin.
-    pub(super) fn draw(&self, cr: &cairo::Context, view: (f64, f64, f64, f64)) {
-        let (left, top, right, bottom) = view;
-        let layout = self.layout;
-        let zoom = layout.zoom();
-        let pango_layout = pangocairo::functions::create_layout(cr);
-        pango_layout.set_single_paragraph_mode(true);
-        // Long text wraps onto as many lines as the row has room for; the last one is cut off
-        // with an ellipsis.
-        pango_layout.set_wrap(pango::WrapMode::WordChar);
-        pango_layout.set_ellipsize(pango::EllipsizeMode::End);
-
-        let columns = layout.visible_columns(left, right);
-        // Data rows.
-        if let (Some((first_row, last_row)), Some((first_col, last_col))) = (layout.visible_rows(top, bottom), columns) {
-            for row in first_row..=last_row {
-                let (row_top, row_height) = (layout.row_top(row), layout.row_height(row));
-                self.draw_selector_cell(cr, &pango_layout, row, row_top, row_height);
-                for column in first_col..=last_col {
-                    let selected = data_cell_is_selected(self.selection, row, column) || column_is_selected(self.selection, column);
-                    let text = cell_text(self.result, self.formats, row, column);
-                    self.draw_cell(
-                        cr,
-                        &pango_layout,
-                        (layout.column_left(column), row_top, layout.column_width(column), row_height),
-                        &text,
-                        selected,
-                        row,
-                    );
-                }
-            }
-        }
-        // The header band goes last so a frozen one covers the rows scrolling under it.
+    /// The header band where it is in `view`, given as left, top, right and bottom in content coordinates. It is drawn
+    /// after the body, so that a frozen one covers the rows scrolling under it.
+    pub(super) fn draw_header_band(&self, cr: &cairo::Context, (left, top, right, bottom): (f64, f64, f64, f64)) {
         let header_top = if self.freeze_header { top.max(0.0) } else { 0.0 };
-        if header_top <= bottom && layout.header_height() + header_top >= top {
+        if header_top <= bottom && self.layout.header_height() + header_top >= top {
             let _ = cr.save();
             cr.translate(0.0, header_top);
-            self.draw_header(cr, &pango_layout, left, right);
+            self.draw_header(cr, &self.pen(cr, true, BodyText::Drawn), left, right);
             let _ = cr.restore();
         }
-        let _ = zoom;
     }
 
-    fn draw_header(&self, cr: &cairo::Context, text: &pango::Layout, left: f64, right: f64) {
+    /// Draws some rows of the gutter, or of the columns given. The context's origin is the content's origin.
+    pub(super) fn draw_body(&self, cr: &cairo::Context, (first_row, last_row): (usize, usize), columns: Option<(usize, usize)>, text: BodyText) {
+        let layout = self.layout;
+        let pen = self.pen(cr, false, text);
+        let Some((first, last)) = columns else {
+            for row in first_row..=last_row {
+                self.draw_selector_cell(cr, &pen, row, layout.row_top(row), layout.row_height(row));
+            }
+            return;
+        };
+        let (left, right) = (layout.column_left(first), layout.column_right(last));
+        let custom = self.style.body_style.as_ref();
+        let (background, foreground) = custom.map_or((self.style.background, self.style.foreground), |custom| (custom.background, custom.text_color));
+        let alignment = custom.map_or(TextAlignmentV1::Left, |custom| custom.alignment);
+        // Every second row is a little different, whatever the base color is; a selected cell keeps the selection color.
+        for row in first_row..=last_row {
+            let shade = if self.alternate_rows && row % 2 == 1 { alternate_shade(background) } else { background };
+            self.fill(cr, (left, layout.row_top(row), right - left, layout.row_height(row)), shade);
+        }
+        for row in first_row..=last_row {
+            let (top, height) = (layout.row_top(row), layout.row_height(row));
+            for column in first..=last {
+                let rect = (layout.column_left(column), top, layout.column_width(column), height);
+                let selected = !self.selection.is_empty()
+                    && (data_cell_is_selected(self.selection, row, column) || column_is_selected(self.selection, column));
+                if selected {
+                    self.fill(cr, rect, self.style.selected_background);
+                }
+                let color = if selected { self.style.selected_foreground } else { foreground };
+                pen.draw(cr, rect, &cell_text(self.result, self.formats, row, column), color, alignment);
+            }
+        }
+        // The faint lines along the right of every column and the bottom of every row.
+        let (top, bottom) = (layout.row_top(first_row), layout.row_bottom(last_row));
+        for column in first..=last {
+            let x = layout.column_right(column).round() - 0.5;
+            cr.move_to(x, top);
+            cr.line_to(x, bottom);
+        }
+        for row in first_row..=last_row {
+            let y = layout.row_bottom(row).round() - 0.5;
+            cr.move_to(left, y);
+            cr.line_to(right, y);
+        }
+        self.stroke_lines(cr);
+    }
+
+    /// Sets up the drawing of text in the font of the header or of the body.
+    fn pen(&self, cr: &cairo::Context, header: bool, text: BodyText) -> TextPen {
+        let layout = pangocairo::functions::create_layout(cr);
+        layout.set_single_paragraph_mode(true);
+        // Long text wraps onto as many lines as the row has room for; the last one is cut off
+        // with an ellipsis.
+        layout.set_wrap(pango::WrapMode::WordChar);
+        layout.set_ellipsize(pango::EllipsizeMode::End);
+        let (font, underline) = text_font(self.style, header, self.layout.zoom());
+        layout.set_font_description(Some(&font));
+        if underline {
+            let attributes = pango::AttrList::new();
+            attributes.insert(pango::AttrInt::new_underline(pango::Underline::Single));
+            layout.set_attributes(Some(&attributes));
+        }
+        let size = f64::from(font.size()) / f64::from(pango::SCALE) * if font.is_size_absolute() { 1.0 } else { 96.0 / 72.0 };
+        // A font without a size gets the usual one.
+        let size = if size > 0.0 { size } else { 13.0 * self.layout.zoom() };
+        let text = if size * cr.matrix().yy() < SMALLEST_TEXT_PX { BodyText::Bars } else { text };
+        TextPen { layout, padding: self.layout.padding(), size, text }
+    }
+
+    fn draw_header(&self, cr: &cairo::Context, text: &TextPen, left: f64, right: f64) {
         let layout = self.layout;
         let header_height = layout.header_height();
         let style = self.style;
@@ -482,7 +556,7 @@ impl GridPainter<'_> {
         let all = self.selection.iter().any(|item| matches!(item, ReportSelection::All | ReportSelection::AllWithHeaders));
         let corner_selected = matches!(self.selection.first(), Some(ReportSelection::AllWithHeaders)) && all;
         self.fill(cr, (0.0, 0.0, layout.selector_width(), header_height), if corner_selected { style.header_selected_background } else { with_alpha(style.foreground, 0.04) });
-        self.draw_text(cr, text, (0.0, 0.0, layout.selector_width(), header_height), "◢", with_alpha(if corner_selected { style.header_selected_foreground } else { style.foreground }, 0.55), TextAlignmentV1::Center, false, false);
+        self.pen(cr, false, BodyText::Drawn).draw(cr, (0.0, 0.0, layout.selector_width(), header_height), "◢", with_alpha(if corner_selected { style.header_selected_foreground } else { style.foreground }, 0.55), TextAlignmentV1::Center);
         self.border(cr, (0.0, 0.0, layout.selector_width(), header_height));
 
         let Some((first, last)) = layout.visible_columns(left, right) else { return };
@@ -499,21 +573,12 @@ impl GridPainter<'_> {
             // The strip along the top that selects the whole column.
             self.fill(cr, (x, 0.0, width, layout.strip_height()), if column_is_selected(self.selection, column) { style.header_selected_background } else { with_alpha(style.foreground, 0.14) });
             let alignment = style.header_style.as_ref().map_or(TextAlignmentV1::Left, |custom| custom.alignment);
-            self.draw_text(
-                cr,
-                text,
-                (x, layout.strip_height(), width, header_height - layout.strip_height()),
-                name,
-                foreground,
-                alignment,
-                true,
-                false,
-            );
+            text.draw(cr, (x, layout.strip_height(), width, header_height - layout.strip_height()), name, foreground, alignment);
             self.border(cr, (x, 0.0, width, header_height));
         }
     }
 
-    fn draw_selector_cell(&self, cr: &cairo::Context, text: &pango::Layout, row: usize, top: f64, height: f64) {
+    fn draw_selector_cell(&self, cr: &cairo::Context, text: &TextPen, row: usize, top: f64, height: f64) {
         let selected = row_is_selected(self.selection, row);
         let layout = self.layout;
         let rect = (0.0, top, layout.selector_width(), height);
@@ -523,36 +588,8 @@ impl GridPainter<'_> {
         } else {
             ("›".to_string(), TextAlignmentV1::Center)
         };
-        self.draw_text(
-            cr,
-            text,
-            rect,
-            &label,
-            if selected { self.style.selected_foreground } else { with_alpha(self.style.foreground, 0.55) },
-            alignment,
-            false,
-            false,
-        );
-        self.border(cr, rect);
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn draw_cell(&self, cr: &cairo::Context, text_layout: &pango::Layout, rect: (f64, f64, f64, f64), text: &str, selected: bool, row: usize) {
-        let style = self.style;
-        let custom = style.body_style.as_ref();
-        let (mut background, foreground) = match (selected, custom) {
-            (true, _) => (style.selected_background, style.selected_foreground),
-            (false, Some(custom)) => (custom.background, custom.text_color),
-            (false, None) => (style.background, style.foreground),
-        };
-        // Every second row is a little different, whatever the base color is; a selected cell
-        // keeps the selection color.
-        if self.alternate_rows && row % 2 == 1 && !selected {
-            background = alternate_shade(background);
-        }
-        self.fill(cr, rect, background);
-        let alignment = custom.map_or(TextAlignmentV1::Left, |custom| custom.alignment);
-        self.draw_text(cr, text_layout, rect, text, foreground, alignment, false, false);
+        let color = if selected { self.style.selected_foreground } else { with_alpha(self.style.foreground, 0.55) };
+        text.draw(cr, rect, &label, color, alignment);
         self.border(cr, rect);
     }
 
@@ -564,58 +601,82 @@ impl GridPainter<'_> {
 
     /// Draws the faint line along the right and bottom of a cell.
     fn border(&self, cr: &cairo::Context, (x, y, width, height): (f64, f64, f64, f64)) {
-        let color = with_alpha(self.style.foreground, 0.14);
-        cr.set_source_rgba(color.0, color.1, color.2, color.3);
-        cr.set_line_width(1.0);
         cr.move_to((x + width).round() - 0.5, y);
         cr.line_to((x + width).round() - 0.5, y + height);
         cr.move_to(x, (y + height).round() - 0.5);
         cr.line_to(x + width, (y + height).round() - 0.5);
-        let _ = cr.stroke();
+        self.stroke_lines(cr);
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn draw_text(
+    fn stroke_lines(&self, cr: &cairo::Context) {
+        let color = with_alpha(self.style.foreground, 0.14);
+        cr.set_source_rgba(color.0, color.1, color.2, color.3);
+        cr.set_line_width(1.0);
+        let _ = cr.stroke();
+    }
+}
+
+impl TextPen {
+    /// Draws text in a cell, vertically centered.
+    fn draw(
         &self,
         cr: &cairo::Context,
-        text_layout: &pango::Layout,
         (x, y, width, height): (f64, f64, f64, f64),
         text: &str,
         color: (f64, f64, f64, f64),
         alignment: TextAlignmentV1,
-        header: bool,
-        _unused: bool,
     ) {
         if text.is_empty() || width <= 1.0 {
             return;
         }
-        let (font, underline) = text_font(self.style, header, self.layout.zoom());
-        text_layout.set_font_description(Some(&font));
-        let attributes = pango::AttrList::new();
-        if underline {
-            attributes.insert(pango::AttrInt::new_underline(pango::Underline::Single));
+        let padding = self.padding;
+        let inner = (width - 2.0 * padding).max(1.0);
+        if self.text == BodyText::Bars {
+            let character = (self.size * BAR_CHARACTER.0).max(0.1);
+            let characters = text.chars().take((inner / character).ceil() as usize).count();
+            let long = (characters as f64 * character).min(inner);
+            let high = (self.size * BAR_CHARACTER.1).min(height);
+            let left = match alignment {
+                TextAlignmentV1::Left => 0.0,
+                TextAlignmentV1::Center => (inner - long) / 2.0,
+                TextAlignmentV1::Right => inner - long,
+            };
+            cr.set_source_rgba(color.0, color.1, color.2, color.3 * BAR_OPACITY);
+            cr.rectangle(x + padding + left, y + (height - high) / 2.0, long, high);
+            let _ = cr.fill();
+            return;
         }
-        text_layout.set_attributes(Some(&attributes));
-        text_layout.set_text(text);
-        let padding = self.layout.padding();
-        text_layout.set_width(((width - 2.0 * padding).max(1.0) * f64::from(pango::SCALE)) as i32);
+        let layout = &self.layout;
+        layout.set_text(text);
+        layout.set_width((inner * f64::from(pango::SCALE)) as i32);
         // At least one line is always shown, however short the row.
         let vertical_padding = padding / 3.0;
-        text_layout.set_height(((height - 2.0 * vertical_padding).max(1.0) * f64::from(pango::SCALE)) as i32);
-        text_layout.set_alignment(match alignment {
+        layout.set_height(((height - 2.0 * vertical_padding).max(1.0) * f64::from(pango::SCALE)) as i32);
+        layout.set_alignment(match alignment {
             TextAlignmentV1::Left => pango::Alignment::Left,
             TextAlignmentV1::Center => pango::Alignment::Center,
             TextAlignmentV1::Right => pango::Alignment::Right,
         });
-        let (_, logical) = text_layout.pixel_extents();
-        let text_height = f64::from(logical.height());
-        let _ = cr.save();
-        cr.rectangle(x, y, width, height);
-        cr.clip();
+        let (ink, logical) = layout.pixel_extents();
+        let offset = ((height - f64::from(logical.height())) / 2.0).max(0.0);
+        // Only text that would leave the cell is clipped, which costs about as much as drawing it does.
+        let overflows = padding + f64::from(ink.x()) < 0.0
+            || padding + f64::from(ink.x() + ink.width()) > width
+            || offset + f64::from(ink.y()) < 0.0
+            || offset + f64::from(ink.y() + ink.height()) > height;
+        if overflows {
+            let _ = cr.save();
+            cr.rectangle(x, y, width, height);
+            cr.clip();
+        }
         cr.set_source_rgba(color.0, color.1, color.2, color.3);
-        cr.move_to(x + padding, y + ((height - text_height) / 2.0).max(0.0));
-        pangocairo::functions::show_layout(cr, text_layout);
-        let _ = cr.restore();
+        cr.move_to(x + padding, y + offset);
+        pangocairo::functions::show_layout(cr, layout);
+        if overflows {
+            let _ = cr.restore();
+        } else {
+            cr.new_path();
+        }
     }
 }
 
@@ -762,7 +823,7 @@ fn with_alpha(color: (f64, f64, f64, f64), alpha: f64) -> (f64, f64, f64, f64) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::app_settings::NullDisplayMode;
 
@@ -770,7 +831,7 @@ mod tests {
         GridLayout::new(vec![100.0, 50.0, 80.0], 1000, zoom)
     }
 
-    fn fitting_fixture() -> (QueryResult, GridStyle) {
+    pub(in crate::ui::workspace::table) fn fitting_fixture() -> (QueryResult, GridStyle) {
         use crate::state::{ResultCell, ResultColumn, ResultRow};
         let result = QueryResult {
             columns: vec![ResultColumn::new(String::from("note"), None)],
@@ -982,7 +1043,9 @@ mod tests {
         {
             let cr = cairo::Context::new(&surface).expect("context");
             cr.translate(0.0, -500.0);
-            painter.draw(&cr, (0.0, 500.0, 200.0, 600.0));
+            let view = (0.0, 500.0, 200.0, 600.0);
+            super::super::strips::Strips::default().paint(&painter, &cr, view, 1.0);
+            painter.draw_header_band(&cr, view);
         }
         surface.flush();
         let stride = surface.stride() as usize;

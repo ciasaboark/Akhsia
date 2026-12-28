@@ -14,6 +14,7 @@ mod formats;
 mod grid;
 mod minimap;
 mod query_tabs;
+mod strips;
 
 pub(crate) use canvas_view::{begin_report, build_toolbar, copy_selection, freeze_header, pinch_anchor, set_alternate_rows, set_freeze_header, set_show_row_numbers, show_row_numbers, zoom_with_wheel};
 pub(crate) use formats::CellFormats;
