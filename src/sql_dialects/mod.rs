@@ -13,7 +13,7 @@ mod checker;
 pub(crate) const GENERIC: &str = "Generic SQL";
 
 /// The files, in the order in which drivers are compared with them.
-const FILES: [(&str, &str); 14] = [
+const FILES: [(&str, &str); 15] = [
     ("generic", include_str!("generic.json")),
     ("sqlite", include_str!("sqlite.json")),
     ("postgresql", include_str!("postgresql.json")),
@@ -28,6 +28,7 @@ const FILES: [(&str, &str); 14] = [
     ("databricks", include_str!("databricks.json")),
     ("hive", include_str!("hive.json")),
     ("bigquery", include_str!("bigquery.json")),
+    ("db2", include_str!("db2.json")),
 ];
 
 static ALL: LazyLock<Vec<SqlDialect>> = LazyLock::new(|| read(&FILES).unwrap_or_else(|error| panic!("{error}")));
@@ -106,11 +107,18 @@ pub(crate) enum UnquotedNames {
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Checker {
+    Access,
+    AdaptiveServer,
     Bigquery,
     Databricks,
+    Db2,
+    Filemaker,
+    Firebird,
     #[default]
     Generic,
+    Hana,
     Hive,
+    Informix,
     Mssql,
     Mysql,
     Oracle,

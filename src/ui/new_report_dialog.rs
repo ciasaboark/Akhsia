@@ -492,8 +492,20 @@ pub(crate) fn sql_execution_review_reasons(sql_variant: &str, sql_text: &str) ->
 /// parsed again.
 fn remembered_unsafe_statements(sql_variant: &str, sql_text: &str) -> Option<Vec<String>> {
     super::sql_check_memo::remembered(sql_variant, sql_text, || {
-        find_unsafe_statements(dialect_from_name(sql_variant).as_ref(), sql_text)
+        classified_statements(sql_variant, sql_text)
     })
+}
+
+/// Returns the unsafe statements in SQL of one variant, or nothing when it cannot be parsed.
+fn classified_statements(sql_variant: &str, sql_text: &str) -> Option<Vec<String>> {
+    let checker = sql_dialects::named(sql_variant).checker;
+    let readable = checker.readable(sql_text);
+    let mut found = find_unsafe_statements(checker.dialect().as_ref(), &readable)?;
+    // What was replaced for the parser counts here as well.
+    if readable != sql_text {
+        collect_conservative_review_reasons(sql_text, &mut found);
+    }
+    Some(found)
 }
 
 /// Opens the shared report-query editor used by both create and edit flows.
@@ -3764,6 +3776,7 @@ enum ValidationErrorKind {
 /// Validates SQL text against the currently selected dialect.
 fn validate_sql(sql_variant: &str, sql_text: &str) -> Result<String, ValidationError> {
     let dialect = dialect_from_name(sql_variant);
+    let sql_text = &*sql_dialects::named(sql_variant).checker.readable(sql_text);
 
     let mut tokenizer = Tokenizer::new(dialect.as_ref(), sql_text);
     let tokens = tokenizer
@@ -3790,7 +3803,7 @@ fn validate_sql(sql_variant: &str, sql_text: &str) -> Result<String, ValidationE
 /// Validates that safe mode can allow the supplied SQL text.
 fn validate_sql_safety(sql_variant: &str, sql_text: &str) -> Result<(), ValidationError> {
     let dialect = dialect_from_name(sql_variant);
-    validate_sql_safety_with_dialect(dialect.as_ref(), sql_text)
+    validate_sql_safety_with_dialect(dialect.as_ref(), &sql_dialects::named(sql_variant).checker.readable(sql_text))
 }
 
 /// Validates that the parsed SQL consists only of safe SELECT statements.

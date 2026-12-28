@@ -357,5 +357,31 @@
       "CREATE OR REPLACE TABLE sales.copies AS SELECT * FROM sales.orders",
       "TRUNCATE TABLE sales.orders"
     ]
+  },
+  "IBM Db2": {
+    "valid": [
+      "SELECT CURRENT DATE - 3 MONTHS - 1 DAY, CURRENT TIMESTAMP FROM SYSIBM.SYSDUMMY1",
+      "SELECT id, name CONCAT ' x' FROM orders WHERE created > CURRENT DATE - 30 DAYS FETCH FIRST 10 ROWS ONLY WITH UR",
+      "SELECT LISTAGG(name, ', ') WITHIN GROUP (ORDER BY name) FROM orders GROUP BY ROLLUP(status) FOR READ ONLY",
+      "SELECT LEVEL, name FROM employees START WITH boss IS NULL CONNECT BY PRIOR id = boss",
+      "WITH big AS (SELECT * FROM orders WHERE total > 1) SELECT * FROM big OPTIMIZE FOR 10 ROWS",
+      "SELECT * FROM TABLE(MON_GET_CONNECTION(NULL, -1)) AS t"
+    ],
+    "broken": [
+      "SELECT a FROM",
+      "SELECT a b c FROM orders",
+      "SELECT * FROM orders WHERE (id = 1",
+      "SELECT * FROM orders GROUP id"
+    ],
+    "changes": [
+      "INSERT INTO orders (id) VALUES (1)",
+      "UPDATE orders SET status = 'x' WHERE id = 1",
+      "DELETE FROM orders",
+      "DROP TABLE orders",
+      "CREATE TABLE copies (id INTEGER)",
+      "SELECT id FROM FINAL TABLE (INSERT INTO orders (id) VALUES (1))",
+      "MERGE INTO orders o USING new n ON o.id = n.id WHEN MATCHED THEN DELETE",
+      "TRUNCATE TABLE orders IMMEDIATE"
+    ]
   }
 }

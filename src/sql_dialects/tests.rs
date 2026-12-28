@@ -125,6 +125,7 @@ fn drivers_and_servers_tell_the_dialect() {
         ("Databricks ODBC Driver", "", Some("Databricks")),
         ("Cloudera ODBC Driver for Apache Hive", "", Some("Apache Hive")),
         ("Simba ODBC Driver for Google BigQuery", "", Some("Google BigQuery")),
+        ("IBM DB2 ODBC DRIVER", "", Some("IBM Db2")),
         ("Some Driver", "", None),
     ] {
         assert_eq!(of(driver, server), expected, "{driver} {server}");
@@ -156,7 +157,7 @@ fn queries_from_the_documentation_are_understood() {
             mistakes.push(format!("{} has no samples", dialect.name));
             continue;
         };
-        let check = |sql: &String| sqlparser::parser::Parser::parse_sql(dialect.checker.dialect().as_ref(), sql).err();
+        let check = |sql: &String| sqlparser::parser::Parser::parse_sql(dialect.checker.dialect().as_ref(), &dialect.checker.readable(sql)).err();
         assert!(!samples.valid.is_empty() && !samples.broken.is_empty() && !samples._changes.is_empty(), "{}", dialect.name);
         mistakes.extend(samples.valid.iter().filter_map(|sql| Some(format!("{}: {sql}\n  {}", dialect.name, check(sql)?))));
         let passing = samples.broken.iter().chain(&samples.not_understood).filter(|sql| check(sql).is_none());

@@ -11,6 +11,8 @@ use sqlparser::tokenizer::Token;
 use super::Checker;
 
 mod mysql;
+mod own;
+mod readable;
 mod sqlite;
 
 /// Passes what a dialect of the parser says on, for one that only adds to it. The parser also asks for the type of a
@@ -56,10 +58,17 @@ fn is_word(parser: &Parser, ahead: usize, word: &str) -> bool {
 impl Checker {
     pub(crate) fn dialect(self) -> Box<dyn Dialect> {
         match self {
+            Self::Access => Box::new(own::ACCESS),
+            Self::AdaptiveServer => Box::new(own::AdaptiveServer),
             Self::Bigquery => Box::new(BigQueryDialect {}),
             Self::Databricks => Box::new(DatabricksDialect {}),
+            Self::Db2 => Box::new(own::DB2),
+            Self::Filemaker => Box::new(own::FILEMAKER),
+            Self::Firebird => Box::new(own::FIREBIRD),
             Self::Generic => Box::new(GenericDialect {}),
+            Self::Hana => Box::new(own::HANA),
             Self::Hive => Box::new(HiveDialect {}),
+            Self::Informix => Box::new(own::INFORMIX),
             Self::Mssql => Box::new(MsSqlDialect {}),
             Self::Mysql => Box::new(mysql::Mysql),
             Self::Oracle => Box::new(OracleDialect {}),

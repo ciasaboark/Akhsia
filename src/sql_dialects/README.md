@@ -13,7 +13,7 @@ files in the order of `FILES` in `mod.rs`. `cargo test sql_dialects` reads all f
 | `documentation` | The pages, with their version, that the file was written from. |
 | `drivers` | Parts of the names of its ODBC drivers, in lower case. |
 | `servers` | Parts of the names of its servers, for a dialect that shares its driver with another. |
-| `checker` | The rules with which queries are checked; see `checker.rs`. |
+| `checker` | The rules with which queries are checked; see `checker/`. |
 | `rules.quotes` | What can enclose names: `"\""`, `` "`" `` or `"[]"`. The first is used for names that are inserted. Where `"\""` is missing, double quotes enclose texts. |
 | `rules.unquoted_names` | `to_upper` or `to_lower` if the database changes the case of names without quotes. |
 | `rules.dummy_table` | The table to read from in a query that needs none, such as `DUAL`. |
@@ -60,3 +60,4 @@ files in the order of `FILES` in `mod.rs`. `cargo test sql_dialects` reads all f
 | Databricks | docs.databricks.com, 2026-12-27 | — | — |
 | Apache Hive | hive.apache.org, 2026-12-27 | Hive's source code (`FunctionRegistry.java`); sql-formatter | — |
 | Google BigQuery | cloud.google.com, 2026-12-27 | sql-formatter | Safe Mode asks about `SELECT * REPLACE (…)` |
+| IBM Db2 | 12.1 | sql-formatter | `XMLQUERY(… PASSING …)` |
