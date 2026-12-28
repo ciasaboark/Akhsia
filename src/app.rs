@@ -2346,7 +2346,6 @@ impl SimpleComponent for AppModel {
                 ShellOutput::ReportSelectionChanged(selection) => {
                     self.apply_active_report_selection(selection);
                     self.sync_shell_state();
-                    self.sync_accelerators();
                 }
                 ShellOutput::QueryTabSelected {
                     report_id,
@@ -2607,7 +2606,6 @@ impl SimpleComponent for AppModel {
                     self.apply_active_report_selection(Vec::new());
                     self.force_active_report_view_rebind();
                     self.sync_shell_state();
-                    self.sync_accelerators();
                 }
             }
             AppInput::SelectAllReportData { with_headers } => {
@@ -2620,7 +2618,6 @@ impl SimpleComponent for AppModel {
                     self.apply_active_report_selection(selection);
                     self.force_active_report_view_rebind();
                     self.sync_shell_state();
-                    self.sync_accelerators();
                 }
             }
             AppInput::PreferenceChanged { key, value } => {
@@ -2705,7 +2702,6 @@ impl AppModel {
         }
         self.sql_names.forget();
         self.sync_shell_state();
-        self.sync_accelerators();
         saved
     }
 
@@ -2859,7 +2855,7 @@ impl AppModel {
         }
     }
 
-    /// Pushes the latest application state into the running shell component.
+    /// Pushes the latest application state into the running shell component and the keyboard shortcuts.
     fn sync_shell_state(&self) {
         self.sql_names.connections_changed(&self.state.connection_runtime_states);
         /*
@@ -2871,6 +2867,7 @@ impl AppModel {
             .sender()
             .send(ShellInput::SyncState(self.state.clone()))
             .expect("shell component should stay alive for the app lifetime");
+        self.sync_accelerators();
     }
 
     /// Synchronizes accelerator enablement with the current application state.
@@ -3292,7 +3289,6 @@ impl AppModel {
                 if let Some(active_report) = self.state.active_report_mut() {
                     if active_report.active_schema_name == schema_name {
                         self.sync_shell_state();
-                        self.sync_accelerators();
                         return;
                     }
                     active_report.active_schema_name = schema_name;
@@ -3509,7 +3505,6 @@ impl AppModel {
             // A connect response can arrive after its last report has closed.
             self.sync_report_connection_usage();
             self.sync_shell_state();
-            self.sync_accelerators();
             return;
         }
         let runtime_state = match result {
@@ -3520,7 +3515,6 @@ impl AppModel {
             .connection_runtime_states
             .insert(connection_name, runtime_state);
         self.sync_shell_state();
-        self.sync_accelerators();
     }
 
     /// Resolves a saved schema name against the currently available connection schemas.
@@ -3636,7 +3630,6 @@ impl AppModel {
             .map(|query_state| query_state.selection.clone())
             .unwrap_or_default();
         self.sync_shell_state();
-        self.sync_accelerators();
     }
 
     /// Creates a new in-memory report and makes it the active workspace window.
@@ -3692,7 +3685,6 @@ impl AppModel {
         self.state.selected_report_elements.clear();
         self.sync_report_connection_usage();
         self.sync_shell_state();
-        self.sync_accelerators();
         self.start_report_execution(report_id, RunScope::All, sender);
     }
 
@@ -3824,7 +3816,6 @@ impl AppModel {
         }
 
         self.sync_shell_state();
-        self.sync_accelerators();
         self.start_report_execution(report_id, RunScope::Needed, sender);
     }
 
@@ -3961,7 +3952,6 @@ impl AppModel {
         }
 
         self.sync_shell_state();
-        self.sync_accelerators();
     }
 
     /// Opens one persisted report file and loads it into application state.
@@ -4004,7 +3994,6 @@ impl AppModel {
         self.state.show_report(report_id);
         self.state.selected_report_elements.clear();
         self.sync_shell_state();
-        self.sync_accelerators();
         true
     }
 
@@ -4076,8 +4065,6 @@ impl AppModel {
 
         if should_run_initial_query {
             self.start_report_execution(report_id, RunScope::All, sender);
-        } else {
-            self.sync_accelerators();
         }
     }
 
@@ -4472,7 +4459,6 @@ impl AppModel {
         self.state.selected_report_elements.clear();
         self.sync_report_connection_usage();
         self.sync_shell_state();
-        self.sync_accelerators();
     }
 
     /// Stores undo/redo availability reported by the active report view.
@@ -4498,7 +4484,6 @@ impl AppModel {
             report.set_view_history_dirty(is_dirty);
         }
         self.sync_shell_state();
-        self.sync_accelerators();
     }
 
     /// Activates the next open report in window order for the Ctrl+Tab shortcut.
@@ -4566,7 +4551,6 @@ impl AppModel {
 
         self.remember_file_dialog_parent("files.last_save_report_dir", &remembered_path);
         self.sync_shell_state();
-        self.sync_accelerators();
         Ok(())
     }
 
@@ -4658,7 +4642,6 @@ impl AppModel {
                 duration_ms: 0,
             };
             self.sync_shell_state();
-            self.sync_accelerators();
             return;
         }
 
@@ -4669,14 +4652,12 @@ impl AppModel {
         if let Some(blocker) = self.prompt_execution_blocker(report_index) {
             self.show_prompt_execution_error(report_index, blocker);
             self.sync_shell_state();
-            self.sync_accelerators();
             return;
         }
 
         if let Some(query_name) = self.schema_execution_blocker(report_index) {
             self.show_schema_execution_error(report_index, &query_name);
             self.sync_shell_state();
-            self.sync_accelerators();
             return;
         }
 
@@ -4816,7 +4797,6 @@ impl AppModel {
         self.state.loaded_reports[report_index].query_execution_batch_state =
             Some(batch_view_model);
         self.sync_shell_state();
-        self.sync_accelerators();
 
         self.enqueue_next_report_query_execution(report_id, execution_token, sender);
     }
@@ -4894,7 +4874,6 @@ impl AppModel {
                 String::from("The selected connection no longer exists."),
             );
             self.sync_shell_state();
-            self.sync_accelerators();
             return false;
         };
 
@@ -4931,7 +4910,6 @@ impl AppModel {
             ConnectionRuntimeState::Connecting,
         );
         self.sync_shell_state();
-        self.sync_accelerators();
 
         let input_sender = sender.input_sender().clone();
         let connection_manager = self.connection_manager.clone();
@@ -5427,7 +5405,6 @@ impl AppModel {
             return;
         }
         self.sync_shell_state();
-        self.sync_accelerators();
     }
 
     /// Shows how far the running queries are, together with whatever else arrives shortly after.
