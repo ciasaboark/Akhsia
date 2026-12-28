@@ -42,19 +42,8 @@ query easier to read.
 
 ![A query with syntax highlighting](images/sql-highlighting.png)
 
-**Suggestions.** As you type, the editor suggests the names of tables and columns that the connection has, and SQL keywords.
-Choose a suggestion with the arrow keys and Return, or with the mouse. The list shows 12 at a time. Scroll it, or press Page Down,
-to see the others. The suggestions depend on the **SQL Variant**.
-
-You do not have to know how a name starts. `foob`, `bar` and `fb` all find `foo_bar`, and the names that fit best come first. When no
-name starts with what you typed, none is selected, so Return starts a new line as usual. Press the down arrow key to select one.
-
-For the names in an ODBC database, Akhsia has to be connected to it. When it is not, a line under the editor says so. Choose
-**Connect now** in that line to connect. Typing never connects by itself, so you are not asked to sign in unless you choose this
-or run the report. If tables or columns were changed since you connected, right-click in the editor and choose **Refresh Table
-and Field Names**.
-
-![The editor suggesting a table name](images/sql-autocomplete.png)
+**Auto-complete.** As you type, the editor suggests the names of tables and fields, SQL keywords and the functions of the
+database. See [Auto-complete](#auto-complete).
 
 **Error checking.** Akhsia checks the SQL as you write it. A line under the editor says whether it is valid. When it is not, the
 message says what is wrong and where, and the place is underlined in red.
@@ -63,6 +52,54 @@ message says what is wrong and where, and the place is underlined in red.
 
 To find text in the query, press {{ key:find }} to open the find bar. It can also replace text, but only plain text: it does not
 understand regular expressions.
+
+### Auto-complete
+
+Start to type, and a list of suggestions opens at the cursor. To open it without typing, press Ctrl+Space (⌘ Space on a Mac).
+
+![The editor listing the tables of a database after SELECT](images/sql-autocomplete.png)
+
+Choose a suggestion with the arrow keys and Return, or with the mouse. The list shows 12 suggestions at a time. Scroll it, or press
+Page Down, to see the others. Press Escape to close it.
+
+**Tables, schemas and databases** are suggested everywhere that a name can stand, even before the query has a `FROM`.
+
+**Fields** are suggested once the query names their table, because the editor has to know which table to look in. Write the `FROM`
+first and then go back to the `SELECT`, or type the table's name and a period, as in `orders.`.
+
+**Keywords** are suggested where they fit, together with the combinations that they are often used in. For example, `lef` after a
+table suggests both `LEFT` and `LEFT JOIN`.
+
+**Functions** are the ones that are built into the database. Which these are depends on the **SQL Variant**, so choose the one that
+matches the database.
+
+#### Finding a name
+
+You do not have to know how a name starts. Any part of it, or some of its letters in the right order, will do: `items` finds
+`order_items`, and so do `ordit` and `oi`. The names that fit best come first.
+
+![Typing "items" finds the table order_items](images/sql-autocomplete-part.png)
+
+When no name starts with what you typed, none is selected, so Return starts a new line as usual. Press the down arrow key to select one.
+
+#### Arguments of a function
+
+When the cursor is between the brackets of a function, the editor shows which arguments the function takes. The one that you are typing
+is bold, and those in square brackets can be left out. The most used functions of each database have this help. It closes after the last
+bracket, or when you press Escape.
+
+![The arguments of a function, with the current one in bold](images/sql-arguments.png)
+
+#### When names are missing
+
+For the names in an ODBC database, Akhsia has to be connected to it. A line under the editor says when something is missing:
+
+- **Not connected.** Choose **Connect now** in the line to connect. Typing never connects by itself, so you are not asked to sign in
+  unless you choose this or run the report.
+- **Still loading.** Names of a large database can take a while. You can keep typing; they are suggested as soon as they arrive.
+- **Could not be loaded.** Choose **Try again** in the line. Keywords and functions are still suggested.
+
+If tables or fields were changed since you connected, right-click in the editor and choose **Refresh Table and Field Names**.
 
 ### Prompts in a query
 

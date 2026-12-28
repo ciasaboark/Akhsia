@@ -55,6 +55,10 @@ What has changed in each version of Akhsia.
 - The SQL editor suggests the fields of a table as soon as the query names it, without waiting for the list of all tables. When names load slowly or cannot be loaded, a line under the editor says which.
 - The SQL editor now also suggests names that do not start with what you typed. For example, `foob`, `bar` and `fb` all find `foo_bar`. The names that fit best come first.
 - Added "Refresh Table and Field Names" to the SQL editor's right-click menu.
+- The SQL editor now suggests the functions that are built into the database, and shows the arguments of the most used ones while you type them.
+- The SQL editor now suggests keywords only where they fit, together with common combinations such as `LEFT JOIN` and `GROUP BY`.
+- The SQL editor now suggests tables before the query has a `FROM`.
+- Added SQL variants for MariaDB, Microsoft SQL Server, Azure SQL Database, Microsoft Fabric, Oracle Database, Apache Spark SQL, Databricks, Apache Hive, Google BigQuery, IBM Db2, IBM Informix, Teradata, SAP HANA, SAP Adaptive Server, Firebird, Microsoft Access and Claris FileMaker. A new query uses the one that matches its connection.
 
 ## 1.0.2
 
