@@ -1,0 +1,159 @@
+{
+  "Generic SQL": {
+    "valid": [
+      "SELECT DISTINCT o.status, COUNT(*) AS n FROM orders o LEFT OUTER JOIN customers c ON c.id = o.customer_id GROUP BY o.status HAVING COUNT(*) > 1 ORDER BY n DESC",
+      "SELECT SUBSTRING(name FROM 1 FOR 3), EXTRACT(YEAR FROM created) FROM orders",
+      "SELECT SUM(total) OVER (PARTITION BY status ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM orders",
+      "WITH big AS (SELECT * FROM orders WHERE total > 100) SELECT * FROM big UNION ALL SELECT * FROM orders"
+    ],
+    "broken": [
+      "SELECT a FROM",
+      "SELECT a b c FROM orders",
+      "SELECT * FROM orders WHERE (id = 1",
+      "SELECT * FROM orders GROUP id"
+    ],
+    "changes": [
+      "INSERT INTO orders (id) VALUES (1)",
+      "UPDATE orders SET status = 'x' WHERE id = 1",
+      "DELETE FROM orders",
+      "DROP TABLE orders",
+      "CREATE TABLE copies (id INTEGER)"
+    ]
+  },
+  "SQLite": {
+    "valid": [
+      "SELECT strftime('%Y-%m', created), group_concat(name, ', ') FROM orders GROUP BY 1",
+      "SELECT [order id], `name`, \"total\" FROM orders WHERE name GLOB 'a*' LIMIT 10 OFFSET 5",
+      "SELECT value FROM json_each('[1, 2]')",
+      "SELECT iif(total > 1, 'a', 'b'), name COLLATE NOCASE FROM orders WHERE name IS NOT 'x' AND total IS NOT NULL AND name NOT GLOB '*z'",
+      "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 5) SELECT x FROM n",
+      "SELECT count(*) FILTER (WHERE total > 1) FROM orders"
+    ],
+    "broken": [
+      "SELECT a FROM",
+      "SELECT a b c FROM orders",
+      "SELECT * FROM orders WHERE (id = 1",
+      "SELECT * FROM orders GROUP id"
+    ],
+    "changes": [
+      "INSERT INTO orders (id) VALUES (1)",
+      "UPDATE orders SET status = 'x' WHERE id = 1",
+      "DELETE FROM orders",
+      "DROP TABLE orders",
+      "CREATE TABLE copies (id INTEGER)",
+      "PRAGMA journal_mode = DELETE",
+      "ATTACH DATABASE 'x.db' AS x",
+      "REPLACE INTO orders VALUES (1)",
+      "VACUUM"
+    ]
+  },
+  "PostgreSQL": {
+    "valid": [
+      "SELECT date_trunc('month', created)::date, string_agg(name, ', ' ORDER BY name) FROM orders GROUP BY 1",
+      "SELECT DISTINCT ON (customer_id) * FROM orders ORDER BY customer_id, created DESC NULLS LAST",
+      "SELECT o.* FROM customers c CROSS JOIN LATERAL (SELECT * FROM orders WHERE customer_id = c.id LIMIT 3) o",
+      "SELECT data->>'name' FROM orders WHERE data @> '{\"a\": 1}' AND name ILIKE 'a%' AND name IS DISTINCT FROM 'b'",
+      "SELECT * FROM generate_series(1, 10) AS n FETCH FIRST 3 ROWS ONLY",
+      "SELECT ARRAY[1, 2], now() - INTERVAL '1 day', $$text$$"
+    ],
+    "broken": [
+      "SELECT a FROM",
+      "SELECT a b c FROM orders",
+      "SELECT * FROM orders WHERE (id = 1",
+      "SELECT * FROM orders GROUP id"
+    ],
+    "changes": [
+      "INSERT INTO orders (id) VALUES (1)",
+      "UPDATE orders SET status = 'x' WHERE id = 1",
+      "DELETE FROM orders",
+      "DROP TABLE orders",
+      "CREATE TABLE copies (id INTEGER)",
+      "WITH gone AS (DELETE FROM orders RETURNING *) SELECT * FROM gone",
+      "SELECT * INTO copies FROM orders",
+      "TRUNCATE orders",
+      "COPY orders FROM '/tmp/x'"
+    ]
+  },
+  "MySQL": {
+    "valid": [
+      "SELECT DATE_FORMAT(created, '%Y-%m') AS m, GROUP_CONCAT(name ORDER BY name SEPARATOR ', ') FROM `orders` GROUP BY m WITH ROLLUP",
+      "SELECT IF(total > 1, \"a\", \"b\") FROM orders WHERE name REGEXP '^a' LIMIT 5, 10",
+      "SELECT * FROM orders WHERE created > NOW() - INTERVAL 1 DAY # today",
+      "SELECT * FROM orders o STRAIGHT_JOIN customers c ON c.id = o.customer_id",
+      "SELECT DATE_ADD(created, INTERVAL 1 MONTH) FROM orders USE INDEX (x) WHERE name NOT RLIKE 'b'",
+      "SELECT CAST(total AS UNSIGNED), 7 DIV 2 FROM DUAL"
+    ],
+    "broken": [
+      "SELECT a FROM",
+      "SELECT a b c FROM orders",
+      "SELECT * FROM orders WHERE (id = 1",
+      "SELECT * FROM orders GROUP id"
+    ],
+    "changes": [
+      "INSERT INTO orders (id) VALUES (1)",
+      "UPDATE orders SET status = 'x' WHERE id = 1",
+      "DELETE FROM orders",
+      "DROP TABLE orders",
+      "CREATE TABLE copies (id INTEGER)",
+      "REPLACE INTO orders VALUES (1)",
+      "INSERT INTO orders (id) VALUES (1) ON DUPLICATE KEY UPDATE id = 2",
+      "SET GLOBAL max_connections = 1",
+      "SELECT * FROM orders INTO OUTFILE '/tmp/x'",
+      "TRUNCATE TABLE orders"
+    ]
+  },
+  "MariaDB": {
+    "valid": [
+      "SELECT DATE_FORMAT(created, '%Y-%m') AS m, GROUP_CONCAT(name SEPARATOR ', ') FROM `orders` GROUP BY m WITH ROLLUP",
+      "SELECT MEDIAN(total) OVER (PARTITION BY status) FROM orders",
+      "SELECT id FROM orders EXCEPT SELECT id FROM customers",
+      "SELECT NVL(name, 'x'), IF(total > 1, \"a\", \"b\") FROM orders LIMIT 5, 10",
+      "SELECT JSON_VALUE('{\"a\": 1}', '$.a')"
+    ],
+    "broken": [
+      "SELECT a FROM",
+      "SELECT a b c FROM orders",
+      "SELECT * FROM orders WHERE (id = 1",
+      "SELECT * FROM orders GROUP id"
+    ],
+    "changes": [
+      "INSERT INTO orders (id) VALUES (1)",
+      "UPDATE orders SET status = 'x' WHERE id = 1",
+      "DELETE FROM orders",
+      "DROP TABLE orders",
+      "CREATE TABLE copies (id INTEGER)",
+      "REPLACE INTO orders VALUES (1)",
+      "DELETE FROM orders RETURNING id",
+      "SELECT NEXT VALUE FOR s INTO @x",
+      "TRUNCATE TABLE orders"
+    ]
+  },
+  "Snowflake": {
+    "valid": [
+      "SELECT data:customer.name::string AS name, IFF(total > 1, 'a', 'b') FROM orders QUALIFY ROW_NUMBER() OVER (PARTITION BY id ORDER BY created DESC) = 1",
+      "SELECT f.value FROM orders, LATERAL FLATTEN(input => data) f",
+      "SELECT * EXCLUDE (total) FROM db.public.orders SAMPLE (10) WHERE name ILIKE ANY ('a%', 'b%')",
+      "SELECT LISTAGG(name, ', ') WITHIN GROUP (ORDER BY name) FROM orders GROUP BY ALL",
+      "SELECT * FROM orders PIVOT (SUM(total) FOR status IN ('a', 'b')) // comment",
+      "SELECT DATEADD(day, 1, CURRENT_DATE), $1 FROM @stage/file.csv",
+      "SELECT id FROM orders MINUS SELECT id FROM customers"
+    ],
+    "broken": [
+      "SELECT a FROM",
+      "SELECT a b c FROM orders",
+      "SELECT * FROM orders WHERE (id = 1",
+      "SELECT * FROM orders GROUP id"
+    ],
+    "changes": [
+      "INSERT INTO orders (id) VALUES (1)",
+      "UPDATE orders SET status = 'x' WHERE id = 1",
+      "DELETE FROM orders",
+      "DROP TABLE orders",
+      "CREATE TABLE copies (id INTEGER)",
+      "MERGE INTO orders o USING new n ON o.id = n.id WHEN MATCHED THEN DELETE",
+      "COPY INTO orders FROM @stage",
+      "CREATE OR REPLACE TABLE copies AS SELECT * FROM orders",
+      "TRUNCATE TABLE orders"
+    ]
+  }
+}

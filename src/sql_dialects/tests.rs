@@ -115,10 +115,44 @@ fn drivers_and_servers_tell_the_dialect() {
         ("psqlODBC", "", Some("PostgreSQL")),
         ("SnowflakeDSIIDriver", "", Some("Snowflake")),
         ("MySQL ODBC 8.0 Unicode Driver", "", Some("MySQL")),
+        ("MariaDB ODBC 3.1 Driver", "", Some("MariaDB")),
         ("Some Driver", "", None),
     ] {
         assert_eq!(of(driver, server), expected, "{driver} {server}");
     }
     assert_eq!(named("From the future").name, GENERIC);
     assert_eq!(all()[0].name, GENERIC);
+}
+
+/// Queries like those in the documentation of each dialect.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Samples {
+    valid: Vec<String>,
+    broken: Vec<String>,
+    /// Statements that change data. Safe Mode has to stop these, see `new_report_dialog.rs`.
+    #[serde(rename = "changes")]
+    _changes: Vec<String>,
+    /// Valid queries that the checker marks although it should not.
+    #[serde(default)]
+    not_understood: Vec<String>,
+}
+
+#[test]
+fn queries_from_the_documentation_are_understood() {
+    let samples: std::collections::BTreeMap<String, Samples> = serde_json::from_str(include_str!("samples.json")).unwrap();
+    let mut mistakes = Vec::new();
+    for dialect in all() {
+        let Some(samples) = samples.get(&dialect.name) else {
+            mistakes.push(format!("{} has no samples", dialect.name));
+            continue;
+        };
+        let check = |sql: &String| sqlparser::parser::Parser::parse_sql(dialect.checker.dialect().as_ref(), sql).err();
+        assert!(!samples.valid.is_empty() && !samples.broken.is_empty() && !samples._changes.is_empty(), "{}", dialect.name);
+        mistakes.extend(samples.valid.iter().filter_map(|sql| Some(format!("{}: {sql}\n  {}", dialect.name, check(sql)?))));
+        let passing = samples.broken.iter().chain(&samples.not_understood).filter(|sql| check(sql).is_none());
+        mistakes.extend(passing.map(|sql| format!("{}: this passes: {sql}", dialect.name)));
+    }
+    assert!(samples.keys().all(|name| all().iter().any(|dialect| dialect.name == *name)));
+    assert!(mistakes.is_empty(), "{}", mistakes.join("\n"));
 }

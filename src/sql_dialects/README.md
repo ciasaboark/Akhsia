@@ -46,3 +46,9 @@ files in the order of `FILES` in `mod.rs`. `cargo test sql_dialects` reads all f
 
 | Dialect | Documentation | Compared | Not checked correctly |
 | --- | --- | --- | --- |
+| MySQL | 8.4 | MySQL's source code (`item_create.cc`, `lex.h`); sql-formatter | — |
+| MariaDB | 11.8 | MariaDB's source code (`item_create.cc`, `lex.h`); sql-formatter | `FOR SYSTEM_TIME` after a table |
+| Snowflake | docs.snowflake.com, 2026-12-27 | sql-formatter | — |
+| Generic SQL | ISO/IEC 9075, as far as databases share it | sql-formatter's list of standard functions | — |
+| SQLite | 3.50, sqlite.org, 2026-12-27 | SQLite 3.46.1: names and numbers of arguments; sql-formatter | — |
+| PostgreSQL | 18 | PostgreSQL 18: names and numbers of arguments; sql-formatter | — |

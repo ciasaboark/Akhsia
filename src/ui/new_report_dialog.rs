@@ -3868,6 +3868,22 @@ fn collect_conservative_review_reasons(sql: &str, reasons: &mut Vec<String>) {
 
 #[cfg(test)]
 mod safety_audit_regressions {
+    /// The queries that go with each dialect: those that only read are allowed, the others are not.
+    #[test]
+    fn sql_samples_of_every_dialect_are_told_apart() {
+        let samples: serde_json::Value = serde_json::from_str(include_str!("../sql_dialects/samples.json")).unwrap();
+        for dialect in crate::sql_dialects::all() {
+            let of = |kind: &str| samples[&dialect.name][kind].as_array().cloned().unwrap_or_default();
+            let reasons = |sql: &serde_json::Value| super::sql_execution_review_reasons(&dialect.name, sql.as_str().unwrap());
+            for sql in of("valid") {
+                assert_eq!(reasons(&sql), Vec::<String>::new(), "{}: {sql}", dialect.name);
+            }
+            for sql in of("changes").iter().chain(&of("not_understood")) {
+                assert!(!reasons(sql).is_empty(), "{}: {sql}", dialect.name);
+            }
+        }
+    }
+
     /// Replays every recorded audit input under all five dialects. Expectations
     /// identify previously missed operations explicitly rather than snapshotting
     /// the new checker. Conditional effects and SQLite-invalid probes retain

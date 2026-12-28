@@ -13,12 +13,13 @@ mod checker;
 pub(crate) const GENERIC: &str = "Generic SQL";
 
 /// The files, in the order in which drivers are compared with them.
-const FILES: [(&str, &str); 5] = [
+const FILES: [(&str, &str); 6] = [
     ("generic", include_str!("generic.json")),
     ("sqlite", include_str!("sqlite.json")),
     ("postgresql", include_str!("postgresql.json")),
     ("mysql", include_str!("mysql.json")),
     ("snowflake", include_str!("snowflake.json")),
+    ("mariadb", include_str!("mariadb.json")),
 ];
 
 static ALL: LazyLock<Vec<SqlDialect>> = LazyLock::new(|| read(&FILES).unwrap_or_else(|error| panic!("{error}")));
@@ -97,12 +98,19 @@ pub(crate) enum UnquotedNames {
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Checker {
+    Bigquery,
+    Databricks,
     #[default]
     Generic,
+    Hive,
+    Mssql,
     Mysql,
+    Oracle,
     Postgresql,
     Snowflake,
+    Spark,
     Sqlite,
+    Teradata,
 }
 
 /// Several keywords that belong together.
