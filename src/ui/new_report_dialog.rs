@@ -1462,6 +1462,7 @@ fn install_keyword_completion(
     let popover = gtk::Popover::builder()
         .autohide(false)
         .has_arrow(false)
+        .halign(gtk::Align::Start)
         .child(&list.root)
         .build();
     popover.add_css_class("sql-keyword-completion-popover");
@@ -3797,7 +3798,7 @@ fn validate_sql(sql_variant: &str, sql_text: &str) -> Result<String, ValidationE
         kind: ValidationErrorKind::Syntax,
     })?;
 
-    Ok(format!("{sql_variant} SQL is valid."))
+    Ok(format!("{} SQL is valid.", sql_variant.trim_end_matches(" SQL")))
 }
 
 /// Validates that safe mode can allow the supplied SQL text.

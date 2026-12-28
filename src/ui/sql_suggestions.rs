@@ -95,7 +95,8 @@ impl Suggestions {
         let longest = names.iter().max_by_key(|found| found.name.chars().count() + found.detail.chars().count()).map(|found| format!("{}{}", found.name, found.detail));
         let (width, height) = self.view.create_pango_layout(Some(longest.as_deref().unwrap_or_default())).pixel_size();
         // Always the width of the longest name, and not of those in view, so that it stays the same while scrolling.
-        self.root.set_min_content_width(width.min(MOST_WIDTH) + 2 * MARGINS.0 + 4);
+        // Set on the list, because a scrolled window that never scrolls sideways ignores its own.
+        self.view.set_width_request(width.min(MOST_WIDTH) + 2 * MARGINS.0 + 4);
         let row = self.view.first_child().map_or(0, |row| row.measure(gtk::Orientation::Vertical, -1).1).max(height + 2 * MARGINS.1);
         self.root.set_max_content_height(row * ROWS as i32);
         // A scroll bar has a height of its own, which is more than that of a single row.
@@ -170,6 +171,17 @@ mod tests {
         assert_eq!(list.selected(), name(4999));
         let drawn = std::iter::successors(list.view.first_child(), |row| row.next_sibling()).count();
         assert!(drawn < 1000, "{drawn} rows");
+
+        // The list is as wide as its longest name, up to a limit.
+        let width_with = |length: usize| {
+            list.show(&[String::from("a").into(), "x".repeat(length).into()], true, false);
+            list.root.measure(gtk::Orientation::Horizontal, -1).0
+        };
+        let [narrow, wide, widest] = [10, 40, 400].map(width_with);
+        assert!(narrow < wide && wide < widest && widest <= MOST_WIDTH + 40, "{narrow} {wide} {widest}");
+        assert_eq!(width_with(10), narrow);
+        list.show(&names, true, false);
+        list.move_by(i32::MAX);
 
         // What the user chose stays while it is there, and only that.
         list.show(&names[..3], true, true);
