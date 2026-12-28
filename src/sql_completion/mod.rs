@@ -5,8 +5,10 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::ops::Range;
 
+use fit::{Fit, Typed};
 use scan::{Part, Place, Scan, Source};
 
+mod fit;
 mod scan;
 
 /// The most tables of a query whose columns are read, and the most tables that one name is taken to mean.
@@ -239,7 +241,10 @@ pub(crate) struct SqlCompletionRequest<'a> {
 /// What to offer at the cursor.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct SqlCompletion {
+    /// Those that fit best come first.
     pub(crate) items: Vec<SqlCompletionItem>,
+    /// Whether the first is close enough to what is written to be chosen by itself.
+    pub(crate) is_close: bool,
     /// Whether enough is written to offer them without being asked: two characters, or a name and a dot.
     pub(crate) is_begun: bool,
     /// The characters that the chosen one replaces.
@@ -282,6 +287,9 @@ impl SqlCompletionRequest<'_> {
         let scan = self.scan();
         let characters = |at: usize| self.sql_text[..at].chars().count();
         let mut items = self.items(&scan);
+        let typed = Typed::new(&scan.prefix);
+        let fit = |item: &SqlCompletionItem| typed.fit(&item.label).unwrap_or(Fit::Inside);
+        items.sort_by_cached_key(fit);
         let mut seen = HashSet::new();
         items.retain(|item| {
             // Some databases tell tables apart by case alone.
@@ -289,6 +297,7 @@ impl SqlCompletionRequest<'_> {
             seen.insert((item.kind, name))
         });
         SqlCompletion {
+            is_close: items.first().is_some_and(|item| fit(item).is_close()),
             items,
             is_begun: !scan.qualifier.is_empty() || scan.prefix.chars().count() >= 2,
             replace: characters(scan.replace.start)..characters(scan.replace.end),
@@ -347,7 +356,7 @@ impl SqlCompletionRequest<'_> {
             let Some(metadata) = self.metadata else { return Vec::new() };
             return match source_at(scan) {
                 Some(source) => self.columns(metadata, source, scan, &writer),
-                None => members(metadata, &self.names(&scan.qualifier), prefix, &writer),
+                None => members(metadata, &self.names(&scan.qualifier), &writer),
             };
         }
         let mut items = Vec::new();
@@ -356,17 +365,17 @@ impl SqlCompletionRequest<'_> {
             // No other names, as accepting one would usually create a duplicate or confusing alias.
             Place::Alias => items.extend(keywords(&["AS"])),
             Place::Table => {
-                items.extend(scan.ctes.iter().filter(|cte| matches_prefix(cte, prefix)).map(|cte| writer.item(cte, SqlCompletionKind::Cte)));
+                items.extend(scan.ctes.iter().filter(|cte| writer.fits(cte)).map(|cte| writer.item(cte, SqlCompletionKind::Cte)));
                 if let Some(metadata) = self.metadata {
-                    items.extend(schema_names(&metadata.schemas, prefix, &writer));
-                    items.extend(all_tables(metadata, prefix, &writer));
-                    items.extend(database_names(metadata, prefix, &writer));
+                    items.extend(schema_names(&metadata.schemas, &writer));
+                    items.extend(all_tables(metadata, &writer));
+                    items.extend(database_names(metadata, &writer));
                 }
                 items.extend(keywords(&["SELECT", "WITH"]));
             }
             Place::Expression => {
                 for source in &scan.sources {
-                    if let Some(qualifier) = source.qualifier().filter(|qualifier| matches_prefix(qualifier, prefix)) {
+                    if let Some(qualifier) = source.qualifier().filter(|qualifier| writer.fits(qualifier)) {
                         let kind = if source.alias.is_some() { SqlCompletionKind::Alias } else { SqlCompletionKind::Table };
                         items.push(writer.item(qualifier, kind));
                     }
@@ -375,7 +384,7 @@ impl SqlCompletionRequest<'_> {
                     for source in &scan.sources {
                         items.extend(self.columns(metadata, source, scan, &writer));
                     }
-                    items.extend(schema_names(&metadata.schemas, prefix, &writer));
+                    items.extend(schema_names(&metadata.schemas, &writer));
                 }
                 items.extend(keywords(&[]));
             }
@@ -393,7 +402,7 @@ impl SqlCompletionRequest<'_> {
             .into_iter()
             .chain(known.into_iter().filter_map(|(_, table)| table.columns.as_ref()))
             .flatten()
-            .filter(|column| matches_prefix(column, &scan.prefix))
+            .filter(|column| writer.fits(column))
             .map(|column| writer.item(column, SqlCompletionKind::Column))
             .collect()
     }
@@ -411,42 +420,42 @@ fn is_cte(source: &Source, scan: &Scan) -> bool {
 }
 
 /// The tables and schemas in what is named before the dot.
-fn members(metadata: &SqlMetadata, qualifier: &[String], prefix: &str, writer: &Writer) -> Vec<SqlCompletionItem> {
+fn members(metadata: &SqlMetadata, qualifier: &[String], writer: &Writer) -> Vec<SqlCompletionItem> {
     let mut items: Vec<_> = metadata
         .scope(qualifier)
         .into_iter()
         .flat_map(|(_, schema)| &schema.tables)
-        .filter(|table| matches_prefix(&table.name, prefix))
+        .filter(|table| writer.fits(&table.name))
         .map(|table| writer.item(&table.name, SqlCompletionKind::Table))
         .collect();
     if let [name] = qualifier
         && let Some((_, schemas)) = metadata.database(name)
     {
-        items.extend(schema_names(schemas, prefix, writer));
+        items.extend(schema_names(schemas, writer));
     }
     items
 }
 
-fn schema_names(schemas: &[SqlSchemaMetadata], prefix: &str, writer: &Writer) -> Vec<SqlCompletionItem> {
-    let named = schemas.iter().filter(|schema| !schema.name.is_empty() && matches_prefix(&schema.name, prefix));
+fn schema_names(schemas: &[SqlSchemaMetadata], writer: &Writer) -> Vec<SqlCompletionItem> {
+    let named = schemas.iter().filter(|schema| !schema.name.is_empty() && writer.fits(&schema.name));
     named.map(|schema| writer.item(&schema.name, SqlCompletionKind::Schema)).collect()
 }
 
-fn database_names(metadata: &SqlMetadata, prefix: &str, writer: &Writer) -> Vec<SqlCompletionItem> {
+fn database_names(metadata: &SqlMetadata, writer: &Writer) -> Vec<SqlCompletionItem> {
     let others = metadata.databases.iter().map(|database| &database.name);
     // The connection's own is only worth a name where there are others.
     let own = Some(&metadata.database).filter(|name| !name.is_empty() && !metadata.databases.is_empty());
-    others.chain(own).filter(|name| matches_prefix(name, prefix)).map(|name| writer.item(name, SqlCompletionKind::Database)).collect()
+    others.chain(own).filter(|name| writer.fits(name)).map(|name| writer.item(name, SqlCompletionKind::Database)).collect()
 }
 
 /// All tables. Where there are several schemas they are written with theirs, as the database may look in another one.
-fn all_tables(metadata: &SqlMetadata, prefix: &str, writer: &Writer) -> Vec<SqlCompletionItem> {
+fn all_tables(metadata: &SqlMetadata, writer: &Writer) -> Vec<SqlCompletionItem> {
     let several = metadata.schemas.len() > 1;
     metadata
         .schemas
         .iter()
         .flat_map(|schema| schema.tables.iter().map(move |table| (schema, table)))
-        .filter(|(_, table)| matches_prefix(&table.name, prefix))
+        .filter(|(_, table)| writer.fits(&table.name))
         .map(|(schema, table)| {
             let mut item = writer.item(&table.name, SqlCompletionKind::Table);
             if several && !schema.name.is_empty() {
@@ -457,18 +466,20 @@ fn all_tables(metadata: &SqlMetadata, prefix: &str, writer: &Writer) -> Vec<SqlC
         .collect()
 }
 
-/// Writes names so that the database understands them.
-struct Writer {
+/// Picks the names that fit what is typed, and writes them so that the database understands them.
+struct Writer<'a> {
+    typed: Typed<'a>,
     quote: char,
     /// Whether a name in this case has to be in quotes, as the database would change it.
     is_changed: fn(char) -> bool,
     in_quotes: bool,
 }
 
-impl Writer {
-    fn new(request: &SqlCompletionRequest, scan: &Scan) -> Self {
+impl<'a> Writer<'a> {
+    fn new(request: &SqlCompletionRequest, scan: &'a Scan) -> Self {
         let usual = if request.sql_variant == "MySQL" { '`' } else { '"' };
         Self {
+            typed: Typed::new(&scan.prefix),
             quote: request.metadata.and_then(|metadata| metadata.quote).unwrap_or(usual),
             is_changed: match request.sql_variant {
                 "PostgreSQL" => char::is_uppercase,
@@ -477,6 +488,10 @@ impl Writer {
             },
             in_quotes: scan.in_quotes,
         }
+    }
+
+    fn fits(&self, name: &str) -> bool {
+        self.typed.fit(name).is_some()
     }
 
     fn write(&self, name: &str, in_quotes: bool) -> String {
@@ -515,14 +530,6 @@ fn same(one: &str, other: &str) -> bool {
     one.eq_ignore_ascii_case(other) || (!one.is_ascii() && one.to_lowercase() == other.to_lowercase())
 }
 
-/// Returns whether a candidate matches the typed prefix ignoring case.
-fn matches_prefix(candidate: &str, prefix: &str) -> bool {
-    match candidate.get(..prefix.len()) {
-        Some(start) if start.eq_ignore_ascii_case(prefix) => true,
-        _ => !prefix.is_ascii() && candidate.to_lowercase().starts_with(&prefix.to_lowercase()),
-    }
-}
-
 /// Returns keyword completions using the typed prefix casing style.
 pub(crate) fn keyword_completions(
     sql_variant: &str,
@@ -536,7 +543,7 @@ pub(crate) fn keyword_completions(
 
     keywords
         .into_iter()
-        .filter(|keyword| matches_prefix(keyword, prefix))
+        .filter(|keyword| fit::starts_with(keyword, prefix))
         .map(|keyword| {
             let display = apply_completion_keyword_case(&keyword, prefix);
             SqlCompletionItem {
@@ -1286,6 +1293,30 @@ mod tests {
         assert_eq!(needed("select | from ??schema??.t", None, Some("a.b c")), [SqlNamesWanted::Described(vec![part("a", false), part("b c", true), part("t", false)])]);
         assert_eq!(needed("select | from (select x from t) s", None, None), [SqlNamesWanted::Described(vec![part("t", false)])]);
         assert_eq!(needed("select * from nowhere.|", None, None), [SqlNamesWanted::Databases]);
+    }
+
+    #[test]
+    fn names_that_fit_better_come_first() {
+        let metadata = SqlMetadata {
+            schemas: vec![schema("main", &[("barfoo_x", &[]), ("old_foobar", &[]), ("foo_bar", &["seller", "customer_id"]), ("foobaz", &[])])],
+            ..SqlMetadata::default()
+        };
+        let found = |sql: &str| {
+            let request = SqlCompletionRequest { sql_variant: "Generic SQL", sql_text: sql, cursor: sql.chars().count(), metadata: Some(&metadata), selected_schema: None };
+            let found = request.complete();
+            (found.items.into_iter().map(|item| item.insert_text).collect::<Vec<_>>(), found.is_close)
+        };
+        let of = |names: &[&str], is_close| (names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>(), is_close);
+        assert_eq!(found("select * from foob"), of(&["foobaz", "foo_bar", "old_foobar"], true));
+        assert_eq!(found("select * from foo"), of(&["foo_bar", "foobaz", "old_foobar", "barfoo_x"], true));
+        // Return is not to insert something else than what is written.
+        assert_eq!(found("select * from foo_bar f where f.id"), of(&["customer_id"], false));
+        // A keyword comes before a name that fits worse, and has to start with the text itself.
+        assert_eq!(found("select * from foo_bar where sel").0[..2], ["seller", "select"]);
+        let names = found("select * from foo_bar where i").0;
+        let at = |name: &str| names.iter().position(|found| found == name).unwrap();
+        assert!(at("in") < at("customer_id"));
+        assert!(!found("select * from foo_bar where ere").0.contains(&"where".to_owned()));
     }
 
     #[test]

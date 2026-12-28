@@ -1,5 +1,8 @@
 //! The list of suggestions of the SQL editor. It can hold thousands of names, of which only the rows in view are drawn.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use relm4::gtk::{self, pango, prelude::*};
 
 /// How many rows are in view. The others are reached by scrolling.
@@ -15,13 +18,15 @@ pub(super) struct Suggestions {
     view: gtk::ListView,
     names: gtk::StringList,
     selection: gtk::SingleSelection,
+    /// Whether the user chose the one that is selected, and not this.
+    is_picked: Rc<Cell<bool>>,
 }
 
 impl Suggestions {
     /// `choose` gets the name that is clicked.
     pub(super) fn new(choose: impl Fn(&str) + Clone + 'static) -> Self {
         let names = gtk::StringList::new(&[]);
-        let selection = gtk::SingleSelection::new(Some(names.clone()));
+        let selection = gtk::SingleSelection::builder().model(&names).autoselect(false).can_unselect(true).build();
         let factory = gtk::SignalListItemFactory::new();
         factory.connect_setup(move |_, item| {
             let Some(item) = item.downcast_ref::<gtk::ListItem>() else { return };
@@ -60,11 +65,15 @@ impl Suggestions {
             // The keyboard stays with the editor, also after a click on the scroll bar.
             .can_focus(false)
             .build();
-        Self { root, view, names, selection }
+        Self { root, view, names, selection, is_picked: Rc::default() }
     }
 
-    /// Shows `names` with the one at `selected` chosen.
-    pub(super) fn show(&self, names: &[String], selected: usize) {
+    /// Shows `names`. With `keep`, the one that the user chose stays selected if it is still there. Otherwise the first is
+    /// with `select_first`, or none.
+    pub(super) fn show(&self, names: &[String], select_first: bool, keep: bool) {
+        let picked = self.selected().filter(|_| keep && self.is_picked.get());
+        let picked = picked.and_then(|picked| names.iter().position(|name| *name == picked));
+        self.is_picked.set(picked.is_some());
         let texts: Vec<&str> = names.iter().map(String::as_str).collect();
         self.names.splice(0, self.names.n_items(), &texts);
         let longest = texts.iter().max_by_key(|name| name.chars().count()).copied().unwrap_or_default();
@@ -76,19 +85,30 @@ impl Suggestions {
         // A scroll bar has a height of its own, which is more than that of a single row.
         let scrolls = self.names.n_items() > ROWS;
         self.root.set_vscrollbar_policy(if scrolls { gtk::PolicyType::Automatic } else { gtk::PolicyType::Never });
-        self.select(selected as u32);
+        self.selection.set_selected(gtk::INVALID_LIST_POSITION);
+        match picked {
+            Some(picked) => self.select(picked as u32),
+            None if select_first => self.select(0),
+            None if !names.is_empty() => self.view.scroll_to(0, gtk::ListScrollFlags::NONE, None),
+            None => {}
+        }
     }
 
-    /// The name that is chosen, and its position.
-    pub(super) fn selected(&self) -> Option<(usize, String)> {
-        let name = self.selection.selected_item().and_then(|name| name_of(&name))?;
-        Some((self.selection.selected() as usize, name))
+    /// The name that is selected.
+    pub(super) fn selected(&self) -> Option<String> {
+        self.selection.selected_item().and_then(|name| name_of(&name))
     }
 
-    /// Chooses the name that is `rows` further down, or up when negative, and brings it into view.
+    /// Selects the name that is `rows` further down, or up when negative, and brings it into view. When none is selected
+    /// it starts with the first.
     pub(super) fn move_by(&self, rows: i32) {
         if self.names.n_items() > 0 {
-            self.select(self.selection.selected().saturating_add_signed(rows).min(self.names.n_items() - 1));
+            let next = match self.selection.selected() {
+                gtk::INVALID_LIST_POSITION => 0,
+                selected => selected.saturating_add_signed(rows).min(self.names.n_items() - 1),
+            };
+            self.is_picked.set(true);
+            self.select(next);
         }
     }
 
@@ -121,23 +141,35 @@ mod tests {
         assert_eq!(list.selected(), None);
 
         let names: Vec<String> = (0..5000).map(|number| format!("table_{number}")).collect();
-        list.show(&names, 0);
-        let at = |list: &Suggestions| list.selected().map(|(position, _)| position);
-        assert_eq!(list.selected(), Some((0, String::from("table_0"))));
+        let name = |number: usize| Some(format!("table_{number}"));
+        list.show(&names, true, false);
+        assert_eq!(list.selected(), name(0));
         list.move_by(-1);
-        assert_eq!(at(&list), Some(0));
+        assert_eq!(list.selected(), name(0));
         list.move_page(1);
-        assert_eq!(at(&list), Some(11));
+        assert_eq!(list.selected(), name(11));
         list.move_by(i32::MAX);
-        assert_eq!(list.selected(), Some((4999, String::from("table_4999"))));
+        assert_eq!(list.selected(), name(4999));
         list.move_by(1);
-        assert_eq!(at(&list), Some(4999));
+        assert_eq!(list.selected(), name(4999));
         let drawn = std::iter::successors(list.view.first_child(), |row| row.next_sibling()).count();
         assert!(drawn < 1000, "{drawn} rows");
 
-        list.show(&names[..3], 2);
-        assert_eq!(at(&list), Some(2));
-        list.show(&[], 0);
+        // What the user chose stays while it is there, and only that.
+        list.show(&names[..3], true, true);
+        assert_eq!(list.selected(), name(0));
+        list.show(&names[1..3], true, true);
+        assert_eq!(list.selected(), name(1), "the first was not chosen by the user");
+        list.move_by(1);
+        list.show(&names[..3], false, true);
+        assert_eq!(list.selected(), name(2));
+        list.show(&names[..3], false, false);
+        assert_eq!(list.selected(), None);
+        list.move_by(1);
+        assert_eq!(list.selected(), name(0));
+        list.show(&names[..3], false, true);
+        assert_eq!(list.selected(), name(0));
+        list.show(&[], true, true);
         assert_eq!(list.selected(), None);
         window.destroy();
     }

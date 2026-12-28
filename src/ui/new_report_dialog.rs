@@ -1682,6 +1682,12 @@ fn install_keyword_completion_key_handling(
                 completion.list.move_page(-1);
                 glib::Propagation::Stop
             }
+            // With nothing selected these keys do what they always do.
+            gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::Tab if completion.list.selected().is_none() => {
+                completion.waiting.set(None);
+                completion.popover.popdown();
+                glib::Propagation::Proceed
+            }
             gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::Tab => {
                 insert_selected_keyword_completion(
                     &editor_buffer,
@@ -1837,7 +1843,7 @@ fn update_keyword_completion_popup(
             return;
         }
 
-        completion.list.show(&matches, 0);
+        completion.list.show(&matches, true, false);
         point_keyword_completion_at_cursor(editor_buffer, editor_view, completion);
         completion.popover.popup();
         return;
@@ -1859,10 +1865,8 @@ fn update_keyword_completion_popup(
         return;
     }
 
-    // The names may have come while the user was choosing already. The first one was chosen by itself.
-    let selected = completion.list.selected().filter(|(position, _)| completion.popover.is_visible() && *position > 0);
-    let selected = selected.and_then(|(_, name)| matches.iter().position(|keyword| *keyword == name)).unwrap_or(0);
-    completion.list.show(&matches, selected);
+    // The names may have come while the user was choosing already.
+    completion.list.show(&matches, found.is_close, completion.popover.is_visible());
     point_keyword_completion_at_cursor(editor_buffer, editor_view, completion);
     completion.popover.popup();
 }
@@ -1985,7 +1989,7 @@ fn insert_selected_keyword_completion(
     editor_view: &sourceview5::View,
     completion: &SqlKeywordCompletion,
 ) {
-    let Some((_, keyword)) = completion.list.selected() else { return };
+    let Some(keyword) = completion.list.selected() else { return };
     insert_keyword_completion(editor_buffer, editor_view, completion, &keyword);
 }
 

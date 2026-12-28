@@ -46,6 +46,9 @@ query easier to read.
 Choose a suggestion with the arrow keys and Return, or with the mouse. The list shows 12 at a time. Scroll it, or press Page Down,
 to see the others. The suggestions depend on the **SQL Variant**.
 
+You do not have to know how a name starts. `foob`, `bar` and `fb` all find `foo_bar`, and the names that fit best come first. When no
+name starts with what you typed, none is selected, so Return starts a new line as usual. Press the down arrow key to select one.
+
 For the names in an ODBC database, Akhsia has to be connected to it. When it is not, a line under the editor says so. Choose
 **Connect now** in that line to connect. Typing never connects by itself, so you are not asked to sign in unless you choose this
 or run the report. If tables or columns were changed since you connected, right-click in the editor and choose **Refresh Table
