@@ -228,5 +228,32 @@
       "COPY INTO orders FROM 'https://x'",
       "TRUNCATE TABLE orders"
     ]
+  },
+  "Oracle Database": {
+    "valid": [
+      "SELECT e.name, NVL(d.name, 'none') FROM employees e, departments d WHERE e.dept_id = d.id(+)",
+      "SELECT LEVEL, name FROM employees START WITH manager_id IS NULL CONNECT BY PRIOR id = manager_id",
+      "SELECT TO_CHAR(SYSDATE, 'YYYY-MM-DD') FROM DUAL",
+      "SELECT * FROM orders WHERE ROWNUM <= 10 MINUS SELECT * FROM old_orders",
+      "SELECT LISTAGG(name, ', ') WITHIN GROUP (ORDER BY name) FROM orders GROUP BY status",
+      "SELECT * FROM orders ORDER BY total DESC FETCH FIRST 10 ROWS ONLY",
+      "SELECT q'[text]' FROM orders o CROSS APPLY (SELECT * FROM customers c WHERE c.id = o.customer_id)"
+    ],
+    "broken": [
+      "SELECT a FROM",
+      "SELECT a b c FROM orders",
+      "SELECT * FROM orders WHERE (id = 1",
+      "SELECT * FROM orders GROUP id"
+    ],
+    "changes": [
+      "INSERT INTO orders (id) VALUES (1)",
+      "UPDATE orders SET status = 'x' WHERE id = 1",
+      "DELETE FROM orders",
+      "DROP TABLE orders",
+      "CREATE TABLE copies (id INTEGER)",
+      "MERGE INTO orders o USING new n ON (o.id = n.id) WHEN MATCHED THEN UPDATE SET o.total = n.total",
+      "TRUNCATE TABLE orders",
+      "BEGIN DELETE FROM orders; END;"
+    ]
   }
 }

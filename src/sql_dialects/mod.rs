@@ -13,7 +13,7 @@ mod checker;
 pub(crate) const GENERIC: &str = "Generic SQL";
 
 /// The files, in the order in which drivers are compared with them.
-const FILES: [(&str, &str); 9] = [
+const FILES: [(&str, &str); 10] = [
     ("generic", include_str!("generic.json")),
     ("sqlite", include_str!("sqlite.json")),
     ("postgresql", include_str!("postgresql.json")),
@@ -23,6 +23,7 @@ const FILES: [(&str, &str); 9] = [
     ("mssql", include_str!("mssql.json")),
     ("azure_sql", include_str!("azure_sql.json")),
     ("fabric", include_str!("fabric.json")),
+    ("oracle", include_str!("oracle.json")),
 ];
 
 static ALL: LazyLock<Vec<SqlDialect>> = LazyLock::new(|| read(&FILES).unwrap_or_else(|error| panic!("{error}")));
@@ -223,7 +224,8 @@ pub(crate) fn of_connection(driver: &str, server: &str) -> Option<&'static SqlDi
     let (driver, server) = (driver.to_lowercase(), server.to_lowercase());
     let fits = |dialect: &&SqlDialect| dialect.drivers.iter().any(|part| driver.contains(part));
     let by_server = ALL.iter().filter(fits).find(|dialect| dialect.servers.iter().any(|part| server.contains(part)));
-    by_server.or_else(|| ALL.iter().filter(fits).find(|dialect| dialect.servers.is_empty()))
+    let usual = || ALL.iter().filter(fits).find(|dialect| dialect.servers.is_empty());
+    by_server.or_else(usual).or_else(|| ALL.iter().find(fits))
 }
 
 fn read(files: &[(&str, &str)]) -> Result<Vec<SqlDialect>, String> {

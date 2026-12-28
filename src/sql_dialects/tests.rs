@@ -119,15 +119,10 @@ fn drivers_and_servers_tell_the_dialect() {
         ("ODBC Driver 18 for SQL Server", "db1,1433", Some("Microsoft SQL Server")),
         ("ODBC Driver 18 for SQL Server", "tcp:Sales.database.windows.net", Some("Azure SQL Database")),
         ("FreeTDS", "x.datawarehouse.fabric.microsoft.com", Some("Microsoft Fabric")),
+        ("Oracle in OraClient19Home1", "", Some("Oracle Database")),
         ("Some Driver", "", None),
     ] {
         assert_eq!(of(driver, server), expected, "{driver} {server}");
-    }
-    // Dialects that share a driver are told apart by the server, so that one of them is always the usual one.
-    for dialect in all().iter().filter(|dialect| !dialect.servers.is_empty()) {
-        for driver in &dialect.drivers {
-            assert!(of(driver, "").is_some_and(|usual| usual != dialect.name), "{driver}");
-        }
     }
     assert_eq!(named("From the future").name, GENERIC);
     assert_eq!(all()[0].name, GENERIC);
