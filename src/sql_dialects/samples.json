@@ -468,5 +468,34 @@
     "not_understood": [
       "SELECT REPLACE_REGEXPR('a' IN name WITH 'b') FROM orders"
     ]
+  },
+  "SAP Adaptive Server": {
+    "valid": [
+      "SELECT TOP 10 [order id], total FROM dbo.orders ORDER BY total DESC",
+      "SELECT c.name, o.id FROM customers c, orders o WHERE c.id *= o.customer_id",
+      "SELECT CONVERT(varchar(10), created, 101), DATEADD(dd, 1, GETDATE()) FROM shop..orders",
+      "SELECT total = SUM(total) FROM #temp GROUP BY status",
+      "SELECT STR_REPLACE(name, 'a', 'b') FROM orders WHERE name LIKE '[a-c]%'"
+    ],
+    "broken": [
+      "SELECT a FROM",
+      "SELECT a b c FROM orders",
+      "SELECT * FROM orders WHERE (id = 1",
+      "SELECT * FROM orders GROUP id"
+    ],
+    "changes": [
+      "INSERT INTO orders (id) VALUES (1)",
+      "UPDATE orders SET status = 'x' WHERE id = 1",
+      "DELETE FROM orders",
+      "DROP TABLE orders",
+      "CREATE TABLE copies (id INTEGER)",
+      "SELECT * INTO #copies FROM orders",
+      "EXEC sp_who",
+      "TRUNCATE TABLE orders"
+    ],
+    "not_understood": [
+      "SELECT * FROM orders AT ISOLATION READ UNCOMMITTED",
+      "SELECT id FROM orders COMPUTE SUM(id)"
+    ]
   }
 }

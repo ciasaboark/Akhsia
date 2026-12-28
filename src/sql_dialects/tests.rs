@@ -129,6 +129,7 @@ fn drivers_and_servers_tell_the_dialect() {
         ("IBM INFORMIX ODBC DRIVER", "", Some("IBM Informix")),
         ("Teradata Database ODBC Driver 17.20", "", Some("Teradata")),
         ("HDBODBC", "", Some("SAP HANA")),
+        ("Adaptive Server Enterprise", "", Some("SAP Adaptive Server")),
         ("Some Driver", "", None),
     ] {
         assert_eq!(of(driver, server), expected, "{driver} {server}");
