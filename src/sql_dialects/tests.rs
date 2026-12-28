@@ -132,6 +132,7 @@ fn drivers_and_servers_tell_the_dialect() {
         ("Adaptive Server Enterprise", "", Some("SAP Adaptive Server")),
         ("Firebird/InterBase(r) driver", "", Some("Firebird")),
         ("Microsoft Access Driver (*.mdb, *.accdb)", "", Some("Microsoft Access")),
+        ("FileMaker ODBC", "", Some("Claris FileMaker")),
         ("Some Driver", "", None),
     ] {
         assert_eq!(of(driver, server), expected, "{driver} {server}");
