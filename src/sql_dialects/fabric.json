@@ -1,0 +1,45 @@
+{
+  "name": "Microsoft Fabric",
+  "extends": "Microsoft SQL Server",
+  "documentation": [
+    "https://learn.microsoft.com/en-us/sql/t-sql/functions/functions?view=fabric",
+    "https://learn.microsoft.com/en-us/fabric/data-warehouse/tsql-surface-area"
+  ],
+  "drivers": ["sql server", "msodbcsql", "sqlncli", "freetds", "tdsodbc", "sqlsrv"],
+  "servers": ["datawarehouse.fabric.microsoft.com", "datawarehouse.pbidedicated.windows.net"],
+  "keywords": ["QUALIFY"],
+  "without": [
+    "AI_GENERATE_CHUNKS", "AI_GENERATE_EMBEDDINGS", "APPLOCK_MODE", "APPLOCK_TEST", "APP_NAME", "ASSEMBLYPROPERTY",
+    "ASYMKEYPROPERTY", "ASYMKEY_ID", "CERTENCODED", "CERTPRIVATEKEY", "CERTPROPERTY", "CERT_ID", "COL_LENGTH",
+    "CONNECTIONPROPERTY", "CONTEXT_INFO", "CRYPT_GEN_RANDOM", "CURRENT_REQUEST_ID", "CURRENT_TIMEZONE_ID",
+    "CURRENT_TRANSACTION_ID", "DATABASEPROPERTYEX", "DATABASE_PRINCIPAL_ID", "DATALENGTH", "DECRYPTBYASYMKEY",
+    "DECRYPTBYCERT", "DECRYPTBYKEY", "DECRYPTBYKEYAUTOASYMKEY", "DECRYPTBYKEYAUTOCERT", "DECRYPTBYPASSPHRASE",
+    "ENCRYPTBYASYMKEY", "ENCRYPTBYCERT", "ENCRYPTBYKEY", "ENCRYPTBYPASSPHRASE", "ERROR_LINE", "FILEGROUPPROPERTY",
+    "FILEGROUP_ID", "FILEGROUP_NAME", "FILEPROPERTY", "FILEPROPERTYEX", "FILE_ID", "FILE_IDEX", "FILE_NAME", "FORMATMESSAGE",
+    "FULLTEXTCATALOGPROPERTY", "GETANSINULL", "GET_FILESTREAM_TRANSACTION_CONTEXT", "GROUPING_ID", "HAS_DBACCESS",
+    "HAS_PERMS_BY_NAME", "HOST_ID", "HOST_NAME", "IDENT_CURRENT", "IDENT_INCR", "IDENT_SEED", "IS_MEMBER", "IS_OBJECTSIGNED",
+    "IS_ROLEMEMBER", "IS_SRVROLEMEMBER", "JSON_CONTAINS", "KEY_GUID", "KEY_ID", "KEY_NAME", "LOGINPROPERTY",
+    "MIN_ACTIVE_ROWVERSION", "NEWSEQUENTIALID", "NTILE", "OPENDATASOURCE", "OPENQUERY", "OPENROWSET", "OPENXML",
+    "ORIGINAL_DB_NAME", "ORIGINAL_LOGIN", "PERMISSIONS", "PWDCOMPARE", "PWDENCRYPT", "RAND", "REGEXP_MATCHES",
+    "REGEXP_SPLIT_TO_TABLE", "ROWCOUNT_BIG", "SCOPE_IDENTITY", "SESSIONPROPERTY", "SIGNBYASYMKEY", "SIGNBYCERT",
+    "SQL_VARIANT_PROPERTY", "SUSER_ID", "SYMKEYPROPERTY", "SYSDATETIMEOFFSET", "TERTIARY_WEIGHTS", "USER", "USER_ID",
+    "VERIFYSIGNEDBYASYMKEY", "VERIFYSIGNEDBYCERT", "XACT_STATE", "FOR XML PATH"
+  ],
+  "functions": [
+    {"name": "AI_ANALYZE_SENTIMENT"},
+    {"name": "AI_CLASSIFY"},
+    {"name": "AI_EXTRACT"},
+    {"name": "AI_FIX_GRAMMAR"},
+    {"name": "AI_GENERATE_RESPONSE"},
+    {"name": "AI_SUMMARIZE"},
+    {"name": "AI_TRANSLATE"},
+    {"name": "ANY_VALUE"},
+    {"name": "APPROX_MEDIAN"},
+    {"name": "APPROX_QUANTILE"},
+    {"name": "BASE64_DECODE"},
+    {"name": "BASE64_ENCODE"},
+    {"name": "CURRENT_DATE", "args": [], "brackets": false},
+    {"name": "MEDIAN", "args": [{"name": "value"}]},
+    {"name": "QUANTILE"}
+  ]
+}

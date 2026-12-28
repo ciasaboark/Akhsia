@@ -80,7 +80,7 @@
       "SELECT IF(total > 1, \"a\", \"b\") FROM orders WHERE name REGEXP '^a' LIMIT 5, 10",
       "SELECT * FROM orders WHERE created > NOW() - INTERVAL 1 DAY # today",
       "SELECT * FROM orders o STRAIGHT_JOIN customers c ON c.id = o.customer_id",
-      "SELECT DATE_ADD(created, INTERVAL 1 MONTH) FROM orders USE INDEX (x) WHERE name NOT RLIKE 'b'",
+      "SELECT DATE_ADD(created, INTERVAL 1 MONTH) FROM orders FORCE INDEX (x) WHERE name NOT RLIKE 'b'",
       "SELECT CAST(total AS UNSIGNED), 7 DIV 2 FROM DUAL"
     ],
     "broken": [
@@ -153,6 +153,79 @@
       "MERGE INTO orders o USING new n ON o.id = n.id WHEN MATCHED THEN DELETE",
       "COPY INTO orders FROM @stage",
       "CREATE OR REPLACE TABLE copies AS SELECT * FROM orders",
+      "TRUNCATE TABLE orders"
+    ]
+  },
+  "Microsoft SQL Server": {
+    "valid": [
+      "SELECT TOP (10) WITH TIES [order id], total FROM [dbo].[orders] WITH (NOLOCK) ORDER BY total DESC",
+      "SELECT DISTINCT TOP 5 name = c.name FROM customers c CROSS APPLY (SELECT TOP 1 * FROM orders o WHERE o.customer_id = c.id) x",
+      "SELECT CONVERT(varchar(10), created, 120), DATEADD(day, 1, GETDATE()) FROM orders ORDER BY id OFFSET 10 ROWS FETCH NEXT 5 ROWS ONLY",
+      "SELECT STRING_AGG(name, ', ') WITHIN GROUP (ORDER BY name) FROM orders GROUP BY status FOR JSON PATH",
+      "SELECT * FROM orders PIVOT (SUM(total) FOR status IN ([a], [b])) AS p",
+      "SELECT @@VERSION, N'text', TRY_CAST('1' AS int) FROM #temp OPTION (RECOMPILE)"
+    ],
+    "broken": [
+      "SELECT a FROM",
+      "SELECT a b c FROM orders",
+      "SELECT * FROM orders WHERE (id = 1",
+      "SELECT * FROM orders GROUP id"
+    ],
+    "changes": [
+      "INSERT INTO orders (id) VALUES (1)",
+      "UPDATE orders SET status = 'x' WHERE id = 1",
+      "DELETE FROM orders",
+      "DROP TABLE orders",
+      "CREATE TABLE copies (id INTEGER)",
+      "SELECT * INTO #copies FROM orders",
+      "EXEC sp_who",
+      "MERGE orders AS o USING new AS n ON o.id = n.id WHEN MATCHED THEN DELETE;",
+      "TRUNCATE TABLE orders"
+    ]
+  },
+  "Azure SQL Database": {
+    "valid": [
+      "SELECT TOP 5 [order id] FROM dbo.orders o OUTER APPLY OPENJSON(o.data) j ORDER BY 1",
+      "SELECT CONCAT_WS(', ', name, status), DATETRUNC(month, created) FROM orders",
+      "SELECT value FROM STRING_SPLIT('a,b', ',')"
+    ],
+    "broken": [
+      "SELECT a FROM",
+      "SELECT a b c FROM orders",
+      "SELECT * FROM orders WHERE (id = 1",
+      "SELECT * FROM orders GROUP id"
+    ],
+    "changes": [
+      "INSERT INTO orders (id) VALUES (1)",
+      "UPDATE orders SET status = 'x' WHERE id = 1",
+      "DELETE FROM orders",
+      "DROP TABLE orders",
+      "CREATE TABLE copies (id INTEGER)",
+      "SELECT * INTO copies FROM orders",
+      "EXEC sp_who"
+    ]
+  },
+  "Microsoft Fabric": {
+    "valid": [
+      "SELECT TOP 5 [order id] FROM dbo.orders WHERE name LIKE 'a%'",
+      "SELECT status, MEDIAN(total) FROM orders GROUP BY status",
+      "SELECT * FROM orders QUALIFY ROW_NUMBER() OVER (PARTITION BY id ORDER BY created) = 1",
+      "SELECT STRING_AGG(name, ', ') FROM orders"
+    ],
+    "broken": [
+      "SELECT a FROM",
+      "SELECT a b c FROM orders",
+      "SELECT * FROM orders WHERE (id = 1",
+      "SELECT * FROM orders GROUP id"
+    ],
+    "changes": [
+      "INSERT INTO orders (id) VALUES (1)",
+      "UPDATE orders SET status = 'x' WHERE id = 1",
+      "DELETE FROM orders",
+      "DROP TABLE orders",
+      "CREATE TABLE copies (id INTEGER)",
+      "CREATE TABLE copies AS SELECT * FROM orders",
+      "COPY INTO orders FROM 'https://x'",
       "TRUNCATE TABLE orders"
     ]
   }
