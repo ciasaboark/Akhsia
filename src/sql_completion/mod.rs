@@ -347,6 +347,11 @@ impl SqlCompletionRequest<'_> {
         let characters = |at: usize| self.sql_text[..at].chars().count();
         let writer = Writer::new(self, &scan, stop);
         let mut found = self.items(&scan, &writer);
+        // A word with a typo is only a guess, and of no use beside one that was meant as it is written.
+        let is_word = |item: &SqlCompletionItem| matches!(item.kind, SqlCompletionKind::Keyword | SqlCompletionKind::Function);
+        if found.iter().any(|(fit, item)| is_word(item) && *fit <= Fit::Words) {
+            found.retain(|(fit, item)| !is_word(item) || !matches!(fit, Fit::Typos(_)));
+        }
         found.sort_by_key(|(fit, _)| *fit);
         let mut seen = HashSet::new();
         found.retain(|(_, item)| {
@@ -483,7 +488,10 @@ impl SqlCompletionRequest<'_> {
         let has_bracket = self.sql_text[scan.replace.end..].starts_with('(');
         // Within a name the text is found by chance, as there are hundreds.
         let item = |function: &SqlFunction| {
-            let fit = writer.fit(&function.name).filter(|fit| *fit <= Fit::Words)?;
+            let name = SqlName::from(function.name.as_str());
+            let fit = writer.typed.fit(&name).filter(|fit| *fit <= Fit::Words);
+            // A few letters fit too many functions.
+            let fit = fit.or_else(|| writer.typed.typos_in_word(&name).filter(|_| writer.typed.can_have_typos()))?;
             let name = apply_completion_keyword_case(&function.name, &scan.prefix);
             let (open, detail) = match &function.args {
                 _ if !function.brackets => ("", String::new()),
@@ -498,12 +506,15 @@ impl SqlCompletionRequest<'_> {
         self.dialect().functions.iter().filter_map(item).collect()
     }
 
-    /// The keywords that start with what is typed, after the combinations of them that can be written at the cursor.
+    /// The keywords that start with what is typed, also with typos, after the combinations of them that can be written at the cursor.
     fn keywords(&self, scan: &Scan, extra: &[&str]) -> Vec<Found> {
         let dialect = self.dialect();
         let typed = Typed::new(&scan.prefix);
         let combinations = dialect.combinations.iter().filter(|found| scan.position.allows(found.spot));
-        let combinations = combinations.filter(|found| !scan.prefix.is_empty() && typed.fit(&found.text.as_str().into()).is_some_and(|fit| fit <= Fit::Words));
+        let combinations = combinations.filter(|found| {
+            let text = SqlName::from(found.text.as_str());
+            !scan.prefix.is_empty() && (typed.fit(&text).is_some_and(|fit| fit <= Fit::Words) || typed.typos_in_word(&text).is_some())
+        });
         // SELECT and UNION are more often written alone. LEFT and GROUP cannot be.
         let (later, first): (Vec<_>, Vec<_>) = combinations.partition(|found| matches!(found.spot, Spot::Query | Spot::Union));
         let as_items = |found: Vec<&Combination>| found.into_iter().map(|found| keyword_item(&found.text, &scan.prefix)).collect::<Vec<_>>();
@@ -514,7 +525,8 @@ impl SqlCompletionRequest<'_> {
         }
         items.extend(keywords);
         items.extend(as_items(later));
-        items.into_iter().map(|item| (typed.fit(&item.label.as_str().into()).unwrap_or(Fit::Inside), item)).collect()
+        let fit = |label: &SqlName| typed.fit(label).or_else(|| typed.typos_in_word(label)).unwrap_or(Fit::Inside);
+        items.into_iter().map(|item| (fit(&item.label.as_str().into()), item)).collect()
     }
 
     fn columns(&self, metadata: &SqlMetadata, source: &Source, scan: &Scan, writer: &Writer) -> Vec<Found> {
@@ -665,7 +677,8 @@ impl<'a> Writer<'a> {
 
     /// A name that the query itself gives, if it fits.
     fn given(&self, name: &str, kind: SqlCompletionKind) -> Option<Found> {
-        Some((self.fit(name)?, self.item(name, kind)))
+        let typos = || if self.typed.can_have_typos() { self.typed.typos(&name.into()) } else { None };
+        Some((self.fit(name).or_else(typos)?, self.item(name, kind)))
     }
 
     /// Those of the database's `names` that fit.
@@ -747,6 +760,7 @@ pub(crate) fn keyword_completions(
     prefix: &str,
     extra_keywords: &[&str],
 ) -> Vec<SqlCompletionItem> {
+    let typed = Typed::new(prefix);
     let mut keywords = sql_dialects::named(sql_variant).keywords.clone();
     for keyword in extra_keywords {
         keywords.insert(keyword.to_ascii_uppercase());
@@ -754,7 +768,7 @@ pub(crate) fn keyword_completions(
 
     keywords
         .into_iter()
-        .filter(|keyword| fit::starts_with(keyword, prefix))
+        .filter(|keyword| fit::starts_with(keyword, prefix) || typed.typos_in_word(&keyword.as_str().into()).is_some())
         .map(|keyword| keyword_item(&keyword, prefix))
         .collect()
 }
@@ -1525,8 +1539,16 @@ mod tests {
         assert_eq!((names(&found), found.is_close), (["orders", "old_orders", "ordre_log"].map(String::from).to_vec(), true));
         assert_eq!(names(&complete(&few, "SELECT * FROM orders WHERE statsu", None)), ["status"]);
         assert_eq!(names(&complete(&few, "SELECT * FROM mian", None)), ["main"]);
-        // Neither keywords nor functions.
-        assert_eq!(names(&complete(&few, "SELECT subtsr", None)), Vec::<String>::new());
+        // Functions and keywords as well, after the names.
+        assert_eq!(names(&complete(&few, "SELECT subtsr", None))[0], "substr(");
+        let texts = |sql: &str| {
+            let found = complete(&few, sql, None);
+            (found.items.into_iter().map(|item| item.insert_text).collect::<Vec<_>>(), found.is_close)
+        };
+        assert_eq!(texts("SELECT * FROM orders lft"), (["left join", "left outer join", "left"].map(String::from).to_vec(), false));
+        assert_eq!(texts("SELECT * FROM orders GRUOP").0[..2], ["GROUP BY", "GROUP"]);
+        assert_eq!(texts("slect").0[0], "select");
+        assert_eq!(texts("SELECT * FROM orders WHERE ordre").0, ["orders", "ordered_on", "order"]);
 
         // Many are searched only when asked, and in several threads.
         let many = of((0..MANY_NAMES + 10).map(|number| SqlTableMetadata { name: format!("table_{number}").into(), columns: None }).chain([table("foobar"), table("old_foba")]).collect());

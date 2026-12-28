@@ -78,8 +78,9 @@ matches the database.
 You do not have to know how a name starts. Any part of it will do, or the starts of its words: `items` finds `order_items`, and so do
 `ordit` and `oi`. The names that fit best come first.
 
-Small typing mistakes are overlooked in the names of databases, schemas, tables and fields: `ordres` still finds `orders`. One mistake
-is allowed from four letters on, and two from eight letters on. These names come last in the list.
+Small typing mistakes are overlooked: `ordres` still finds `orders`, and `slect` finds `SELECT`. One mistake is allowed from four
+letters on, and two from eight letters on. For a keyword, three letters are enough when one is missing: `lft` finds `LEFT` and
+`LEFT JOIN`. The first letter of a keyword or function has to be right. These suggestions come last in the list.
 
 ![Typing "items" finds the table order_items](images/sql-autocomplete-part.png)
 

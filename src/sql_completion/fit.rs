@@ -173,6 +173,21 @@ impl<'a> Typed<'a> {
         };
         found.map(Fit::Typos)
     }
+
+    /// The same for one of the database's own words. There are few, so that less has to be typed, but the first letter has
+    /// to be right.
+    pub(super) fn typos_in_word(&self, word: &SqlName) -> Option<Fit> {
+        let letters: Vec<char> = word.plain.chars().take(self.values.len() + self.typos.max(1)).collect();
+        if self.values.is_empty() || letters.first() != self.values.first() {
+            return None;
+        }
+        if self.values.len() == 3 {
+            // Only a letter that is missing: `lft` for `left`.
+            let is_missing = |at: usize| letters[..at].iter().chain(&letters[at + 1..]).eq(&self.values);
+            return (letters.len() == 4 && (1..3).any(is_missing)).then_some(Fit::Typos(1));
+        }
+        if self.typos == 0 { None } else { typos(&self.values, &letters, self.typos).map(Fit::Typos) }
+    }
 }
 
 /// The fewest typos with which `name` starts with `typed`, if that is at most `most`. A typo is a letter that is wrong,
@@ -308,6 +323,31 @@ mod tests {
         }
         assert_eq!(Typed::new(&"a".repeat(1000)).typos(&"a".repeat(1000).as_str().into()), None);
         assert_eq!(Typed::new(&"ab".repeat(30)).typos(&"ab".repeat(40).as_str().into()), Some(Fit::Typos(0)));
+    }
+
+    #[test]
+    fn typos_in_words_need_the_first_letter() {
+        for (typed, word, expected) in [
+            ("lft", "LEFT JOIN", Some(1)),
+            ("frm", "FROM", Some(1)),
+            ("LEF", "LEFT", None),
+            ("slect", "SELECT", Some(1)),
+            ("gruop", "GROUP BY", Some(1)),
+            ("jion", "JOIN", Some(1)),
+            ("subtsr", "SUBSTR", Some(1)),
+            ("distnict", "DISTINCT", Some(1)),
+            ("dsitnict", "DISTINCT", Some(2)),
+            // Another first letter, a wrong letter in a short text, two missing, or in a later word.
+            ("cnt", "INTO", None),
+            ("inv", "INTO", None),
+            ("grp", "GROUP", None),
+            ("in", "INTO", None),
+            ("jion", "LEFT JOIN", None),
+            ("", "LEFT", None),
+            ("lft", "L", None),
+        ] {
+            assert_eq!(Typed::new(typed).typos_in_word(&word.into()), expected.map(Fit::Typos), "{typed} for {word}");
+        }
     }
 
     /// The quick way against the one from the textbook.
