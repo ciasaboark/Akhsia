@@ -409,5 +409,35 @@
       "EXECUTE PROCEDURE clean_up()",
       "TRUNCATE TABLE orders"
     ]
+  },
+  "Teradata": {
+    "valid": [
+      "SELECT TOP 10 id, ZEROIFNULL(total) FROM shop.orders ORDER BY total DESC",
+      "SELECT id, name FROM orders QUALIFY ROW_NUMBER() OVER (PARTITION BY id ORDER BY created DESC) = 1",
+      "SELECT CAST(created AS DATE FORMAT 'YYYY-MM-DD'), ADD_MONTHS(CURRENT_DATE, -1) FROM orders",
+      "SELECT status, SUM(total) FROM orders WHERE created BETWEEN DATE '2026-01-01' AND DATE '2026-01-31' GROUP BY 1",
+      "SELECT id FROM orders MINUS SELECT id FROM customers",
+      "SELECT * FROM orders SAMPLE 10"
+    ],
+    "broken": [
+      "SELECT a FROM",
+      "SELECT a b c FROM orders",
+      "SELECT * FROM orders WHERE (id = 1",
+      "SELECT * FROM orders GROUP id"
+    ],
+    "changes": [
+      "INSERT INTO orders (id) VALUES (1)",
+      "UPDATE orders SET status = 'x' WHERE id = 1",
+      "DELETE FROM orders",
+      "DROP TABLE orders",
+      "CREATE TABLE copies (id INTEGER)",
+      "DEL FROM orders",
+      "CREATE VOLATILE TABLE copies AS (SELECT * FROM orders) WITH DATA",
+      "MERGE INTO orders o USING new n ON o.id = n.id WHEN MATCHED THEN DELETE"
+    ],
+    "not_understood": [
+      "SEL id FROM orders",
+      "LOCKING ROW FOR ACCESS SELECT * FROM orders"
+    ]
   }
 }
