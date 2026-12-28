@@ -47,7 +47,7 @@ What has changed in each version of Akhsia.
 - Fixed a bug where the page set view could jump back to the first page when you clicked it.
 - The page set view is much faster with long reports. Pages you scroll past quickly no longer hold up the ones you stop at, and adding a page set no longer makes the window wait.
 - Pages in the page set view are now drawn at the exact size they are shown.
-- The page minimap now fills in faster. It outlines each page first, and shows the page itself once you have been there.
+- The page minimap now fills in faster. It outlines each page first, and fades over to the page itself once you have been there.
 - Fixed a bug where the page set view flickered and briefly showed other pages while zooming.
 - Scrolling through a wide or long table is now smoother. When you scroll quickly, bars stand in for the text for a moment.
 

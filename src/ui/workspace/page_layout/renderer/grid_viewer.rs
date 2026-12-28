@@ -10,7 +10,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use relm4::gtk;
 use relm4::gtk::cairo;
@@ -60,6 +60,8 @@ const ZOOM_SETTLE_MS: u64 = 200;
 const PLACE_SETTLE_MS: u64 = 300;
 /// How long an animated scroll takes.
 pub(crate) const SCROLL_ANIMATION_SECONDS: f64 = 0.3;
+/// How long a minimap thumbnail takes to change from bars to the page itself.
+const THUMBNAIL_FADE_SECONDS: f64 = 0.2;
 /// Width of the minimap pane.
 const MINIMAP_WIDTH_PX: f64 = 150.0;
 /// Space around the minimap grid.
@@ -168,12 +170,25 @@ struct Thumbnail {
     /// Made from the page as it was drawn for the main view, and not with bars in place of its text.
     from_page: bool,
     last_used: u64,
+    /// The thumbnail this one takes the place of, and when it did, until the change from one to the other is over.
+    replaces: Option<(cairo::ImageSurface, Instant)>,
 }
 
 impl Thumbnail {
     /// Whether this still does for a minimap that shows the page `width_px` wide. A copy of the drawn page always does.
     fn serves(&self, width_px: u32) -> bool {
         self.from_page || self.surface.width() == width_px as i32
+    }
+
+    /// The thumbnail to fade out at `now`, and how far this one has come in, from 0 to 1. Nothing once it is all there.
+    fn fading(&mut self, now: Instant) -> Option<(cairo::ImageSurface, f64)> {
+        let (old, since) = self.replaces.as_ref()?;
+        let shown = now.saturating_duration_since(*since).as_secs_f64() / THUMBNAIL_FADE_SECONDS;
+        if shown < 1.0 {
+            return Some((old.clone(), shown));
+        }
+        self.replaces = None;
+        None
     }
 }
 
@@ -652,7 +667,9 @@ impl Viewer {
                     // The page as it is takes the place of the thumbnail with bars.
                     if let Some(surface) = overview.and_then(bitmap_surface) {
                         let last_used = state.thumbnail_clock;
-                        state.thumbnails.insert(page_index, Thumbnail { surface, from_page: true, last_used });
+                        let old = state.thumbnails.remove(&page_index).filter(|_| self.minimap.settings().is_gtk_enable_animations());
+                        let replaces = old.map(|old| (old.surface, Instant::now()));
+                        state.thumbnails.insert(page_index, Thumbnail { surface, from_page: true, last_used, replaces });
                         trim_thumbnails(&mut state);
                     }
                 }
@@ -680,7 +697,7 @@ impl Viewer {
                     let better = state.thumbnails.get(&page_index).is_some_and(|thumbnail| thumbnail.from_page);
                     if let Some(surface) = surface.filter(|_| !better) {
                         let last_used = state.thumbnail_clock;
-                        state.thumbnails.insert(page_index, Thumbnail { surface, from_page: false, last_used });
+                        state.thumbnails.insert(page_index, Thumbnail { surface, from_page: false, last_used, replaces: None });
                         trim_thumbnails(&mut state);
                     }
                 }
@@ -1468,6 +1485,19 @@ fn minimap_geometry(viewer: &Viewer) -> Option<(StackLayout, MinimapGeometry)> {
     Some((layout, geometry))
 }
 
+/// Paints a minimap thumbnail, `width` wide.
+fn paint_thumbnail(cr: &cairo::Context, surface: &cairo::ImageSurface, (x, y, width): (f64, f64, f64), opacity: f64) {
+    let _ = cr.save();
+    cr.translate(x, y);
+    let factor = width / f64::from(surface.width());
+    cr.scale(factor, factor);
+    let pattern = cairo::SurfacePattern::create(surface);
+    pattern.set_filter(cairo::Filter::Good);
+    let _ = cr.set_source(&pattern);
+    let _ = if opacity < 1.0 { cr.paint_with_alpha(opacity) } else { cr.paint() };
+    let _ = cr.restore();
+}
+
 /// Draws the visible part of the minimap with the main view's area outlined.
 fn draw_minimap(viewer: &Rc<Viewer>, cr: &cairo::Context, width: i32, _height: i32) {
     if relm4::adw::StyleManager::default().is_dark() {
@@ -1506,6 +1536,8 @@ fn draw_minimap(viewer: &Rc<Viewer>, cr: &cairo::Context, width: i32, _height: i
         revise_thumbnails(&mut state, &wanted);
         state.thumbnail_widths.clone_from(&thumb_widths);
     }
+    let now = Instant::now();
+    let mut any_fading = false;
     for spot in shown {
         let Rect { x, y, width, height } = map.shrunk(layout.page(spot));
         let page_index = sets[spot.set].index(spot.row, spot.col);
@@ -1513,26 +1545,24 @@ fn draw_minimap(viewer: &Rc<Viewer>, cr: &cairo::Context, width: i32, _height: i
         cr.rectangle(x, y, width, height);
         let _ = cr.fill();
         // One that is not made for this size is shown until the one that is comes.
-        let (surface, serves) = {
+        let (surface, serves, fading) = {
             let mut state = viewer.state.borrow_mut();
-            state.thumbnails.get_mut(&page_index).map_or((None, false), |thumbnail| {
+            state.thumbnails.get_mut(&page_index).map_or((None, false, None), |thumbnail| {
                 thumbnail.last_used = clock;
-                (Some(thumbnail.surface.clone()), thumbnail.serves(thumb_widths[spot.set]))
+                (Some(thumbnail.surface.clone()), thumbnail.serves(thumb_widths[spot.set]), thumbnail.fading(now))
             })
         };
         if !serves {
             viewer.request_thumbnail(page_index, thumb_widths[spot.set]);
         }
-        if let Some(surface) = surface {
-            let _ = cr.save();
-            cr.translate(x, y);
-            let factor = width / f64::from(surface.width());
-            cr.scale(factor, factor);
-            let pattern = cairo::SurfacePattern::create(&surface);
-            pattern.set_filter(cairo::Filter::Good);
-            let _ = cr.set_source(&pattern);
-            let _ = cr.paint();
-            let _ = cr.restore();
+        match (surface, fading) {
+            (Some(surface), Some((old, shown))) => {
+                any_fading = true;
+                paint_thumbnail(cr, &old, (x, y, width), 1.0);
+                paint_thumbnail(cr, &surface, (x, y, width), shown);
+            }
+            (Some(surface), None) => paint_thumbnail(cr, &surface, (x, y, width), 1.0),
+            (None, _) => {}
         }
         cr.set_source_rgba(0.0, 0.0, 0.0, 0.3);
         cr.set_line_width(0.5);
@@ -1543,6 +1573,13 @@ fn draw_minimap(viewer: &Rc<Viewer>, cr: &cairo::Context, width: i32, _height: i
             cr.rectangle(x, y, width, height);
             let _ = cr.fill();
         }
+    }
+    if any_fading {
+        // Asking for a paint has no effect during one, so this asks at the start of the next frame.
+        viewer.minimap.add_tick_callback(|minimap, _| {
+            minimap.queue_draw();
+            glib::ControlFlow::Break
+        });
     }
     // A line across the panel in the middle of the space between two page sets.
     let shade = if relm4::adw::StyleManager::default().is_dark() { 1.0 } else { 0.0 };
@@ -2223,12 +2260,25 @@ mod cache_tests {
     }
 
     #[test]
+    fn a_thumbnail_fades_from_the_one_it_replaces_and_then_lets_go_of_it() {
+        let start = Instant::now();
+        let at = |seconds: f64| start + std::time::Duration::from_secs_f64(seconds);
+        let mut page = Thumbnail { surface: surface(8, 8), from_page: true, last_used: 0, replaces: Some((surface(4, 4), start)) };
+        let (old, shown) = page.fading(start).expect("the start of the change");
+        assert_eq!((old.width(), shown), (4, 0.0));
+        let (_, shown) = page.fading(at(THUMBNAIL_FADE_SECONDS / 2.0)).expect("the middle of the change");
+        assert!((shown - 0.5).abs() < 0.01, "{shown}");
+        assert!(page.fading(at(THUMBNAIL_FADE_SECONDS)).is_none());
+        assert!(page.replaces.is_none(), "the old one takes no more memory");
+    }
+
+    #[test]
     fn thumbnails_used_longest_ago_go_first_and_current_ones_stay() {
         let mut thumbnails = HashMap::new();
         for page in 0..20usize {
             // Pages 0..10 were used by paint 1, pages 10..15 by paint 2, pages 15..20 by paint 3.
             let last_used = if page < 10 { 1 } else if page < 15 { 2 } else { 3 };
-            thumbnails.insert(page, Thumbnail { surface: surface(4, 4), from_page: false, last_used });
+            thumbnails.insert(page, Thumbnail { surface: surface(4, 4), from_page: false, last_used, replaces: None });
         }
         trim_thumbnail_map(&mut thumbnails, 3, 10);
         assert!(thumbnails.len() <= 10);
@@ -2258,7 +2308,7 @@ mod cache_tests {
 
     #[test]
     fn a_copy_of_the_drawn_page_serves_a_minimap_of_any_width() {
-        let bars = Thumbnail { surface: surface(64, 80), from_page: false, last_used: 0 };
+        let bars = Thumbnail { surface: surface(64, 80), from_page: false, last_used: 0, replaces: None };
         assert!(bars.serves(64) && !bars.serves(96));
         assert!(Thumbnail { from_page: true, ..bars }.serves(96));
     }
