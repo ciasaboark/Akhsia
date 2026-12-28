@@ -774,7 +774,7 @@ mod tests {
         use crate::state::{ResultCell, ResultColumn, ResultRow};
         let result = QueryResult {
             columns: vec![ResultColumn::new(String::from("note"), None)],
-            rows: vec![ResultRow { values: vec![ResultCell::value(String::from("This is a longer value that takes up some space"))] }],
+            rows: vec![ResultRow { values: vec![ResultCell::value(String::from("This is a longer value that takes up some space"))] }].into(),
             row_count: 1,
         };
         let style = GridStyle {

@@ -10,7 +10,6 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use relm4::gtk;
@@ -33,6 +32,9 @@ use crate::ui::workspace::page_layout::renderer::render_plan::{PageRenderPageV1,
 
 /// Memory the rendered page bitmaps and thumbnails may use before old ones are dropped.
 const CACHE_BYTE_BUDGET: usize = 256 * 1024 * 1024;
+
+/// The most workers that draw pages. Drawing text is done by one of them at a time, so more would only wait.
+const PAGE_WORKERS: usize = 4;
 
 /// Widths, in pixels, that minimap thumbnails are rendered at. Each thumbnail uses the smallest
 /// one that is wide enough, so a change of zoom reuses the thumbnails already made.
@@ -163,7 +165,16 @@ struct Detail {
 /// A minimap thumbnail and the minimap paint that last used it.
 struct Thumbnail {
     surface: cairo::ImageSurface,
+    /// Made from the page as it was drawn for the main view, and not with bars in place of its text.
+    from_page: bool,
     last_used: u64,
+}
+
+impl Thumbnail {
+    /// Whether this still does for a minimap that shows the page `width_px` wide. A copy of the drawn page always does.
+    fn serves(&self, width_px: u32) -> bool {
+        self.from_page || self.surface.width() == width_px as i32
+    }
 }
 
 /// A queued render of part of a big page.
@@ -187,12 +198,12 @@ struct ViewerState {
     incomplete: HashSet<(usize, u32)>,
     /// The finished-image job count the cache was last checked against.
     seen_jobs: u64,
-    /// Whole-page renders on their way from the pool, each with the flag that cancels it.
-    in_flight_pages: HashMap<(usize, u32), Arc<AtomicBool>>,
+    /// Whole-page renders on their way from the pool.
+    in_flight_pages: HashSet<(usize, u32)>,
     /// Rendered parts of big pages, one per page.
     detail: HashMap<usize, Detail>,
     /// Parts of big pages on their way from the pool, one per page.
-    in_flight_details: HashMap<usize, (DetailJob, Arc<AtomicBool>)>,
+    in_flight_details: HashMap<usize, DetailJob>,
     /// Whether finished renders are being collected on a timer.
     collecting: bool,
     /// The workers that draw pages, shared with nothing else.
@@ -207,9 +218,11 @@ struct ViewerState {
     single: bool,
     /// Pages drawn by the last canvas paint; these are kept when the cache is trimmed.
     visible: HashSet<usize>,
-    /// Minimap thumbnails, kept apart from the page bitmaps so the two never push each other out.
-    thumbnails: HashMap<(usize, u32), Thumbnail>,
-    in_flight_thumbnails: HashMap<(usize, u32), Arc<AtomicBool>>,
+    /// Minimap thumbnails, one per page, kept apart from the page bitmaps so the two never push each other out.
+    thumbnails: HashMap<usize, Thumbnail>,
+    in_flight_thumbnails: HashSet<(usize, u32)>,
+    /// The width thumbnails are made at for the size the minimap shows each page set's pages at.
+    thumbnail_widths: Vec<u32>,
     /// Counts minimap paints; a thumbnail remembers the paint that last used it.
     thumbnail_clock: u64,
     /// Where the pointer last was over the viewer, in viewport pixels; zooming stays put there.
@@ -230,29 +243,55 @@ struct ViewerState {
     restore_settle: Option<glib::SourceId>,
 }
 
-/// Cancels the renders of pages at widths the view no longer shows them at. `widths` gives the width of a page as it is
-/// shown, and the width of the bitmap that stands for the whole of it.
-fn drop_stale_pages(state: &mut ViewerState, widths: impl Fn(usize) -> (u32, u32)) {
-    state.in_flight_pages.retain(|(page, width), cancel| {
-        let keep = *width == widths(*page).1;
-        if !keep {
-            cancel.store(true, Ordering::Relaxed);
+/// Takes the renders of pages that are not wanted any more out of the queue, so that what the user is looking at does not
+/// wait for what was scrolled past. `wanted` gives how soon a page is needed, the width it is shown at, and the width of
+/// the bitmap that stands for the whole of it; nothing for a page that is not needed.
+fn revise_pages(state: &mut ViewerState, wanted: impl Fn(usize) -> Option<(Priority, (u32, u32))>) {
+    let details = &state.in_flight_details;
+    let dropped = state.pool.revise(|task, priority| match task {
+        RasterTask::Page { page_index, width_px, .. } => {
+            wanted(*page_index).filter(|(_, (_, whole))| whole == width_px).map(|(priority, _)| priority)
         }
-        keep
+        // Only the part of a page that was asked for last is worth drawing.
+        RasterTask::Detail { page_index, width_px, rect, .. } => wanted(*page_index)
+            .filter(|(_, (shown, _))| shown == width_px && details.get(page_index).is_some_and(|job| job.rect == *rect))
+            .map(|(priority, _)| priority),
+        RasterTask::Thumbnail { .. } => Some(priority),
     });
-    state.in_flight_details.retain(|page, (job, cancel)| {
-        let keep = job.width_px == widths(*page).0;
-        if !keep {
-            cancel.store(true, Ordering::Relaxed);
+    for task in dropped {
+        match task {
+            RasterTask::Page { page_index, width_px, .. } => {
+                state.in_flight_pages.remove(&(page_index, width_px));
+            }
+            RasterTask::Detail { page_index, width_px, rect, .. } => {
+                let job = DetailJob { page_index, width_px, rect };
+                if state.in_flight_details.get(&page_index) == Some(&job) {
+                    state.in_flight_details.remove(&page_index);
+                }
+            }
+            RasterTask::Thumbnail { .. } => {}
         }
-        keep
+    }
+}
+
+/// Takes the thumbnails that the minimap does not show now out of the queue.
+fn revise_thumbnails(state: &mut ViewerState, shown: &HashSet<(usize, u32)>) {
+    let dropped = state.pool.revise(|task, priority| match task {
+        RasterTask::Thumbnail { page_index, width_px, .. } if !shown.contains(&(*page_index, *width_px)) => None,
+        _ => Some(priority),
     });
+    for task in dropped {
+        if let RasterTask::Thumbnail { page_index, width_px, .. } = task {
+            state.in_flight_thumbnails.remove(&(page_index, width_px));
+        }
+    }
 }
 
 /// The width in pixels to draw a page at, and the width of the bitmap that stands for the whole of it, which is smaller
 /// for a page too big to render whole.
 fn render_widths(page: (f64, f64), zoom: f64, scale: f64) -> (u32, u32) {
-    let shown = ((page.0 * zoom * scale / 8.0).ceil() * 8.0).max(8.0) as u32;
+    // Exactly as wide as the page is on the screen, so that its pixels are copied there and not resized at every paint.
+    let shown = (page.0 * zoom * scale).round().max(8.0) as u32;
     let big = f64::from(shown) * f64::from(shown) * (page.1 / page.0.max(1.0)) > BIG_PAGE_PX;
     (shown, if big { shown.min(STANDIN_WIDTH_PX) } else { shown })
 }
@@ -273,11 +312,11 @@ fn trim_thumbnails(state: &mut ViewerState) {
     trim_thumbnail_map(&mut state.thumbnails, clock, THUMBNAIL_LIMIT);
 }
 
-fn trim_thumbnail_map(thumbnails: &mut HashMap<(usize, u32), Thumbnail>, clock: u64, limit: usize) {
+fn trim_thumbnail_map(thumbnails: &mut HashMap<usize, Thumbnail>, clock: u64, limit: usize) {
     if thumbnails.len() <= limit {
         return;
     }
-    let mut old: Vec<((usize, u32), u64)> = thumbnails
+    let mut old: Vec<(usize, u64)> = thumbnails
         .iter()
         .filter(|(_, thumbnail)| thumbnail.last_used != clock)
         .map(|(key, thumbnail)| (*key, thumbnail.last_used))
@@ -290,7 +329,7 @@ fn trim_thumbnail_map(thumbnails: &mut HashMap<(usize, u32), Thumbnail>, clock: 
     }
 }
 
-/// Drops surfaces of pages outside `keep`, largest first, until they fit the byte budget.
+/// Drops surfaces of pages outside `keep`, largest first and then furthest away, until they fit the byte budget.
 fn trim_surfaces(
     cache: &mut HashMap<(usize, u32), cairo::ImageSurface>,
     incomplete: &mut HashSet<(usize, u32)>,
@@ -307,7 +346,9 @@ fn trim_surfaces(
         .filter(|((page, _), _)| !keep.contains(page))
         .map(|(key, surface)| (*key, bytes(surface)))
         .collect();
-    droppable.sort_by_key(|(_, size)| std::cmp::Reverse(*size));
+    let (first, last) = (keep.iter().min().copied().unwrap_or(0), keep.iter().max().copied().unwrap_or(0));
+    let distance = |page: usize| first.saturating_sub(page).max(page.saturating_sub(last));
+    droppable.sort_by_key(|((page, _), size)| std::cmp::Reverse((*size, distance(*page))));
     for (key, size) in droppable {
         if total <= budget {
             break;
@@ -366,7 +407,7 @@ fn build_pages(page_sets: &[PageSetSummary], report_title: &str) -> Option<Pages
 fn columns_of(page: &PageRenderPageV1) -> usize {
     page.widgets
         .iter()
-        .find_map(|widget| match &widget.source {
+        .find_map(|widget| match &*widget.source {
             crate::state::PageObjectKindV1::QueryTable(table) => Some(
                 paginate_query_table_columns_fit(
                     &table.table.columns,
@@ -441,6 +482,13 @@ impl Viewer {
         self.suppress_scroll_sync.set(suppressed);
     }
 
+    /// The place on the canvas shown in the viewport's corner. After a zoom, the scrollbars only get there a moment later.
+    fn scroll_position(&self, state: &ViewerState) -> (f64, f64) {
+        state
+            .pending_scroll
+            .unwrap_or_else(|| (self.scroller.hadjustment().value(), self.scroller.vadjustment().value()))
+    }
+
     /// Where the user is now. While an earlier place is still being put back, that is the answer.
     fn place(&self) -> Option<ViewPlace> {
         if let Some(place) = &self.state.borrow().restoring {
@@ -451,9 +499,7 @@ impl Viewer {
         }
         let layout = self.layout()?;
         let state = self.state.borrow();
-        let scroll = state
-            .pending_scroll
-            .unwrap_or_else(|| (self.scroller.hadjustment().value(), self.scroller.vadjustment().value()));
+        let scroll = self.scroll_position(&state);
         Some(ViewPlace {
             page_set_id: self.config.page_sets.borrow().get(state.focused.set)?.page_id.clone(),
             mode: self.zoom_bar.mode(),
@@ -588,7 +634,7 @@ impl Viewer {
         }
         for output in outputs {
             match output {
-                RasterOutput::Page { page_index, width_px, bitmap } => {
+                RasterOutput::Page { page_index, width_px, bitmap, overview } => {
                     let key = (page_index, width_px);
                     let incomplete = bitmap.as_ref().is_some_and(|bitmap| bitmap.incomplete);
                     let surface = bitmap.and_then(bitmap_surface);
@@ -603,6 +649,12 @@ impl Viewer {
                             state.incomplete.remove(&key);
                         }
                     }
+                    // The page as it is takes the place of the thumbnail with bars.
+                    if let Some(surface) = overview.and_then(bitmap_surface) {
+                        let last_used = state.thumbnail_clock;
+                        state.thumbnails.insert(page_index, Thumbnail { surface, from_page: true, last_used });
+                        trim_thumbnails(&mut state);
+                    }
                 }
                 RasterOutput::Detail { page_index, width_px, rect, bitmap } => {
                     let incomplete = bitmap.as_ref().is_some_and(|bitmap| bitmap.incomplete);
@@ -611,7 +663,7 @@ impl Viewer {
                     if state
                         .in_flight_details
                         .get(&page_index)
-                        .is_some_and(|(job, _)| job.width_px == width_px && job.rect == rect)
+                        .is_some_and(|job| job.width_px == width_px && job.rect == rect)
                     {
                         state.in_flight_details.remove(&page_index);
                     }
@@ -624,9 +676,11 @@ impl Viewer {
                     let surface = bitmap.and_then(bitmap_surface);
                     let mut state = self.state.borrow_mut();
                     state.in_flight_thumbnails.remove(&key);
-                    if let Some(surface) = surface {
+                    // The page itself may have been drawn in the meantime.
+                    let better = state.thumbnails.get(&page_index).is_some_and(|thumbnail| thumbnail.from_page);
+                    if let Some(surface) = surface.filter(|_| !better) {
                         let last_used = state.thumbnail_clock;
-                        state.thumbnails.insert(key, Thumbnail { surface, last_used });
+                        state.thumbnails.insert(page_index, Thumbnail { surface, from_page: false, last_used });
                         trim_thumbnails(&mut state);
                     }
                 }
@@ -636,28 +690,30 @@ impl Viewer {
         self.minimap.queue_draw();
     }
 
-    /// Starts a render of one whole page at a quantized pixel width, unless it is drawn or on its way already.
-    /// Renders wait while the zoom changes.
-    fn request_render(self: &Rc<Self>, page_index: usize, width_px: u32) {
+    /// Starts a render of one whole page, unless it is drawn or on its way already. Renders wait while the zoom changes.
+    fn request_render(self: &Rc<Self>, page_index: usize, width_px: u32, priority: Priority) {
         if self.zooming() {
             return;
         }
         let key = (page_index, width_px);
-        let plan = {
+        let (plan, overview_px) = {
             let state = self.state.borrow();
-            if state.cache.contains_key(&key) || state.in_flight_pages.contains_key(&key) {
+            if state.cache.contains_key(&key) || state.in_flight_pages.contains(&key) {
                 return;
             }
-            state.pages.as_ref().map(|pages| pages.plan.clone())
+            let Some(pages) = &state.pages else { return };
+            let overview_px = state.thumbnail_widths.get(spot_of(&pages.sets, page_index).set).copied();
+            // One is enough, unless the minimap has been made wider since.
+            let had = state.thumbnails.get(&page_index).filter(|thumbnail| thumbnail.from_page);
+            let wanted = overview_px.filter(|width| had.is_none_or(|had| had.surface.width() < *width as i32));
+            (pages.plan.clone(), wanted)
         };
-        let Some(plan) = plan else { return };
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.state.borrow_mut().in_flight_pages.insert(key, cancel.clone());
+        self.state.borrow_mut().in_flight_pages.insert(key);
         self.submit(Submission {
             target: OutputTarget::Raster,
-            priority: Priority::Interactive,
-            cancel: Some(cancel),
-            task: RasterTask::Page { plan, page_index, width_px },
+            priority,
+            cancel: None,
+            task: RasterTask::Page { plan, page_index, width_px, overview_px },
         });
     }
 
@@ -668,25 +724,18 @@ impl Viewer {
         }
         let plan = {
             let state = self.state.borrow();
-            if state.in_flight_details.get(&job.page_index).is_some_and(|(queued, _)| *queued == job) {
+            if state.in_flight_details.get(&job.page_index).is_some_and(|queued| *queued == job) {
                 return;
             }
             state.pages.as_ref().map(|pages| pages.plan.clone())
         };
         let Some(plan) = plan else { return };
-        let cancel = Arc::new(AtomicBool::new(false));
-        let superseded = self
-            .state
-            .borrow_mut()
-            .in_flight_details
-            .insert(job.page_index, (job.clone(), cancel.clone()));
-        if let Some((_, old)) = superseded {
-            old.store(true, Ordering::Relaxed);
-        }
+        // One that is still in the queue for another part of the page is taken out at the next paint.
+        self.state.borrow_mut().in_flight_details.insert(job.page_index, job.clone());
         self.submit(Submission {
             target: OutputTarget::Raster,
             priority: Priority::Interactive,
-            cancel: Some(cancel),
+            cancel: None,
             task: RasterTask::Detail {
                 plan,
                 page_index: job.page_index,
@@ -704,18 +753,17 @@ impl Viewer {
         let key = (page_index, width_px);
         let plan = {
             let state = self.state.borrow();
-            if state.thumbnails.contains_key(&key) || state.in_flight_thumbnails.contains_key(&key) {
+            if state.in_flight_thumbnails.contains(&key) {
                 return;
             }
             state.pages.as_ref().map(|pages| pages.plan.clone())
         };
         let Some(plan) = plan else { return };
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.state.borrow_mut().in_flight_thumbnails.insert(key, cancel.clone());
+        self.state.borrow_mut().in_flight_thumbnails.insert(key);
         self.submit(Submission {
             target: OutputTarget::Raster,
             priority: Priority::Background,
-            cancel: Some(cancel),
+            cancel: None,
             task: RasterTask::Thumbnail { plan, page_index, width_px },
         });
     }
@@ -894,7 +942,7 @@ impl Viewer {
         self.stop_animation();
         let (anchor_x, anchor_y) = anchor.unwrap_or((h.page_size() / 2.0, v.page_size() / 2.0));
         let (Some(before), Some(after)) = (self.layout_at(old_zoom), self.layout_at(zoom)) else { return };
-        let from = self.state.borrow().pending_scroll.unwrap_or((h.value(), v.value()));
+        let from = self.scroll_position(&self.state.borrow());
         let target = after.keep(&before, from, (anchor_x, anchor_y));
         self.state.borrow_mut().zoom = zoom;
         self.begin_zoom();
@@ -1124,6 +1172,17 @@ fn paint_page(
     };
     let exact = viewer.state.borrow().cache.contains_key(&(page_index, whole_width));
     match surface {
+        // The page is on whole pixels of the screen, so its own pixels are copied there as they are.
+        Some(surface) if surface.width() == width_px as i32 => {
+            let _ = cr.save();
+            cr.translate(x, y);
+            cr.scale(1.0 / scale, 1.0 / scale);
+            let pattern = cairo::SurfacePattern::create(&surface);
+            pattern.set_filter(cairo::Filter::Nearest);
+            let _ = cr.set_source(&pattern);
+            let _ = cr.paint();
+            let _ = cr.restore();
+        }
         Some(surface) => {
             let _ = cr.save();
             cr.translate(x, y);
@@ -1142,7 +1201,7 @@ fn paint_page(
         }
     }
     if !exact {
-        viewer.request_render(page_index, whole_width);
+        viewer.request_render(page_index, whole_width, Priority::Interactive);
     }
     if whole_width != width_px {
         paint_detail(viewer, cr, page_index, width_px, rect, view, scale);
@@ -1207,6 +1266,11 @@ fn paint_detail(
     }
 }
 
+/// The place on whole pixels of the screen nearest to `value`, with `scale` pixels to a unit.
+fn snapped(value: f64, scale: f64) -> f64 {
+    (value * scale).round() / scale
+}
+
 /// Draws the page grid for the visible region.
 fn draw_canvas(viewer: &Rc<Viewer>, cr: &cairo::Context) {
     // Pages drawn while an image was still being processed are drawn again once it is ready.
@@ -1244,9 +1308,10 @@ fn draw_canvas(viewer: &Rc<Viewer>, cr: &cairo::Context) {
         let x = ((f64::from(viewer.paint.width()) - pw) / 2.0).floor();
         let y = ((f64::from(viewer.paint.height()) - ph) / 2.0).floor();
         let widths = render_widths(page, zoom, scale);
+        let (pw, ph) = (snapped(pw, scale), snapped(ph, scale));
         {
             let mut state = viewer.state.borrow_mut();
-            drop_stale_pages(&mut state, |_| widths);
+            revise_pages(&mut state, |page| (page == page_index).then_some((Priority::Interactive, widths)));
             state.visible = HashSet::from([page_index]);
         }
         let view = (0.0, 0.0, f64::from(viewer.paint.width()), f64::from(viewer.paint.height()));
@@ -1260,7 +1325,9 @@ fn draw_canvas(viewer: &Rc<Viewer>, cr: &cairo::Context) {
     // GTK does not clip a scrolled drawing area to the viewport, so use the scroll position.
     let h = viewer.scroller.hadjustment();
     let v = viewer.scroller.vadjustment();
-    let area = Rect { x: h.value(), y: v.value(), width: h.page_size(), height: v.page_size() };
+    // Everything is drawn on whole pixels of the screen, where the pixels of a page can be copied to as they are.
+    let (x, y) = viewer.scroll_position(&viewer.state.borrow());
+    let area = Rect { x: snapped(x, scale), y: snapped(y, scale), width: h.page_size(), height: v.page_size() };
     // Drawing is done at the pages' places on the whole canvas, shifted so the viewport's corner is the origin.
     cr.translate(-area.x, -area.y);
     let view = (area.x, area.y, area.x + area.width, area.y + area.height);
@@ -1272,12 +1339,42 @@ fn draw_canvas(viewer: &Rc<Viewer>, cr: &cairo::Context) {
     };
     let index_of = |spot: PageSpot| sets[spot.set].index(spot.row, spot.col);
     let widths: Vec<(u32, u32)> = sets.iter().map(|grid| render_widths(grid.page, zoom, scale)).collect();
-    // Drop stale canvas jobs; the pages still needed are requested again below.
-    drop_stale_pages(&mut viewer.state.borrow_mut(), |page| widths[spot_of(&sets, page).set]);
-    let mut visible = HashSet::new();
-    for spot in layout.pages_in(area) {
+    let in_view = layout.pages_in(area);
+    let mut visible: HashSet<usize> = in_view.iter().map(|spot| index_of(*spot)).collect();
+    // The ring of pages around the viewport is drawn ahead of time, so scrolling finds them ready.
+    let next = layout.page(focused);
+    let (beside, below) = (next.width + PAGE_GAP_PX, next.height + SET_GAP_PX);
+    let ring = Rect {
+        x: area.x - beside,
+        y: area.y - below,
+        width: area.width + beside * 2.0,
+        height: area.height + below * 2.0,
+    };
+    let around: Vec<(usize, u32)> = layout
+        .pages_in(ring)
+        .into_iter()
+        .map(|spot| (index_of(spot), widths[spot.set].1))
+        .filter(|(page, _)| !visible.contains(page))
+        .collect();
+    let nearby: HashSet<usize> = around.iter().map(|(page, _)| *page).collect();
+    revise_pages(&mut viewer.state.borrow_mut(), |page| {
+        let priority = if visible.contains(&page) {
+            Priority::Interactive
+        } else if nearby.contains(&page) {
+            Priority::Nearby
+        } else {
+            return None;
+        };
+        Some((priority, widths[spot_of(&sets, page).set]))
+    });
+    for spot in in_view {
         let page = layout.page(spot);
-        visible.insert(index_of(spot));
+        let page = Rect {
+            x: snapped(page.x, scale),
+            y: snapped(page.y, scale),
+            width: snapped(page.width, scale),
+            height: snapped(page.height, scale),
+        };
         let rect = (page.x, page.y, page.width, page.height);
         paint_page(viewer, cr, index_of(spot), widths[spot.set], rect, view, scale);
         if spot == focused {
@@ -1291,20 +1388,10 @@ fn draw_canvas(viewer: &Rc<Viewer>, cr: &cairo::Context) {
         let _ = cr.stroke();
     }
     draw_headings(viewer, cr, &layout, area);
-    // Prefetch the ring of pages around the viewport so scrolling finds them ready.
-    let next = layout.page(focused);
-    let (beside, below) = (next.width + PAGE_GAP_PX, next.height + SET_GAP_PX);
-    let ring = Rect {
-        x: area.x - beside,
-        y: area.y - below,
-        width: area.width + beside * 2.0,
-        height: area.height + below * 2.0,
-    };
-    for spot in layout.pages_in(ring) {
-        if visible.insert(index_of(spot)) {
-            viewer.request_render(index_of(spot), widths[spot.set].1);
-        }
+    for (page, width) in around {
+        viewer.request_render(page, width, Priority::Nearby);
     }
+    visible.extend(nearby);
     {
         let mut state = viewer.state.borrow_mut();
         state.detail.retain(|page, _| visible.contains(page));
@@ -1397,6 +1484,14 @@ fn draw_minimap(viewer: &Rc<Viewer>, cr: &cairo::Context, width: i32, _height: i
         (state.focused, state.single, pages.sets.clone())
     };
     let clock = viewer.state.borrow().thumbnail_clock;
+    // Thumbnails are small and need not be sharp: the smallest standard width that covers the page.
+    let thumb_widths: Vec<u32> = (0..sets.len())
+        .map(|set| {
+            let width = map.shrunk(layout.page(PageSpot { set, row: 0, col: 0 })).width;
+            let widest = THUMBNAIL_WIDTHS_PX[THUMBNAIL_WIDTHS_PX.len() - 1];
+            THUMBNAIL_WIDTHS_PX.iter().copied().find(|standard| f64::from(*standard) >= width).unwrap_or(widest)
+        })
+        .collect();
     let v = viewer.minimap_scroller.vadjustment();
     let shown = Rect {
         x: map.pages.x,
@@ -1404,38 +1499,40 @@ fn draw_minimap(viewer: &Rc<Viewer>, cr: &cairo::Context, width: i32, _height: i
         width: map.pages.width,
         height: v.page_size() / map.scale,
     };
-    for spot in layout.pages_in(shown) {
+    let shown = layout.pages_in(shown);
+    {
+        let wanted = shown.iter().map(|spot| (sets[spot.set].index(spot.row, spot.col), thumb_widths[spot.set])).collect();
+        let mut state = viewer.state.borrow_mut();
+        revise_thumbnails(&mut state, &wanted);
+        state.thumbnail_widths.clone_from(&thumb_widths);
+    }
+    for spot in shown {
         let Rect { x, y, width, height } = map.shrunk(layout.page(spot));
         let page_index = sets[spot.set].index(spot.row, spot.col);
-        // Thumbnails are small and need not be sharp: the smallest standard width that covers the page.
-        let thumb_width_px = THUMBNAIL_WIDTHS_PX
-            .iter()
-            .copied()
-            .find(|standard| f64::from(*standard) >= width)
-            .unwrap_or(THUMBNAIL_WIDTHS_PX[THUMBNAIL_WIDTHS_PX.len() - 1]);
         cr.set_source_rgb(1.0, 1.0, 1.0);
         cr.rectangle(x, y, width, height);
         let _ = cr.fill();
-        let surface = {
+        // One that is not made for this size is shown until the one that is comes.
+        let (surface, serves) = {
             let mut state = viewer.state.borrow_mut();
-            state.thumbnails.get_mut(&(page_index, thumb_width_px)).map(|thumbnail| {
+            state.thumbnails.get_mut(&page_index).map_or((None, false), |thumbnail| {
                 thumbnail.last_used = clock;
-                thumbnail.surface.clone()
+                (Some(thumbnail.surface.clone()), thumbnail.serves(thumb_widths[spot.set]))
             })
         };
-        match surface {
-            Some(surface) => {
-                let _ = cr.save();
-                cr.translate(x, y);
-                let factor = width / f64::from(surface.width());
-                cr.scale(factor, factor);
-                let pattern = cairo::SurfacePattern::create(&surface);
-                pattern.set_filter(cairo::Filter::Good);
-                let _ = cr.set_source(&pattern);
-                let _ = cr.paint();
-                let _ = cr.restore();
-            }
-            None => viewer.request_thumbnail(page_index, thumb_width_px),
+        if !serves {
+            viewer.request_thumbnail(page_index, thumb_widths[spot.set]);
+        }
+        if let Some(surface) = surface {
+            let _ = cr.save();
+            cr.translate(x, y);
+            let factor = width / f64::from(surface.width());
+            cr.scale(factor, factor);
+            let pattern = cairo::SurfacePattern::create(&surface);
+            pattern.set_filter(cairo::Filter::Good);
+            let _ = cr.set_source(&pattern);
+            let _ = cr.paint();
+            let _ = cr.restore();
         }
         cr.set_source_rgba(0.0, 0.0, 0.0, 0.3);
         cr.set_line_width(0.5);
@@ -1526,7 +1623,8 @@ fn minimap_view_rect(viewer: &Viewer) -> Option<Rect> {
     let (_, map) = minimap_geometry(viewer)?;
     let h = viewer.scroller.hadjustment();
     let v = viewer.scroller.vadjustment();
-    Some(map.shrunk(Rect { x: h.value(), y: v.value(), width: h.page_size(), height: v.page_size() }))
+    let (x, y) = viewer.scroll_position(&viewer.state.borrow());
+    Some(map.shrunk(Rect { x, y, width: h.page_size(), height: v.page_size() }))
 }
 
 /// Moves the main view to the place under a minimap point.
@@ -1711,6 +1809,7 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
                 .position(|page_set| &page_set.page_id == id)
         })
         .unwrap_or(0);
+    let processors = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
     let viewer = Rc::new(Viewer {
         state: RefCell::new(ViewerState {
             minimap_width: MINIMAP_WIDTH_PX,
@@ -1720,11 +1819,11 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
             cache: HashMap::new(),
             incomplete: HashSet::new(),
             seen_jobs: 0,
-            in_flight_pages: HashMap::new(),
+            in_flight_pages: HashSet::new(),
             detail: HashMap::new(),
             in_flight_details: HashMap::new(),
             collecting: false,
-            pool: RenderPool::new(raster_worker_factory()),
+            pool: RenderPool::with_processors(raster_worker_factory(), processors.min(PAGE_WORKERS + 1)),
             animation: None,
             user_zoomed: false,
             pointer: None,
@@ -1738,7 +1837,8 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
             single: false,
             visible: HashSet::new(),
             thumbnails: HashMap::new(),
-            in_flight_thumbnails: HashMap::new(),
+            in_flight_thumbnails: HashSet::new(),
+            thumbnail_widths: Vec::new(),
             thumbnail_clock: 0,
         }),
         config,
@@ -1800,6 +1900,10 @@ pub(crate) fn build(config: GridViewerConfig) -> gtk::Widget {
                     let state = viewer.state.borrow();
                     (!state.user_zoomed, state.single)
                 };
+                // While the size keeps changing, the pages already drawn are resized to it.
+                if (single || refit) && !viewer.state.borrow().cache.is_empty() {
+                    viewer.begin_zoom();
+                }
                 if single {
                     viewer.update_canvas_size();
                 } else if refit {
@@ -2089,7 +2193,7 @@ mod cache_tests {
     #[test]
     fn trimming_keeps_pages_on_screen_and_drops_the_largest_others_first() {
         let mut cache = HashMap::new();
-        // Page 1 is in the main view, page 2 is a minimap thumbnail, pages 3 and 4 are off screen.
+        // Page 1 is in the main view, page 2 is a small one beside it, pages 3 and 4 are off screen.
         cache.insert((1, 1000), surface(100, 100));
         cache.insert((2, 80), surface(10, 10));
         cache.insert((3, 80), surface(10, 10));
@@ -2124,11 +2228,38 @@ mod cache_tests {
         for page in 0..20usize {
             // Pages 0..10 were used by paint 1, pages 10..15 by paint 2, pages 15..20 by paint 3.
             let last_used = if page < 10 { 1 } else if page < 15 { 2 } else { 3 };
-            thumbnails.insert((page, 64), Thumbnail { surface: surface(4, 4), last_used });
+            thumbnails.insert(page, Thumbnail { surface: surface(4, 4), from_page: false, last_used });
         }
         trim_thumbnail_map(&mut thumbnails, 3, 10);
         assert!(thumbnails.len() <= 10);
-        assert!((15..20).all(|page| thumbnails.contains_key(&(page, 64))), "the latest paint's thumbnails stay");
-        assert!((0..10).all(|page| !thumbnails.contains_key(&(page, 64))), "the oldest are dropped first");
+        assert!((15..20).all(|page| thumbnails.contains_key(&page)), "the latest paint's thumbnails stay");
+        assert!((0..10).all(|page| !thumbnails.contains_key(&page)), "the oldest are dropped first");
+    }
+
+    #[test]
+    fn a_page_is_drawn_exactly_as_wide_as_it_is_shown() {
+        assert_eq!(render_widths((612.0, 792.0), 1.0, 1.0), (612, 612));
+        assert_eq!(render_widths((612.0, 792.0), 1.237, 2.0), (1514, 1514));
+        // A page too big to draw whole is stood for by a smaller one.
+        assert_eq!(render_widths((612.0, 792.0), 4.0, 2.0), (4896, STANDIN_WIDTH_PX));
+        assert_eq!(snapped(10.3, 1.0), 10.0);
+        assert_eq!(snapped(10.3, 2.0), 10.5);
+    }
+
+    #[test]
+    fn the_furthest_of_equally_big_pages_goes_first() {
+        let mut cache: HashMap<(usize, u32), cairo::ImageSurface> = (0..20).map(|page| ((page, 80), surface(10, 10))).collect();
+        trim_surfaces(&mut cache, &mut HashSet::new(), &HashSet::from([10, 11]), 6 * 400);
+        let mut left: Vec<usize> = cache.keys().map(|(page, _)| *page).collect();
+        left.sort_unstable();
+        assert_eq!(left.len(), 6);
+        assert!(left.iter().all(|page| (8..=13).contains(page)), "{left:?}");
+    }
+
+    #[test]
+    fn a_copy_of_the_drawn_page_serves_a_minimap_of_any_width() {
+        let bars = Thumbnail { surface: surface(64, 80), from_page: false, last_used: 0 };
+        assert!(bars.serves(64) && !bars.serves(96));
+        assert!(Thumbnail { from_page: true, ..bars }.serves(96));
     }
 }

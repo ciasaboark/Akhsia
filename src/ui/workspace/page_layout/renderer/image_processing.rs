@@ -21,6 +21,8 @@ pub(crate) enum ImageRenderMode {
     Interactive,
     /// Tiny overview pictures: images are drawn as they are, with no rendering method applied.
     Thumbnail,
+    /// Overview pictures too tiny to read: like a thumbnail, with bars in place of the text of tables.
+    Overview,
 }
 
 thread_local! {
@@ -132,6 +134,11 @@ pub(crate) fn bitmap_mode() -> ImageRenderMode {
     } else {
         ImageRenderMode::Preview
     }
+}
+
+/// Whether what is drawn on this thread now is an overview picture too tiny to read.
+pub(crate) fn drawing_overview() -> bool {
+    current_mode() == ImageRenderMode::Overview
 }
 
 fn current_mode() -> ImageRenderMode {
@@ -257,7 +264,7 @@ pub(crate) fn processed_surface(request: &ProcessedImageRequest) -> Option<cairo
     if frame.render.method == ImageRenderMethodV1::Normal
         || request.width <= 0.0
         || request.height <= 0.0
-        || mode == ImageRenderMode::Thumbnail
+        || matches!(mode, ImageRenderMode::Thumbnail | ImageRenderMode::Overview)
     {
         return None;
     }

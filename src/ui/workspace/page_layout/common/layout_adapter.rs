@@ -287,11 +287,7 @@ header_height:  crate::state::DEFAULT_TABLE_HEADER_HEIGHT_POINTS, row_height: cr
         &page,
         &query_key(spec.query_uuid),
         spec.query_result.as_ref(),
-        &layout.page_setup,
         &layout.objects,
-        assets,
-        attachments,
-        spec.report_file_path.as_deref(),
     );
 
     PageSetSummary {
@@ -567,11 +563,7 @@ pub(crate) fn page_sets_from_layout(
                 page,
                 &query_key,
                 query_result.as_ref(),
-                &page_setup,
                 &objects,
-                assets,
-                attachments,
-                report_file_path,
             );
 
             PageSetSummary {
@@ -597,39 +589,16 @@ pub(crate) fn page_sets_from_layout(
         .collect()
 }
 
+/// How many pages a page set has with the result its query has now.
 pub(crate) fn page_count_for_page_set(
     page: &PageDefinitionV1,
     query_key: &str,
     query_result: Option<&QueryResult>,
-    setup: &PageSetupV1,
     objects: &[crate::state::PageObjectV1],
-    assets: &ReportAssetsV1,
-    attachments: &ReportAttachmentsV1,
-    report_file_path: Option<&Path>,
 ) -> usize {
-    let layout = PageLayoutV1 {
-        page_setup: setup.clone(),
-        page_definitions: vec![page.clone()],
-        objects: objects.to_vec(),
-        ..PageLayoutV1::default()
-    };
-    let plan = crate::ui::workspace::page_layout::renderer::render_plan::derive_page_render_plan(
-        "",
-        &[query_key.to_string()],
-        &layout,
-        assets,
-        attachments,
-        report_file_path,
-        &[query_result],
-    );
-    match plan {
-        Ok(plan) => {
-            let pages =
-                crate::ui::workspace::page_layout::renderer::render_plan::render_plan_pages(&plan);
-            pages.len().max(1)
-        }
-        Err(_) => 1,
-    }
+    crate::ui::workspace::page_layout::renderer::render_plan::page_count_of(&page.id, objects, |key| {
+        query_result.filter(|_| key == query_key)
+    })
 }
 
 /// Recomputes the cached page count for one synthesized page set.
@@ -638,11 +607,7 @@ pub(crate) fn recompute_page_count_for_page_set(page_set: &mut PageSetSummary) -
         &page_set.page,
         &query_key(page_set.query_uuid),
         page_set.query_result.as_ref(),
-        &page_set.setup,
         &page_set.objects,
-        &page_set.assets.borrow(),
-        &page_set.attachments.borrow(),
-        page_set.report_file_path.as_deref(),
     );
     page_set.page_count = page_count;
     page_count
@@ -861,7 +826,7 @@ mod tests {
                 ResultColumn::new("first".to_string(), None),
                 ResultColumn::new("second".to_string(), None),
             ],
-            rows: Vec::new(),
+            rows: Vec::new().into(),
             row_count: 0,
         };
         let runtime = PageLayoutQueryRuntime::from_query_results(
@@ -968,11 +933,7 @@ mod tests {
                 &page_set.page,
                 &super::query_key(page_set.query_uuid),
                 page_set.query_result.as_ref(),
-                &page_set.setup,
                 &page_set.objects,
-                &assets,
-                &attachments,
-                None,
             ),
             refreshed_page_count,
             "The reusable page-count helper should match the cached refresh helper."

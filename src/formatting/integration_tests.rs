@@ -25,7 +25,7 @@ fn fixture() -> QueryResult {
             row([Some("1"), Some("  widget  "), Some("1234.5"), Some("2024-03-05"), Some("2024-03-05 14:07:09+02:00"), Some("36:05:00"), Some("true"), Some("00123"), Some("first")]),
             row([Some("2"), Some("GADGET"), Some("99"), Some("2024-12-25"), Some("2024-12-25 08:00:00"), Some("00:45:10"), Some("false"), Some("00456"), None]),
             row([Some("3"), None, Some("-0.005"), Some("2023-01-02"), None, Some("1 day 02:03:04"), Some("true"), Some("07890"), Some("")]),
-        ],
+        ].into(),
         row_count: 3,
     }
 }

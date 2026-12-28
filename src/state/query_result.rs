@@ -1,5 +1,7 @@
 use super::query_table_column_matching::{ColumnValueTypeV1, CurrentQueryColumnV1};
 use std::borrow::Cow;
+use std::ops::Deref;
+use std::sync::Arc;
 
 use crate::formatting::{ColumnFormatter, DataKind, FormatSettings};
 
@@ -77,13 +79,60 @@ impl ResultCell {
     }
 }
 
+/// The rows of a query result. Copies share the rows, so handing a result to a page, a table or a thread costs nothing
+/// however long it is; the rows are only copied when one of the holders adds to them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ResultRows(Arc<Vec<ResultRow>>);
+
+impl ResultRows {
+    /// Adds rows at the end.
+    pub(crate) fn extend(&mut self, rows: Vec<ResultRow>) {
+        Arc::make_mut(&mut self.0).extend(rows);
+    }
+
+    /// Whether both hold the very same rows, not just equal ones.
+    #[cfg(test)]
+    pub(crate) fn shares_with(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Deref for ResultRows {
+    type Target = Vec<ResultRow>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<'a> IntoIterator for &'a ResultRows {
+    type Item = &'a ResultRow;
+    type IntoIter = std::slice::Iter<'a, ResultRow>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+impl From<Vec<ResultRow>> for ResultRows {
+    fn from(rows: Vec<ResultRow>) -> Self {
+        Self(Arc::new(rows))
+    }
+}
+
+impl FromIterator<ResultRow> for ResultRows {
+    fn from_iter<I: IntoIterator<Item = ResultRow>>(rows: I) -> Self {
+        Self::from(rows.into_iter().collect::<Vec<_>>())
+    }
+}
+
 /// Stores the runtime data returned by executing a report query.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct QueryResult {
     /// Ordered result columns returned by the database.
     pub(crate) columns: Vec<ResultColumn>,
     /// Materialized result rows for the currently loaded dataset.
-    pub(crate) rows: Vec<ResultRow>,
+    pub(crate) rows: ResultRows,
     /// Total row count known for the current result payload.
     pub(crate) row_count: usize,
 }
@@ -92,7 +141,7 @@ impl QueryResult {
     /// Starts the result of a query that has begun returning rows: its columns, with the types
     /// the database reported, and no rows yet.
     pub(crate) fn started(columns: Vec<ResultColumn>) -> Self {
-        Self { columns, rows: Vec::new(), row_count: 0 }
+        Self { columns, rows: ResultRows::default(), row_count: 0 }
     }
 
     /// Adds the next chunk of rows; `rows_read` is how many rows the query has returned so far.

@@ -465,7 +465,7 @@ fn with_results(bench: &mut Bench) {
         .map(|(region, total)| ResultRow { values: vec![ResultCell::value(region.into()), ResultCell::value(total.into())] })
         .to_vec();
     let report = &mut bench.app.state.loaded_reports[0];
-    report.query_states[0].current_result = Some(std::sync::Arc::new(QueryResult { columns, rows, row_count: 2 }));
+    report.query_states[0].current_result = Some(std::sync::Arc::new(QueryResult { columns, rows: rows.into(), row_count: 2 }));
 }
 
 #[test]

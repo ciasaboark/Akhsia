@@ -2049,12 +2049,12 @@ mod tests {
         let query_names = vec!["Sales".to_string(), "Inventory".to_string()];
         let existing = Arc::new(QueryResult {
             columns: vec![ResultColumn::new("amount".to_string(), None)],
-            rows: Vec::new(),
+            rows: Vec::new().into(),
             row_count: 0,
         });
         let next = Arc::new(QueryResult {
             columns: vec![ResultColumn::new("amount".to_string(), None)],
-            rows: Vec::new(),
+            rows: Vec::new().into(),
             row_count: 0,
         });
 
@@ -2074,7 +2074,7 @@ mod tests {
         let query_names = vec!["Sales".to_string()];
         let result = Arc::new(QueryResult {
             columns: vec![ResultColumn::new("amount".to_string(), None)],
-            rows: Vec::new(),
+            rows: Vec::new().into(),
             row_count: 0,
         });
 

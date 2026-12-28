@@ -45,6 +45,10 @@ What has changed in each version of Akhsia.
 - Page numbers in the page set view's status line now count through the whole report, as they do when printing.
 - Zooming to fit in the page set view now makes a page as large as the window allows. It used to stop at 150% and leave a lot of space around the page.
 - Fixed a bug where the page set view could jump back to the first page when you clicked it.
+- The page set view is much faster with long reports. Pages you scroll past quickly no longer hold up the ones you stop at, and adding a page set no longer makes the window wait.
+- Pages in the page set view are now drawn at the exact size they are shown.
+- The page minimap now fills in faster. It outlines each page first, and shows the page itself once you have been there.
+- Fixed a bug where the page set view flickered and briefly showed other pages while zooming.
 
 ## 1.0.2
 
