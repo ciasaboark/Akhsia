@@ -439,5 +439,34 @@
       "SEL id FROM orders",
       "LOCKING ROW FOR ACCESS SELECT * FROM orders"
     ]
+  },
+  "SAP HANA": {
+    "valid": [
+      "SELECT CURRENT_DATE, ADD_DAYS(TO_DATE('2026-01-31', 'YYYY-MM-DD'), 30) FROM DUMMY",
+      "SELECT TOP 10 \"order id\", IFNULL(name, 'none') FROM shop.orders ORDER BY total DESC",
+      "SELECT * FROM orders WHERE name LIKE_REGEXPR '^a' LIMIT 10 OFFSET 5",
+      "SELECT STRING_AGG(name, ', ' ORDER BY name) FROM orders GROUP BY status FOR JSON",
+      "SELECT id FROM orders MINUS SELECT id FROM customers"
+    ],
+    "broken": [
+      "SELECT a FROM",
+      "SELECT a b c FROM orders",
+      "SELECT * FROM orders WHERE (id = 1",
+      "SELECT * FROM orders GROUP id"
+    ],
+    "changes": [
+      "INSERT INTO orders (id) VALUES (1)",
+      "UPDATE orders SET status = 'x' WHERE id = 1",
+      "DELETE FROM orders",
+      "DROP TABLE orders",
+      "CREATE TABLE copies (id INTEGER)",
+      "UPSERT orders VALUES (1) WITH PRIMARY KEY",
+      "MERGE INTO orders o USING new n ON o.id = n.id WHEN MATCHED THEN DELETE",
+      "CALL clean_up()",
+      "TRUNCATE TABLE orders"
+    ],
+    "not_understood": [
+      "SELECT REPLACE_REGEXPR('a' IN name WITH 'b') FROM orders"
+    ]
   }
 }
