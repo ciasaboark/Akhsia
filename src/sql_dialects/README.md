@@ -59,3 +59,4 @@ files in the order of `FILES` in `mod.rs`. `cargo test sql_dialects` reads all f
 | Apache Spark SQL | spark.apache.org, latest, 2026-12-27 | sql-formatter | — |
 | Databricks | docs.databricks.com, 2026-12-27 | — | — |
 | Apache Hive | hive.apache.org, 2026-12-27 | Hive's source code (`FunctionRegistry.java`); sql-formatter | — |
+| Google BigQuery | cloud.google.com, 2026-12-27 | sql-formatter | Safe Mode asks about `SELECT * REPLACE (…)` |
