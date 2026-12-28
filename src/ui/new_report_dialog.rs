@@ -33,8 +33,10 @@ use super::report_editor::query_tab::{
     QueryEditorState, QueryListBehavior, build_query_list_panel, initial_queries_for_dialog,
     install_query_list_handlers,
 };
+use crate::sql_format::{self, FormatOptions};
 use super::report_editor::query_validation::{first_duplicate_query_name, query_names_are_unique};
 
+const FORMAT_SHORTCUT: &str = "<Primary><Shift>f";
 const SQL_ERROR_TAG_NAME: &str = "sql-validation-error";
 const SQL_FIND_HIGHLIGHT_TAG_NAME: &str = "sql-find-highlight";
 const SQL_PROMPT_TOKEN_TAG_NAME: &str = "sql-prompt-token";
@@ -595,10 +597,13 @@ fn show_report_query_dialog(
         .collect::<Vec<_>>();
     let prompt_names_state = Rc::new(RefCell::new(prompt_names));
     let prompt_insert_button = build_insert_prompt_button(&prompt_names_state.borrow());
+    let shortcut = gtk::accelerator_parse(FORMAT_SHORTCUT).map_or_else(String::new, |(key, modifiers)| gtk::accelerator_get_label(key, modifiers).to_string());
+    let format_button = build_editor_button(crate::icons::FORMAT_SQL_ICON_NAME, "Format SQL", &format!("Format SQL ({shortcut})"));
     let header_row = build_header_row(
         &connection_selector,
         &variant_selector,
         &prompt_insert_button,
+        &format_button,
     );
     let (editor, editor_buffer, editor_view) = build_sql_editor();
     let keyword_completion = install_keyword_completion(
@@ -653,6 +658,7 @@ fn show_report_query_dialog(
     );
     update_editor_safe_mode_style(&editor_view, safe_mode_check.is_active());
     let validation_row = build_validation_row();
+    install_formatting(&format_button, &editor_buffer, &editor_view, &keyword_completion, &validation_row);
     let submit_button_holder = Rc::new(RefCell::new(None::<gtk::Button>));
     let prompt_panel = build_prompt_manager_panel(
         &dialog,
@@ -1287,6 +1293,7 @@ fn build_header_row(
     connection_selector: &gtk::ComboBoxText,
     variant_selector: &gtk::ComboBoxText,
     prompt_insert_button: &gtk::Button,
+    format_button: &gtk::Button,
 ) -> gtk::Box {
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
 
@@ -1303,16 +1310,26 @@ fn build_header_row(
     row.append(connection_selector);
     row.append(&variant_label);
     row.append(variant_selector);
-    row.append(prompt_insert_button);
     row.append(&spacer);
+    row.append(prompt_insert_button);
+    row.append(format_button);
     row
 }
 
 /// Builds the prompt insertion button shown above the SQL editor.
 fn build_insert_prompt_button(prompt_names: &[String]) -> gtk::Button {
-    let button = gtk::Button::with_label("Insert Prompt");
+    let button = build_editor_button(crate::icons::PROMPT_INSERT_ICON_NAME, "Insert Prompt", "Insert Prompt");
     button.set_sensitive(!prompt_names.is_empty());
-    button.set_tooltip_text(Some("Insert one of this report's prompt variables."));
+    button
+}
+
+/// Builds a button with only an icon for the row above the SQL editor.
+fn build_editor_button(icon_name: &str, name: &str, tooltip: &str) -> gtk::Button {
+    let icon = gtk::Image::from_icon_name(icon_name);
+    icon.set_pixel_size(crate::icons::EDITOR_ICON_SIZE);
+    let button = gtk::Button::builder().child(&icon).tooltip_text(tooltip).build();
+    button.add_css_class("image-button");
+    button.update_property(&[gtk::accessible::Property::Label(name)]);
     button
 }
 
@@ -1491,6 +1508,9 @@ fn install_keyword_completion(
     };
     let hint = super::sql_names_hint::build(act(SqlNames::connect), act(SqlNames::retry));
     let menu = gtk::gio::Menu::new();
+    let format = gtk::gio::MenuItem::new(Some("Format SQL"), Some("sql-editor.format"));
+    format.set_attribute_value("accel", Some(&FORMAT_SHORTCUT.to_variant()));
+    menu.append_item(&format);
     menu.append(Some("Refresh Table and Field Names"), Some("sql-names.refresh"));
     editor_view.set_extra_menu(Some(&menu));
     let actions = gtk::gio::SimpleActionGroup::new();
@@ -1547,6 +1567,67 @@ fn install_keyword_completion(
 
     install_keyword_completion_key_handling(editor_buffer, editor_view, &completion);
     completion
+}
+
+/// Lets the button, the editor's menu and Ctrl+Shift+F lay out the SQL in the editor.
+fn install_formatting(button: &gtk::Button, editor_buffer: &sourceview5::Buffer, editor_view: &sourceview5::View, completion: &SqlKeywordCompletion, status_label: &gtk::Label) {
+    let format: Rc<dyn Fn()> = {
+        let (editor_buffer, editor_view, completion, status_label) = (editor_buffer.clone(), editor_view.clone(), completion.clone(), status_label.clone());
+        Rc::new(move || format_editor(&editor_buffer, &editor_view, &completion, &status_label))
+    };
+    button.connect_clicked({
+        let (format, editor_view) = (format.clone(), editor_view.clone());
+        move |_| {
+            format();
+            editor_view.grab_focus();
+        }
+    });
+    let action = gtk::gio::SimpleAction::new("format", None);
+    action.connect_activate({
+        let format = format.clone();
+        move |_, _| format()
+    });
+    let actions = gtk::gio::SimpleActionGroup::new();
+    actions.add_action(&action);
+    editor_view.insert_action_group("sql-editor", Some(&actions));
+
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    keys.connect_key_pressed(move |_, key, _, state| {
+        let is_wanted = state.contains(crate::platform::primary_modifier() | gdk::ModifierType::SHIFT_MASK) && matches!(key, gdk::Key::f | gdk::Key::F);
+        if is_wanted {
+            format();
+            glib::Propagation::Stop
+        } else {
+            glib::Propagation::Proceed
+        }
+    });
+    editor_view.add_controller(keys);
+}
+
+fn format_editor(editor_buffer: &sourceview5::Buffer, editor_view: &sourceview5::View, completion: &SqlKeywordCompletion, status_label: &gtk::Label) {
+    completion.waiting.set(None);
+    completion.hide();
+    let sql = editor_buffer.text(&editor_buffer.start_iter(), &editor_buffer.end_iter(), false);
+    let dialect = crate::sql_dialects::named(&completion.sql_variant.borrow());
+    let formatted = match sql_format::format(&sql, dialect, &FormatOptions::default()) {
+        Ok(formatted) => formatted,
+        Err(error) => return status_label.set_label(&error.to_string()),
+    };
+    if formatted == sql.as_str() {
+        return;
+    }
+    let cursor = sql_format::same_place(&sql, editor_buffer.cursor_position().max(0) as usize, &formatted);
+    // One step for Undo.
+    editor_buffer.begin_user_action();
+    editor_buffer.delete(&mut editor_buffer.start_iter(), &mut editor_buffer.end_iter());
+    editor_buffer.insert(&mut editor_buffer.start_iter(), &formatted);
+    editor_buffer.place_cursor(&editor_buffer.iter_at_offset(cursor as i32));
+    editor_buffer.end_user_action();
+    // The new text is no reason to suggest something.
+    completion.waiting.set(None);
+    completion.hide();
+    editor_view.scroll_mark_onscreen(&editor_buffer.get_insert());
 }
 
 /// Follows the names that the application reads and the state of the connection for as long as the dialog is open.
@@ -2458,7 +2539,8 @@ fn install_find_replace_shortcuts(
         }
 
         match key {
-            gdk::Key::f | gdk::Key::F => {
+            // With Shift it formats the SQL.
+            gdk::Key::f | gdk::Key::F if !state.contains(gdk::ModifierType::SHIFT_MASK) => {
                 show_find_replace_bar(&bar_for_shortcuts, false);
                 refresh_find_matches(&editor_buffer_for_shortcuts, &bar_for_shortcuts);
                 glib::Propagation::Stop

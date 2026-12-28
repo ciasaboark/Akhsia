@@ -25,17 +25,18 @@ query has its own tab at the bottom of the window.
 
 Select a query to edit its SQL on the right.
 
-At the top of the editor are three controls:
+At the top of the editor are four controls:
 
 - **Connection** is the [connection](../connections/index.md) that this query uses. Each query chooses its own, so queries in one report can read
   from different databases. To use a connection that someone else chose, change it here.
 - **SQL Variant** is the dialect of SQL that the query is written in, such as **SQLite**. Akhsia uses it to check your SQL
   and to suggest names as you type.
-- **Insert Prompt** puts one of the report's prompts into the query. See below.
+- **Insert Prompt**, the button with a window and a plus, puts one of the report's prompts into the query. See [Prompts in a query](#prompts-in-a-query).
+- **Format SQL**, the button with angle brackets in a square, tidies up the layout of the query. See [Format SQL](#format-sql).
 
 ### Writing SQL
 
-The editor helps you write SQL in three ways.
+The editor helps you write SQL in four ways.
 
 **Syntax highlighting.** Keywords, names, numbers and text are shown in different colors, and the lines are numbered, which makes a
 query easier to read.
@@ -49,6 +50,8 @@ database. See [Auto-complete](#auto-complete).
 message says what is wrong and where, and the place is underlined in red.
 
 ![A mistake in a query, underlined, with the message under the editor](images/sql-error.png)
+
+**Formatting.** One command tidies up the layout of a query. See [Format SQL](#format-sql).
 
 To find text in the query, press {{ key:find }} to open the find bar. It can also replace text, but only plain text: it does not
 understand regular expressions.
@@ -104,6 +107,19 @@ For the names in an ODBC database, Akhsia has to be connected to it. A line unde
 - **Could not be loaded.** Choose **Try again** in the line. Keywords and functions are still suggested.
 
 If tables or fields were changed since you connected, right-click in the editor and choose **Refresh Table and Field Names**.
+
+### Format SQL
+
+To lay a query out so that it is easy to read, choose the **Format SQL** button above the editor, or press Ctrl+Shift+F (⌘ Shift F on a
+Mac). The command is also in the editor's right-click menu. Each part of the query gets its own line, long lists and conditions are split, and what is in brackets is indented.
+
+![A query before and after Format SQL](images/sql-format.png)
+
+Only spaces and line breaks change, and long comments are wrapped. Names, keywords, comments and [prompts](prompts.md) stay as you wrote
+them, so the query means the same as before. {{ key:undo }} brings the old layout back.
+
+The query does not have to be finished or valid. Only when Akhsia cannot tell where a text or a comment ends, for example because
+a quotation mark is missing, the query stays as it is, and the line under the editor says so.
 
 ### Prompts in a query
 

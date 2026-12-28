@@ -55,6 +55,8 @@ What has changed in each version of Akhsia.
 - The SQL editor suggests the fields of a table as soon as the query names it, without waiting for the list of all tables. When names load slowly or cannot be loaded, a line under the editor says which.
 - The SQL editor now also suggests names that do not start with what you typed. For example, `foob`, `bar` and `fb` all find `foo_bar`. The names that fit best come first.
 - The SQL editor now finds names, keywords and functions despite small typing mistakes. For example, `ordres` finds `orders`, and `lft` finds `LEFT JOIN`.
+- Added a "Format SQL" button to the SQL editor. It lays a query out so that it is easy to read, and keeps comments and prompts.
+- "Insert Prompt" in the SQL editor is now an icon button on the right, beside "Format SQL".
 - The SQL editor's suggestions now appear faster for databases with very many tables.
 - Added "Refresh Table and Field Names" to the SQL editor's right-click menu.
 - The SQL editor now suggests the functions that are built into the database, and shows the arguments of the most used ones while you type them.
