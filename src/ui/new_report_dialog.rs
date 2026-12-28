@@ -36,6 +36,8 @@ use super::report_editor::query_tab::{
 use crate::sql_format::{self, FormatOptions};
 use super::report_editor::query_validation::{first_duplicate_query_name, query_names_are_unique};
 
+/// Width of a scrollbar while the pointer is on it, in pixels.
+const SCROLLBAR_SPACE: i32 = 16;
 const FORMAT_SHORTCUT: &str = "<Primary><Shift>f";
 const SQL_ERROR_TAG_NAME: &str = "sql-validation-error";
 const SQL_FIND_HIGHLIGHT_TAG_NAME: &str = "sql-find-highlight";
@@ -1455,6 +1457,8 @@ fn build_sql_editor() -> (gtk::Overlay, sourceview5::Buffer, sourceview5::View) 
     view.set_auto_indent(true);
     view.set_vexpand(true);
     view.set_hexpand(true);
+    view.add_css_class("sql-editor");
+    keep_text_off_scrollbars(&view);
 
     let scroller = gtk::ScrolledWindow::new();
     scroller.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Automatic);
@@ -1467,6 +1471,16 @@ fn build_sql_editor() -> (gtk::Overlay, sourceview5::Buffer, sourceview5::View) 
     overlay.set_hexpand(true);
     overlay.set_child(Some(&scroller));
     (overlay, buffer, view)
+}
+
+/// Leaves the right and bottom edge of the editor blank, because the scrollbars are drawn on top of it there.
+///
+/// These are gutters, not margins: a margin scrolls with the text, so the bars would still cover the lines
+/// in the middle of a long query.
+fn keep_text_off_scrollbars(view: &sourceview5::View) {
+    let blank = |width, height| gtk::Box::builder().width_request(width).height_request(height).can_target(false).build();
+    view.set_gutter(gtk::TextWindowType::Right, Some(&blank(SCROLLBAR_SPACE, -1)));
+    view.set_gutter(gtk::TextWindowType::Bottom, Some(&blank(-1, SCROLLBAR_SPACE)));
 }
 
 /// Installs keyword completion on the SQL editor.
@@ -2908,6 +2922,12 @@ fn install_sql_editor_css() {
         button.sql-validation-warning {
             background-color: #e5a50a;
             color: rgba(0, 0, 0, 0.8);
+        }
+
+        /* The blank edges look like the text area. */
+        textview.sql-editor border.right,
+        textview.sql-editor border.bottom {
+            background: none;
         }
 
         textview.unsafe-sql-editor,
