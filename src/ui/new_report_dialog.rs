@@ -3940,6 +3940,25 @@ mod safety_audit_regressions {
         assert!(failures.is_empty(), "Audit regressions:\n{}", failures.join("\n"));
     }
 
+    /// The dialects that came after the audit have to stop at least what all of the audited ones stop.
+    #[test]
+    fn sql_safety_audit_corpus_holds_for_every_dialect() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!("../../tests/fixtures/sql_safety_audit.json")).unwrap();
+        let mut failures = Vec::new();
+        for case in fixture["cases"].as_array().unwrap() {
+            let sql = case["audit_prepared_sql"].as_str().unwrap();
+            let is_required = sql.contains('\0') || case["expected_review"].as_object().unwrap().values().all(|value| value == true);
+            let is_harmless = matches!(case["category"].as_str(), Some("read-only-control" | "bound-parameter-control"));
+            for dialect in crate::sql_dialects::all().iter().filter(|dialect| case["expected_review"].get(&dialect.name).is_none()) {
+                let reasons = super::sql_execution_review_reasons(&dialect.name, sql);
+                if (is_required && reasons.is_empty()) || (is_harmless && !is_required && !reasons.is_empty()) {
+                    failures.push(format!("{} {}: {sql:?} {reasons:?}", case["id"], dialect.name));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
+    }
+
     /// Exercise the AST collector directly so token-level fallback cannot hide
     /// missing visitor recursion. These are classifier probes, never executed.
     #[test]
