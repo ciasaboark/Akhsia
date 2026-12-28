@@ -121,6 +121,8 @@ fn drivers_and_servers_tell_the_dialect() {
         ("FreeTDS", "x.datawarehouse.fabric.microsoft.com", Some("Microsoft Fabric")),
         ("Oracle in OraClient19Home1", "", Some("Oracle Database")),
         ("Simba Spark ODBC Driver", "localhost", Some("Apache Spark SQL")),
+        ("Simba Spark ODBC Driver", "adb-1.2.azuredatabricks.net", Some("Databricks")),
+        ("Databricks ODBC Driver", "", Some("Databricks")),
         ("Some Driver", "", None),
     ] {
         assert_eq!(of(driver, server), expected, "{driver} {server}");

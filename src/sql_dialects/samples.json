@@ -281,5 +281,29 @@
       "MERGE INTO orders o USING new n ON o.id = n.id WHEN MATCHED THEN DELETE",
       "TRUNCATE TABLE orders"
     ]
+  },
+  "Databricks": {
+    "valid": [
+      "SELECT `order id`, data:customer.name::string FROM main.sales.orders QUALIFY row_number() OVER (PARTITION BY id ORDER BY created) = 1",
+      "SELECT * FROM orders VERSION AS OF 12",
+      "SELECT * EXCEPT (total) FROM orders o LEFT ANTI JOIN customers c ON o.customer_id = c.id",
+      "SELECT explode(items) FROM orders LIMIT 10"
+    ],
+    "broken": [
+      "SELECT a FROM",
+      "SELECT a b c FROM orders",
+      "SELECT * FROM orders WHERE (id = 1",
+      "SELECT * FROM orders GROUP id"
+    ],
+    "changes": [
+      "INSERT INTO orders (id) VALUES (1)",
+      "UPDATE orders SET status = 'x' WHERE id = 1",
+      "DELETE FROM orders",
+      "DROP TABLE orders",
+      "CREATE TABLE copies (id INTEGER)",
+      "INSERT OVERWRITE TABLE orders SELECT * FROM new",
+      "MERGE INTO orders o USING new n ON o.id = n.id WHEN MATCHED THEN DELETE",
+      "OPTIMIZE orders"
+    ]
   }
 }
