@@ -10,13 +10,12 @@ use relm4::gtk::pango;
 use relm4::gtk::prelude::*;
 use sourceview5::prelude::*;
 use sqlparser::ast::{Query, Select, SetExpr, Statement};
-use sqlparser::dialect::{
-    Dialect, GenericDialect, MySqlDialect, PostgreSqlDialect, SQLiteDialect, SnowflakeDialect,
-};
+use sqlparser::dialect::{Dialect, SQLiteDialect};
 use sqlparser::parser::Parser;
 use sqlparser::tokenizer::{Location, Span, Tokenizer};
 
 use crate::sql_completion::SqlCompletionRequest;
+use crate::sql_dialects;
 use crate::sql_names::SqlNames;
 use crate::state::{
     ConnectionProfile, ConnectionType, QueryPart, ReportDefinition, ReportPrompt, ReportQuery,
@@ -26,7 +25,8 @@ use adw::prelude::*;
 
 
 use super::manage_prompts::build_prompt_manager_panel;
-use super::sql_suggestions::Suggestions;
+use super::sql_argument_hint::ArgumentHint;
+use super::sql_suggestions::{Suggestion, Suggestions};
 use super::report_editor::query_tab::{
     QueryEditorState, QueryListBehavior, build_query_list_panel, initial_queries_for_dialog,
     install_query_list_handlers,
@@ -39,8 +39,6 @@ const SQL_PROMPT_TOKEN_TAG_NAME: &str = "sql-prompt-token";
 const VALIDATION_DEBOUNCE_DELAY_MS: u64 = 250;
 const VALIDATION_MAX_INTERVAL_MS: u64 = 1_500;
 const UNSAFE_SQL_EDITOR_CLASS: &str = "unsafe-sql-editor";
-const SQL_VARIANTS: [&str; 5] = ["Generic SQL", "Snowflake", "PostgreSQL", "MySQL", "SQLite"];
-
 /// Identifies which tab should be selected when the report editor opens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ReportDialogInitialTab {
@@ -321,6 +319,7 @@ struct SqlKeywordCompletion {
     waiting: Rc<Cell<Option<(i32, bool)>>>,
     /// Says under the editor why there are no names.
     hint: gtk::Label,
+    arguments: ArgumentHint,
     /// Prompt variable names available to insert in the current report query.
     prompt_names: Rc<RefCell<Vec<String>>>,
     /// Whether the selected connection can provide a reserved schema token.
@@ -1331,8 +1330,8 @@ fn install_insert_prompt_button(
 /// Builds the SQL dialect selector used by validation and future save logic.
 fn build_variant_selector() -> gtk::ComboBoxText {
     let selector = gtk::ComboBoxText::new();
-    for variant_name in SQL_VARIANTS {
-        selector.append_text(variant_name);
+    for dialect in sql_dialects::all() {
+        selector.append_text(&dialect.name);
     }
     selector.set_active(Some(0));
     selector.set_tooltip_text(Some("Select the SQL dialect used by this report."));
@@ -1341,9 +1340,9 @@ fn build_variant_selector() -> gtk::ComboBoxText {
 
 /// Selects one SQL dialect in the combo box when that dialect is available.
 fn set_variant_selector_value(selector: &gtk::ComboBoxText, sql_variant: &str) {
-    if let Some(index) = SQL_VARIANTS
+    if let Some(index) = sql_dialects::all()
         .iter()
-        .position(|candidate| *candidate == sql_variant)
+        .position(|dialect| dialect.name == sql_variant)
     {
         selector.set_active(Some(index as u32));
     }
@@ -1486,6 +1485,7 @@ fn install_keyword_completion(
         replace: Rc::default(),
         waiting: Rc::default(),
         hint,
+        arguments: ArgumentHint::new(editor_view),
         prompt_names,
         schema_prompt_available: Rc::new(RefCell::new(false)),
     };
@@ -1508,6 +1508,14 @@ fn install_keyword_completion(
                 &completion_for_changed,
                 false,
             );
+        });
+    }
+
+    {
+        let (editor_view, completion) = (editor_view.clone(), completion.clone());
+        editor_buffer.connect_cursor_position_notify(move |editor_buffer| {
+            let call = with_completion_request(editor_buffer, &completion, None, |request| request.call());
+            completion.arguments.update(&editor_view, editor_buffer, call);
         });
     }
 
@@ -1662,6 +1670,9 @@ fn install_keyword_completion_key_handling(
         }
 
         if !completion.popover.is_visible() {
+            if key == gdk::Key::Escape && completion.arguments.close() {
+                return glib::Propagation::Stop;
+            }
             return glib::Propagation::Proceed;
         }
 
@@ -1836,7 +1847,7 @@ fn update_keyword_completion_popup(
                     .to_ascii_lowercase()
                     .starts_with(&prompt_prefix.to_ascii_lowercase())
             })
-            .map(|prompt_name| format!("??{prompt_name}??"))
+            .map(|prompt_name| Suggestion::from(format!("??{prompt_name}??")))
             .collect::<Vec<_>>();
         if matches.is_empty() {
             completion.popover.popdown();
@@ -1859,7 +1870,7 @@ fn update_keyword_completion_popup(
         completion.waiting.set(Some((editor_buffer.cursor_position(), force_open)));
     }
     completion.replace.set((found.replace.start as i32, found.replace.end as i32));
-    let matches = found.items.into_iter().map(|item| item.insert_text).collect::<Vec<_>>();
+    let matches = found.items.into_iter().map(|item| Suggestion { name: item.insert_text, detail: item.detail }).collect::<Vec<_>>();
     if matches.is_empty() {
         completion.popover.popdown();
         return;
@@ -4025,13 +4036,7 @@ fn statement_name(statement: &Statement) -> String {
 
 /// Returns the sqlparser dialect that matches the currently selected variant.
 fn dialect_from_name(name: &str) -> Box<dyn Dialect> {
-    match name {
-        "PostgreSQL" => Box::new(PostgreSqlDialect {}),
-        "MySQL" => Box::new(MySqlDialect {}),
-        "SQLite" => Box::new(SQLiteDialect {}),
-        "Snowflake" => Box::new(SnowflakeDialect {}),
-        _ => Box::new(GenericDialect {}),
-    }
+    sql_dialects::named(name).checker.dialect()
 }
 
 /// Applies a best-effort SQL variant inferred from the selected connection.
@@ -4068,23 +4073,8 @@ fn infer_sql_variant_for_connection(profile: &ConnectionProfile) -> &'static str
         return "SQLite";
     }
 
-    infer_sql_variant_for_driver_name(&profile.driver_name).unwrap_or("Generic SQL")
-}
-
-/// Infers an ODBC SQL variant from the driver name when possible.
-fn infer_sql_variant_for_driver_name(driver_name: &str) -> Option<&'static str> {
-    let lower = driver_name.to_ascii_lowercase();
-    if lower.contains("sqlite") {
-        Some("SQLite")
-    } else if lower.contains("snowflake") {
-        Some("Snowflake")
-    } else if lower.contains("postgresql") || lower.contains("postgres") || lower.contains("psql") {
-        Some("PostgreSQL")
-    } else if lower.contains("mysql") || lower.contains("mariadb") {
-        Some("MySQL")
-    } else {
-        None
-    }
+    let server = profile.fields.iter().find(|field| field.key == "server").map_or("", |field| field.value.as_str());
+    sql_dialects::of_connection(&profile.driver_name, server).map_or(sql_dialects::GENERIC, |dialect| dialect.name.as_str())
 }
 
 /// Formats a parser error message using the best token location available.
@@ -4281,7 +4271,7 @@ mod tests {
         build_imported_report_draft, build_validation_choice_dialog,
         compute_report_editor_query_diff, compute_report_editor_query_diff_by_uuid,
         infer_sql_variant_for_connection, infer_sql_variant_for_connection_name,
-        infer_sql_variant_for_driver_name, prompt_completion_prefix_at,
+        prompt_completion_prefix_at,
         query_parts_from_rendered_text, sql_for_validation, validate_report_queries,
         validate_sql_safety,
     };
@@ -5004,40 +4994,6 @@ mod tests {
             infer_sql_variant_for_connection(&profile),
             "SQLite",
             "SQLite profiles should select the SQLite SQL variant."
-        );
-    }
-
-    #[test]
-    fn sql_variant_inference_guesses_common_odbc_driver_names() {
-        /*
-         * ODBC drivers expose vendor-specific names rather than a normalized
-         * database family. These checks keep the lightweight heuristic honest
-         * for the driver names users are likely to see in the dialog.
-         */
-        assert_eq!(
-            infer_sql_variant_for_driver_name("SnowflakeDSIIDriver"),
-            Some("Snowflake"),
-            "Snowflake driver names should map to the Snowflake dialect."
-        );
-        assert_eq!(
-            infer_sql_variant_for_driver_name("PostgreSQL Unicode"),
-            Some("PostgreSQL"),
-            "PostgreSQL driver names should map to the PostgreSQL dialect."
-        );
-        assert_eq!(
-            infer_sql_variant_for_driver_name("psqlODBC"),
-            Some("PostgreSQL"),
-            "psqlODBC should map to the PostgreSQL dialect."
-        );
-        assert_eq!(
-            infer_sql_variant_for_driver_name("MariaDB ODBC 3.1 Driver"),
-            Some("MySQL"),
-            "MariaDB should use the MySQL-compatible dialect."
-        );
-        assert_eq!(
-            infer_sql_variant_for_driver_name("MySQL ODBC 8.0 Unicode Driver"),
-            Some("MySQL"),
-            "MySQL driver names should map to the MySQL dialect."
         );
     }
 

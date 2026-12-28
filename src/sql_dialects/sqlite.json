@@ -1,0 +1,12 @@
+{
+  "name": "SQLite",
+  "documentation": ["https://www.sqlite.org/lang.html"],
+  "drivers": ["sqlite"],
+  "checker": "sqlite",
+  "rules": {"quotes": ["\"", "`", "[]"]},
+  "keywords": [
+    "ATTACH", "AUTOINCREMENT", "COLLATE", "CONFLICT", "DETACH", "EXCLUDE", "EXPLAIN", "FILTER", "GLOB", "GROUPS", "INDEXED",
+    "ISNULL", "MATCH", "MATERIALIZED", "NATURAL", "NOTNULL", "PRAGMA", "RECURSIVE", "REGEXP", "REPLACE", "RETURNING", "ROWID",
+    "VACUUM", "WINDOW", "WITHOUT"
+  ]
+}

@@ -1,0 +1,24 @@
+{
+  "name": "PostgreSQL",
+  "documentation": [
+    "https://www.postgresql.org/docs/18/functions.html", "https://www.postgresql.org/docs/18/sql-keywords-appendix.html"
+  ],
+  "drivers": ["postgres", "psql"],
+  "checker": "postgresql",
+  "rules": {"unquoted_names": "to_lower"},
+  "keywords": [
+    "ANY", "ARRAY", "BIGSERIAL", "COLLATE", "CONFLICT", "CUBE", "DO", "EXCLUDE", "FETCH", "FILTER", "FOR", "GROUPING",
+    "GROUPS", "ILIKE", "INTERVAL", "ISNULL", "JSONB", "LATERAL", "MATERIALIZED", "NATURAL", "NOTHING", "NOTNULL", "ONLY",
+    "ORDINALITY", "PLACING", "RECURSIVE", "RETURNING", "ROLLUP", "SERIAL", "SETS", "SIMILAR", "SOME", "SYMMETRIC",
+    "TABLESAMPLE", "TIES", "UNNEST", "WINDOW"
+  ],
+  "combinations": [
+    {"text": "NOT ILIKE", "where": "test"},
+    {"text": "SIMILAR TO", "where": "test"},
+    {"text": "IS DISTINCT FROM", "where": "test"},
+    {"text": "IS NOT DISTINCT FROM", "where": "test"},
+    {"text": "CROSS JOIN LATERAL", "where": "join"},
+    {"text": "LEFT JOIN LATERAL", "where": "join"},
+    {"text": "FETCH FIRST", "where": "limit"}
+  ]
+}

@@ -42,6 +42,7 @@ mod redaction;
 mod report_storage;
 mod scheduler;
 mod sql_completion;
+mod sql_dialects;
 mod sql_names;
 mod state;
 mod system_tray;

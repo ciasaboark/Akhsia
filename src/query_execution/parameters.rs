@@ -90,11 +90,7 @@ fn schema_identifier(name: &str, variant: &str) -> String {
     let bare = chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
     if bare { return name.to_string(); }
-    if variant == "MySQL" {
-        format!("`{}`", name.replace('`', "``"))
-    } else {
-        format!("\"{}\"", name.replace('"', "\"\""))
-    }
+    crate::sql_dialects::named(variant).enclose(name)
 }
 
 #[cfg(test)]

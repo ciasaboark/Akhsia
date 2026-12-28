@@ -1,0 +1,11 @@
+{
+  "name": "Snowflake",
+  "documentation": ["https://docs.snowflake.com/en/sql-reference"],
+  "drivers": ["snowflake"],
+  "checker": "snowflake",
+  "rules": {"unquoted_names": "to_upper"},
+  "keywords": [
+    "ARRAY", "CONNECT", "COPY", "DATABASE", "FLATTEN", "ILIKE", "LATERAL", "MATCH_RECOGNIZE", "MERGE", "MINUS", "OBJECT",
+    "PIVOT", "PRIOR", "QUALIFY", "RLIKE", "SAMPLE", "SCHEMA", "STREAM", "TASK", "TRY_CAST", "UNPIVOT", "VARIANT", "WAREHOUSE"
+  ]
+}

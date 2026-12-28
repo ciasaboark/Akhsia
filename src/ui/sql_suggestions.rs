@@ -3,7 +3,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use relm4::gtk::{self, pango, prelude::*};
+use relm4::gtk::{self, gio, glib, pango, prelude::*};
 
 /// How many rows are in view. The others are reached by scrolling.
 const ROWS: u32 = 12;
@@ -12,11 +12,26 @@ const MOST_WIDTH: i32 = 560;
 /// The space beside and above a name.
 const MARGINS: (i32, i32) = (10, 6);
 
+/// One row of the list.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Suggestion {
+    /// What is inserted.
+    pub(super) name: String,
+    /// What is shown after it in a lighter colour.
+    pub(super) detail: String,
+}
+
+impl From<String> for Suggestion {
+    fn from(name: String) -> Self {
+        Self { name, detail: String::new() }
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Suggestions {
     pub(super) root: gtk::ScrolledWindow,
     view: gtk::ListView,
-    names: gtk::StringList,
+    names: gio::ListStore,
     selection: gtk::SingleSelection,
     /// Whether the user chose the one that is selected, and not this.
     is_picked: Rc<Cell<bool>>,
@@ -25,7 +40,7 @@ pub(super) struct Suggestions {
 impl Suggestions {
     /// `choose` gets the name that is clicked.
     pub(super) fn new(choose: impl Fn(&str) + Clone + 'static) -> Self {
-        let names = gtk::StringList::new(&[]);
+        let names = gio::ListStore::new::<glib::BoxedAnyObject>();
         let selection = gtk::SingleSelection::builder().model(&names).autoselect(false).can_unselect(true).build();
         let factory = gtk::SignalListItemFactory::new();
         factory.connect_setup(move |_, item| {
@@ -42,8 +57,8 @@ impl Suggestions {
             let click = gtk::GestureClick::new();
             let (choose, clicked) = (choose.clone(), item.downgrade());
             click.connect_released(move |_, _, _, _| {
-                if let Some(name) = clicked.upgrade().and_then(|item| name_of(&item.item()?)) {
-                    choose(&name);
+                if let Some(name) = clicked.upgrade().and_then(|item| suggestion_of(&item.item()?)) {
+                    choose(&name.name);
                 }
             });
             row.add_controller(click);
@@ -52,8 +67,9 @@ impl Suggestions {
         factory.connect_bind(|_, item| {
             let Some(item) = item.downcast_ref::<gtk::ListItem>() else { return };
             let label = item.child().and_then(|row| row.first_child()).and_downcast::<gtk::Label>();
-            if let (Some(label), Some(name)) = (label, item.item().and_then(|name| name_of(&name))) {
-                label.set_label(&name);
+            if let (Some(label), Some(found)) = (label, item.item().and_then(|found| suggestion_of(&found))) {
+                let [name, detail] = [&found.name, &found.detail].map(|text| glib::markup_escape_text(text));
+                label.set_markup(&format!("{name}<span alpha=\"55%\">{detail}</span>"));
             }
         });
         let view = gtk::ListView::new(Some(selection.clone()), Some(factory));
@@ -70,14 +86,14 @@ impl Suggestions {
 
     /// Shows `names`. With `keep`, the one that the user chose stays selected if it is still there. Otherwise the first is
     /// with `select_first`, or none.
-    pub(super) fn show(&self, names: &[String], select_first: bool, keep: bool) {
+    pub(super) fn show(&self, names: &[Suggestion], select_first: bool, keep: bool) {
         let picked = self.selected().filter(|_| keep && self.is_picked.get());
-        let picked = picked.and_then(|picked| names.iter().position(|name| *name == picked));
+        let picked = picked.and_then(|picked| names.iter().position(|found| found.name == picked));
         self.is_picked.set(picked.is_some());
-        let texts: Vec<&str> = names.iter().map(String::as_str).collect();
-        self.names.splice(0, self.names.n_items(), &texts);
-        let longest = texts.iter().max_by_key(|name| name.chars().count()).copied().unwrap_or_default();
-        let (width, height) = self.view.create_pango_layout(Some(longest)).pixel_size();
+        let rows: Vec<glib::BoxedAnyObject> = names.iter().cloned().map(glib::BoxedAnyObject::new).collect();
+        self.names.splice(0, self.names.n_items(), &rows);
+        let longest = names.iter().max_by_key(|found| found.name.chars().count() + found.detail.chars().count()).map(|found| format!("{}{}", found.name, found.detail));
+        let (width, height) = self.view.create_pango_layout(Some(longest.as_deref().unwrap_or_default())).pixel_size();
         // Always the width of the longest name, and not of those in view, so that it stays the same while scrolling.
         self.root.set_min_content_width(width.min(MOST_WIDTH) + 2 * MARGINS.0 + 4);
         let row = self.view.first_child().map_or(0, |row| row.measure(gtk::Orientation::Vertical, -1).1).max(height + 2 * MARGINS.1);
@@ -96,7 +112,7 @@ impl Suggestions {
 
     /// The name that is selected.
     pub(super) fn selected(&self) -> Option<String> {
-        self.selection.selected_item().and_then(|name| name_of(&name))
+        self.selection.selected_item().and_then(|found| suggestion_of(&found)).map(|found| found.name)
     }
 
     /// Selects the name that is `rows` further down, or up when negative, and brings it into view. When none is selected
@@ -124,8 +140,8 @@ impl Suggestions {
     }
 }
 
-fn name_of(item: &gtk::glib::Object) -> Option<String> {
-    item.downcast_ref::<gtk::StringObject>().map(|name| name.string().to_string())
+fn suggestion_of(item: &glib::Object) -> Option<Suggestion> {
+    item.downcast_ref::<glib::BoxedAnyObject>().map(|found| found.borrow::<Suggestion>().clone())
 }
 
 #[cfg(test)]
@@ -140,7 +156,7 @@ mod tests {
         list.move_by(1);
         assert_eq!(list.selected(), None);
 
-        let names: Vec<String> = (0..5000).map(|number| format!("table_{number}")).collect();
+        let names: Vec<Suggestion> = (0..5000).map(|number| format!("table_{number}").into()).collect();
         let name = |number: usize| Some(format!("table_{number}"));
         list.show(&names, true, false);
         assert_eq!(list.selected(), name(0));

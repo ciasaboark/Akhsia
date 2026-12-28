@@ -1,12 +1,14 @@
 //! Suggestions for the SQL editor. This knows neither the editor nor databases: it gets the SQL and the names that are
 //! known, and says what fits and which names it misses.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::ops::Range;
 
 use fit::{Fit, Typed};
-use scan::{Part, Place, Scan, Source};
+use scan::{Clause, Part, Place, Scan, Source, Writing};
+
+use crate::sql_dialects::{self, Combination, Quotes, Spot, SqlDialect, SqlFunction, UnquotedNames};
 
 mod fit;
 mod scan;
@@ -212,6 +214,8 @@ pub(crate) enum SqlCompletionKind {
     Column,
     /// Common table expression name.
     Cte,
+    /// Function of the database.
+    Function,
 }
 
 /// One SQL completion option returned by the pure completion engine.
@@ -222,6 +226,8 @@ pub(crate) struct SqlCompletionItem {
     /// Text inserted into the editor when this completion is accepted: with quotes where the name needs them, and with
     /// its schema where the database has several.
     pub(crate) insert_text: String,
+    /// What is only shown after the name: the arguments of a function.
+    pub(crate) detail: String,
     /// Completion source used by the UI for future grouping or icons.
     pub(crate) kind: SqlCompletionKind,
 }
@@ -251,10 +257,39 @@ pub(crate) struct SqlCompletion {
     pub(crate) replace: Range<usize>,
 }
 
+/// The function whose arguments are being written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SqlCall {
+    /// Where its name starts, in characters.
+    pub(crate) at: usize,
+    /// The function with its arguments in pieces, and whether each is the argument at the cursor.
+    pub(crate) pieces: Vec<(String, bool)>,
+}
+
 impl SqlCompletionRequest<'_> {
+    fn dialect(&self) -> &'static SqlDialect {
+        sql_dialects::named(self.sql_variant)
+    }
+
+    /// The function that the cursor is in the brackets of, when its arguments are known.
+    pub(crate) fn call(&self) -> Option<SqlCall> {
+        let call = self.scan().call?;
+        let forms = || self.dialect().functions.iter().filter(|function| function.brackets && function.name.eq_ignore_ascii_case(&call.name));
+        // Of the forms that take this many arguments, the one that has the words between them.
+        let fitting = forms().filter_map(|form| Some((form, current_argument(form, &call.separators)?)));
+        let fitting = fitting.min_by_key(|(_, (_, unknown))| *unknown).map(|(form, (current, _))| (form, Some(current)));
+        let (form, current) = fitting.or_else(|| forms().find(|form| form.args.is_some()).map(|form| (form, None)))?;
+        let mut pieces = vec![(format!("{}(", call.name), false)];
+        pieces.extend(argument_pieces(form, current));
+        pieces.push((String::from(")"), false));
+        Some(SqlCall { at: self.sql_text[..call.at].chars().count(), pieces })
+    }
+
     fn scan(&self) -> Scan {
         let cursor = self.sql_text.char_indices().nth(self.cursor).map_or(self.sql_text.len(), |(at, _)| at);
-        scan::scan(self.sql_text, cursor, self.sql_variant == "MySQL")
+        let dialect = self.dialect();
+        let writing = Writing { double_quotes_are_text: !dialect.quotes.contains(&Quotes::Double), hash_comments: dialect.hash_comments };
+        scan::scan(self.sql_text, cursor, writing)
     }
 
     /// `name` with the selected schema filled in. Without one, any schema can be meant.
@@ -323,6 +358,11 @@ impl SqlCompletionRequest<'_> {
                 add(SqlNamesWanted::Databases);
             }
         }
+        if scan.sources.is_empty() && scan.place == Place::Expression && !scan.qualifier.is_empty() {
+            for (id, _) in metadata.tables_named(&self.names(&scan.qualifier)).into_iter().filter(|(_, table)| table.columns.is_none()) {
+                add(SqlNamesWanted::Columns(id));
+            }
+        }
         // The one at the cursor comes first.
         let at_cursor = source_at(&scan);
         let others = scan.sources.iter().filter(|source| at_cursor.is_none_or(|at_cursor| !std::ptr::eq(at_cursor, *source)));
@@ -346,9 +386,8 @@ impl SqlCompletionRequest<'_> {
     }
 
     fn items(&self, scan: &Scan) -> Vec<SqlCompletionItem> {
-        let prefix = scan.prefix.as_str();
         let writer = Writer::new(self, scan);
-        let keywords = |extra: &[&str]| if scan.in_quotes { Vec::new() } else { keyword_completions(self.sql_variant, prefix, extra) };
+        let keywords = |extra: &[&str]| if scan.in_quotes { Vec::new() } else { self.keywords(scan, extra) };
         if scan.place == Place::Text {
             return Vec::new();
         }
@@ -356,7 +395,16 @@ impl SqlCompletionRequest<'_> {
             let Some(metadata) = self.metadata else { return Vec::new() };
             return match source_at(scan) {
                 Some(source) => self.columns(metadata, source, scan, &writer),
-                None => members(metadata, &self.names(&scan.qualifier), &writer),
+                None => {
+                    let qualifier = self.names(&scan.qualifier);
+                    let mut items = members(metadata, &qualifier, &writer);
+                    // The table may be written before it is said that the query reads from it.
+                    if scan.sources.is_empty() && scan.place == Place::Expression {
+                        let columns = metadata.tables_named(&qualifier).into_iter().filter_map(|(_, table)| table.columns.as_ref()).flatten();
+                        items.extend(columns.filter(|column| writer.fits(column)).map(|column| writer.item(column, SqlCompletionKind::Column)));
+                    }
+                    items
+                }
             };
         }
         let mut items = Vec::new();
@@ -371,6 +419,10 @@ impl SqlCompletionRequest<'_> {
                     items.extend(all_tables(metadata, &writer));
                     items.extend(database_names(metadata, &writer));
                 }
+                if let Some(dummy) = self.dialect().dummy_table.as_ref().filter(|dummy| !scan.in_quotes && writer.fits(dummy)) {
+                    let insert_text = apply_completion_keyword_case(dummy, &scan.prefix);
+                    items.push(SqlCompletionItem { label: dummy.clone(), insert_text, detail: String::new(), kind: SqlCompletionKind::Table });
+                }
                 items.extend(keywords(&["SELECT", "WITH"]));
             }
             Place::Expression => {
@@ -384,11 +436,62 @@ impl SqlCompletionRequest<'_> {
                     for source in &scan.sources {
                         items.extend(self.columns(metadata, source, scan, &writer));
                     }
+                    if scan.sources.is_empty() && scan.position.clause == Clause::Select && !scan.position.after_value {
+                        let tables = metadata.schemas.iter().flat_map(|schema| &schema.tables).filter(|table| writer.fits(&table.name));
+                        items.extend(tables.map(|table| writer.item(&table.name, SqlCompletionKind::Table)));
+                    }
                     items.extend(schema_names(&metadata.schemas, &writer));
                 }
+                items.extend(self.functions(scan, &writer));
                 items.extend(keywords(&[]));
             }
         }
+        items
+    }
+
+    /// Whether a function can be written at the cursor.
+    fn takes_function(scan: &Scan) -> bool {
+        scan.place == Place::Expression && !scan.in_quotes && !scan.position.after_value && !matches!(scan.position.clause, Clause::Start | Clause::Limit)
+    }
+
+    fn functions(&self, scan: &Scan, writer: &Writer) -> Vec<SqlCompletionItem> {
+        if !Self::takes_function(scan) {
+            return Vec::new();
+        }
+        let has_bracket = self.sql_text[scan.replace.end..].starts_with('(');
+        // Within a name the text is found by chance, as there are hundreds.
+        let fits = |function: &&SqlFunction| writer.typed.fit(&function.name).is_some_and(|fit| fit <= Fit::Words);
+        let item = |function: &SqlFunction| {
+            let name = apply_completion_keyword_case(&function.name, &scan.prefix);
+            let (open, detail) = match &function.args {
+                _ if !function.brackets => ("", String::new()),
+                Some(args) if args.is_empty() => ("()", String::new()),
+                None => ("(", String::new()),
+                Some(_) => ("(", argument_pieces(function, None).into_iter().map(|(piece, _)| piece).collect::<String>() + ")"),
+            };
+            // The bracket that is there already is shown with the arguments.
+            let (insert_text, detail) = if has_bracket { (name, format!("{open}{detail}")) } else { (name + open, detail) };
+            SqlCompletionItem { label: function.name.clone(), insert_text, detail, kind: SqlCompletionKind::Function }
+        };
+        self.dialect().functions.iter().filter(fits).map(item).collect()
+    }
+
+    /// The keywords that start with what is typed, after the combinations of them that can be written at the cursor.
+    fn keywords(&self, scan: &Scan, extra: &[&str]) -> Vec<SqlCompletionItem> {
+        let dialect = self.dialect();
+        let typed = Typed::new(&scan.prefix);
+        let combinations = dialect.combinations.iter().filter(|found| scan.position.allows(found.spot));
+        let combinations = combinations.filter(|found| !scan.prefix.is_empty() && typed.fit(&found.text).is_some_and(|fit| fit <= Fit::Words));
+        // SELECT and UNION are more often written alone. LEFT and GROUP cannot be.
+        let (later, first): (Vec<_>, Vec<_>) = combinations.partition(|found| matches!(found.spot, Spot::Query | Spot::Union));
+        let as_items = |found: Vec<&Combination>| found.into_iter().map(|found| keyword_item(&found.text, &scan.prefix)).collect::<Vec<_>>();
+        let mut items = as_items(first);
+        let mut keywords = keyword_completions(self.sql_variant, &scan.prefix, extra);
+        if Self::takes_function(scan) {
+            keywords.retain(|keyword| !dialect.functions.iter().any(|function| function.name.eq_ignore_ascii_case(&keyword.label)));
+        }
+        items.extend(keywords);
+        items.extend(as_items(later));
         items
     }
 
@@ -406,6 +509,48 @@ impl SqlCompletionRequest<'_> {
             .map(|column| writer.item(column, SqlCompletionKind::Column))
             .collect()
     }
+}
+
+/// Which argument comes after `separators`, and how many words in these the function does not know. Nothing when
+/// `function` does not take that many arguments.
+fn current_argument(function: &SqlFunction, separators: &[String]) -> Option<(usize, usize)> {
+    let args = function.args.as_deref()?;
+    let (mut current, mut unknown) = (0, 0);
+    for separator in separators {
+        if separator != "," {
+            // Other words belong to the argument itself.
+            let is_next = |index: &usize| args[*index].before.as_deref().and_then(|before| before.split(' ').next()) == Some(separator);
+            match (current..args.len()).find(is_next) {
+                Some(next) => current = next,
+                None => unknown += 1,
+            }
+        } else if args.get(current + 1).is_some_and(|next| next.before.is_none()) {
+            current += 1;
+        } else if !args.get(current)?.repeats {
+            return None;
+        }
+    }
+    (current < args.len()).then_some((current, unknown))
+}
+
+/// The arguments of a function as they are shown, and which of the pieces is the `current` one.
+fn argument_pieces(function: &SqlFunction, current: Option<usize>) -> Vec<(String, bool)> {
+    let mut pieces = Vec::new();
+    for (index, argument) in function.args.iter().flatten().enumerate() {
+        if index > 0 {
+            pieces.push((String::from(if argument.before.is_some() { " " } else { ", " }), false));
+        }
+        let is_current = current == Some(index);
+        let mut text = argument.before.iter().map(|word| format!("{word} ")).collect::<String>() + &argument.name;
+        if let Some(kind) = argument.kind.as_ref().filter(|_| is_current) {
+            text = format!("{text}: {kind}");
+        }
+        if argument.repeats {
+            text.push('…');
+        }
+        pieces.push((if argument.optional { format!("[{text}]") } else { text }, is_current));
+    }
+    pieces
 }
 
 /// The table that the name before the cursor's dot stands for. Where a table is to be written, it stands for none.
@@ -469,7 +614,7 @@ fn all_tables(metadata: &SqlMetadata, writer: &Writer) -> Vec<SqlCompletionItem>
 /// Picks the names that fit what is typed, and writes them so that the database understands them.
 struct Writer<'a> {
     typed: Typed<'a>,
-    quote: char,
+    quotes: Quotes,
     /// Whether a name in this case has to be in quotes, as the database would change it.
     is_changed: fn(char) -> bool,
     in_quotes: bool,
@@ -477,14 +622,20 @@ struct Writer<'a> {
 
 impl<'a> Writer<'a> {
     fn new(request: &SqlCompletionRequest, scan: &'a Scan) -> Self {
-        let usual = if request.sql_variant == "MySQL" { '`' } else { '"' };
+        let dialect = request.dialect();
+        let told = match request.metadata.and_then(|metadata| metadata.quote) {
+            Some('"') => Some(Quotes::Double),
+            Some('`') => Some(Quotes::Backtick),
+            Some('[') => Some(Quotes::Brackets),
+            _ => None,
+        };
         Self {
             typed: Typed::new(&scan.prefix),
-            quote: request.metadata.and_then(|metadata| metadata.quote).unwrap_or(usual),
-            is_changed: match request.sql_variant {
-                "PostgreSQL" => char::is_uppercase,
-                "Snowflake" => char::is_lowercase,
-                _ => |_| false,
+            quotes: told.or(dialect.quotes.first().copied()).unwrap_or(Quotes::Double),
+            is_changed: match dialect.unquoted_names {
+                UnquotedNames::ToLower => char::is_uppercase,
+                UnquotedNames::ToUpper => char::is_lowercase,
+                UnquotedNames::Unchanged => |_| false,
             },
             in_quotes: scan.in_quotes,
         }
@@ -502,8 +653,7 @@ impl<'a> Writer<'a> {
         if is_plain && !in_quotes {
             return name.to_owned();
         }
-        let quote = self.quote;
-        format!("{quote}{}{quote}", name.replace(quote, &format!("{quote}{quote}")))
+        self.quotes.enclose(name)
     }
 
     fn item(&self, name: &str, kind: SqlCompletionKind) -> SqlCompletionItem {
@@ -511,6 +661,7 @@ impl<'a> Writer<'a> {
         let as_is = matches!(kind, SqlCompletionKind::Alias | SqlCompletionKind::Cte) && !self.in_quotes && name.chars().all(scan::is_word_char);
         SqlCompletionItem {
             label: name.to_owned(),
+            detail: String::new(),
             insert_text: if as_is { name.to_owned() } else { self.write(name, self.in_quotes) },
             kind,
         }
@@ -536,7 +687,7 @@ pub(crate) fn keyword_completions(
     prefix: &str,
     extra_keywords: &[&str],
 ) -> Vec<SqlCompletionItem> {
-    let mut keywords = sql_keywords(sql_variant);
+    let mut keywords = sql_dialects::named(sql_variant).keywords.clone();
     for keyword in extra_keywords {
         keywords.insert(keyword.to_ascii_uppercase());
     }
@@ -544,24 +695,19 @@ pub(crate) fn keyword_completions(
     keywords
         .into_iter()
         .filter(|keyword| fit::starts_with(keyword, prefix))
-        .map(|keyword| {
-            let display = apply_completion_keyword_case(&keyword, prefix);
-            SqlCompletionItem {
-                label: display.clone(),
-                insert_text: display,
-                kind: SqlCompletionKind::Keyword,
-            }
-        })
+        .map(|keyword| keyword_item(&keyword, prefix))
         .collect()
+}
+
+fn keyword_item(keyword: &str, prefix: &str) -> SqlCompletionItem {
+    let display = apply_completion_keyword_case(keyword, prefix);
+    SqlCompletionItem { label: display.clone(), insert_text: display, detail: String::new(), kind: SqlCompletionKind::Keyword }
 }
 
 /// Returns the canonical uppercase keyword seed text used by UI tests.
 #[cfg(test)]
 pub(crate) fn sql_keyword_seed_text(sql_variant: &str) -> String {
-    sql_keywords(sql_variant)
-        .into_iter()
-        .collect::<Vec<_>>()
-        .join("\n")
+    sql_dialects::named(sql_variant).keywords.iter().cloned().collect::<Vec<_>>().join("\n")
 }
 
 /// Applies the user's current keyword casing preference to one completion.
@@ -599,167 +745,6 @@ fn is_title_case_completion_prefix(prefix: &str) -> bool {
     };
 
     first_char.is_ascii_uppercase() && chars.all(|value| value.is_ascii_lowercase())
-}
-
-/// Returns canonical uppercase SQL keywords for one variant.
-fn sql_keywords(sql_variant: &str) -> BTreeSet<String> {
-    let mut keywords = BTreeSet::new();
-
-    for keyword in generic_sql_keywords() {
-        keywords.insert(keyword.to_ascii_uppercase());
-    }
-
-    for keyword in dialect_sql_keywords(sql_variant) {
-        keywords.insert(keyword.to_ascii_uppercase());
-    }
-
-    keywords
-}
-
-/// Returns baseline SQL keywords shared by all supported variants.
-fn generic_sql_keywords() -> &'static [&'static str] {
-    &[
-        "ALL",
-        "ALTER",
-        "AND",
-        "AS",
-        "ASC",
-        "AVG",
-        "BETWEEN",
-        "BY",
-        "CASE",
-        "CAST",
-        "COUNT",
-        "CREATE",
-        "CROSS",
-        "DELETE",
-        "DESC",
-        "DISTINCT",
-        "DROP",
-        "ELSE",
-        "END",
-        "EXCEPT",
-        "EXISTS",
-        "FALSE",
-        "FOREIGN",
-        "FROM",
-        "FULL",
-        "GROUP",
-        "HAVING",
-        "IN",
-        "INDEX",
-        "INNER",
-        "INSERT",
-        "INTERSECT",
-        "INTO",
-        "IS",
-        "JOIN",
-        "KEY",
-        "LEFT",
-        "LIKE",
-        "LIMIT",
-        "MAX",
-        "MIN",
-        "NOT",
-        "NULL",
-        "OFFSET",
-        "ON",
-        "OR",
-        "ORDER",
-        "OUTER",
-        "PRIMARY",
-        "REFERENCES",
-        "RIGHT",
-        "SELECT",
-        "SET",
-        "SUM",
-        "TABLE",
-        "THEN",
-        "TRUE",
-        "UNION",
-        "UPDATE",
-        "VALUES",
-        "VIEW",
-        "WHEN",
-        "WHERE",
-        "WITH",
-    ]
-}
-
-/// Returns keywords that are especially useful for one selected SQL variant.
-fn dialect_sql_keywords(sql_variant: &str) -> &'static [&'static str] {
-    match sql_variant {
-        "Snowflake" => &[
-            "ARRAY",
-            "CONNECT",
-            "COPY",
-            "DATABASE",
-            "FLATTEN",
-            "ILIKE",
-            "LATERAL",
-            "MATCH_RECOGNIZE",
-            "MERGE",
-            "MINUS",
-            "OBJECT",
-            "PIVOT",
-            "PRIOR",
-            "QUALIFY",
-            "RLIKE",
-            "SAMPLE",
-            "SCHEMA",
-            "STREAM",
-            "TASK",
-            "TRY_CAST",
-            "UNPIVOT",
-            "VARIANT",
-            "WAREHOUSE",
-        ],
-        "PostgreSQL" => &[
-            "BIGSERIAL",
-            "CONFLICT",
-            "DO",
-            "ILIKE",
-            "JSONB",
-            "LATERAL",
-            "MATERIALIZED",
-            "NOTHING",
-            "OVER",
-            "PARTITION",
-            "RETURNING",
-            "SERIAL",
-            "SIMILAR",
-            "UNNEST",
-            "WINDOW",
-        ],
-        "MySQL" => &[
-            "AUTO_INCREMENT",
-            "DATABASES",
-            "DESCRIBE",
-            "DUPLICATE",
-            "EXPLAIN",
-            "IGNORE",
-            "REPLACE",
-            "SHOW",
-            "UNSIGNED",
-            "USE",
-        ],
-        "SQLite" => &[
-            "ATTACH",
-            "AUTOINCREMENT",
-            "CONFLICT",
-            "DETACH",
-            "EXPLAIN",
-            "GLOB",
-            "PRAGMA",
-            "RECURSIVE",
-            "REGEXP",
-            "REPLACE",
-            "ROWID",
-            "VACUUM",
-            "WITHOUT",
-        ],
-        _ => &[],
-    }
 }
 
 #[cfg(test)]
@@ -838,28 +823,28 @@ mod tests {
         let (sql_text, cursor) = sql_with_cursor("sele_");
         assert_eq!(
             labels(complete_sql("Generic SQL", &sql_text, cursor, None)),
-            vec![String::from("select")],
+            vec![String::from("select"), String::from("select distinct")],
             "Lowercase prefixes should produce lowercase keyword completions."
         );
 
         let (sql_text, cursor) = sql_with_cursor("SELE_");
         assert_eq!(
             labels(complete_sql("Generic SQL", &sql_text, cursor, None)),
-            vec![String::from("SELECT")],
+            vec![String::from("SELECT"), String::from("SELECT DISTINCT")],
             "Uppercase prefixes should produce uppercase keyword completions."
         );
 
         let (sql_text, cursor) = sql_with_cursor("Sele_");
         assert_eq!(
             labels(complete_sql("Generic SQL", &sql_text, cursor, None)),
-            vec![String::from("Select")],
+            vec![String::from("Select"), String::from("Select distinct")],
             "Title-case prefixes should produce title-case keyword completions."
         );
 
         let (sql_text, cursor) = sql_with_cursor("SeL_");
         assert_eq!(
             labels(complete_sql("Generic SQL", &sql_text, cursor, None)),
-            vec![String::from("SELECT")],
+            vec![String::from("SELECT"), String::from("SELECT DISTINCT")],
             "Mixed-case prefixes should fall back to uppercase keyword completions."
         );
     }
@@ -1111,7 +1096,7 @@ mod tests {
             ("select 'it''s' /* from */ from f|", Place::Table),
         ] {
             let cursor = sql.find('|').unwrap();
-            assert_eq!(scan(&sql.replace('|', ""), cursor, false).place, expected, "{sql}");
+            assert_eq!(scan(&sql.replace('|', ""), cursor, Writing::default()).place, expected, "{sql}");
         }
     }
 
@@ -1121,7 +1106,7 @@ mod tests {
             Part::Name(name, _) => name.clone(),
             Part::SelectedSchema => String::from("*"),
         };
-        let found = scan(sql, 0, false).sources;
+        let found = scan(sql, 0, Writing::default()).sources;
         found.iter().map(|source| format!("{} {}", source.name.iter().map(text).collect::<Vec<_>>().join("."), source.alias.as_deref().unwrap_or("-"))).collect()
     }
 
@@ -1319,6 +1304,110 @@ mod tests {
         assert!(!found("select * from foo_bar where ere").0.contains(&"where".to_owned()));
     }
 
+    /// All suggestions at the `|` in `sql`, with what is shown after them.
+    fn shown(variant: &str, sql: &str, metadata: Option<&SqlMetadata>) -> Vec<String> {
+        let cursor = sql[..sql.find('|').unwrap()].chars().count();
+        let found = SqlCompletionRequest { sql_variant: variant, sql_text: &sql.replacen('|', "", 1), cursor, metadata, selected_schema: None }.complete();
+        found.items.into_iter().map(|item| item.insert_text + &item.detail).collect()
+    }
+
+    #[test]
+    fn keywords_that_belong_together_are_offered_where_they_fit() {
+        let of = |sql: &str| shown("Generic SQL", sql, None);
+        assert_eq!(of("select * from a lef|"), ["left join", "left outer join", "left"]);
+        assert_eq!(of("SELECT * FROM a x LEF|")[0], "LEFT JOIN");
+        assert_eq!(of("select * from a join b on a.x = b.x lj|"), ["left join", "left outer join"]);
+        assert_eq!(of("sel|"), ["select", "select distinct"]);
+        // What is there in full goes first, so that Return keeps it.
+        assert_eq!(of("select * from a where x = 1 or|")[..2], ["or", "order by"]);
+        let has = |sql: &str, text: &str| of(sql).iter().any(|found| found == text);
+        for (sql, text) in [
+            ("sel|", "select distinct"), ("select 1 from a union sel|", "select distinct"), ("select * from (sel|", "select distinct"),
+            ("with a as (select 1) sel|", "select distinct"), ("select * from a gr|", "group by"), ("select * from a where x = ??p?? gr|", "group by"),
+            ("select * from a where x is|", "is null"), ("select * from a where x is|", "is not null"), ("select * from a where (x no|", "not in"),
+            ("select * from a where no|", "not exists"), ("select * from a having count(*) is|", "is null"), ("select case when x is|", "is not null"),
+            ("select sum(x) over (par|", "partition by"), ("select sum(x) over (partition by y or|", "order by"), ("select * from a group by b un|", "union all"),
+            ("select * from a where x in (select y from b gr|", "group by"),
+        ] {
+            assert!(has(sql, text), "{sql}: {:?}", of(sql));
+        }
+        for (sql, text) in [
+            ("select lef|", "left join"), ("select * from lef|", "left join"), ("select * from a where lef|", "left join"), ("select * from a order by b gr|", "group by"),
+            ("select * from a where x = 1 lef|", "left join"), ("select * from a where x = is|", "is null"), ("select x is|", "is null"),
+            ("select * from a where x no|", "not exists"), ("select * from a where (x gr|", "group by"), ("select a sel|", "select distinct"),
+            ("select extract(year from x lef|", "left join"),
+        ] {
+            assert!(!has(sql, text), "{sql}");
+        }
+        assert!(!shown("MySQL", "select * from a ful|", None).iter().any(|found| found.contains("join")));
+    }
+
+    #[test]
+    fn tables_and_fields_are_offered_before_there_is_a_from() {
+        let metadata = test_metadata();
+        let of = |sql| offered("Generic SQL", sql, &metadata, None).0;
+        assert_eq!(of("select dev|"), ["device_log"]);
+        assert_eq!(of("select count(dev|"), ["device_log"]);
+        assert_eq!(of("select events.|"), ["event_id", "event_type"]);
+        assert_eq!(of("select audit.events.|"), ["event_id", "event_type"]);
+        assert_eq!(of("select x dev|"), Vec::<String>::new());
+        assert!(!of("select dev| from foo").contains(&"device_log".to_owned()));
+        assert_eq!(of("select events.| from foo"), Vec::<String>::new());
+        let mut unread = test_metadata();
+        unread.schemas.iter_mut().flat_map(|schema| &mut schema.tables).for_each(|table| table.columns = None);
+        let request = SqlCompletionRequest { sql_variant: "Generic SQL", sql_text: "select events.", cursor: 14, metadata: Some(&unread), selected_schema: None };
+        assert_eq!(request.names_needed().iter().map(ToString::to_string).collect::<Vec<_>>(), ["field names of audit.events"]);
+    }
+
+    #[test]
+    fn functions_are_offered_with_their_arguments() {
+        let of = |sql: &str| shown("Generic SQL", sql, None);
+        assert_eq!(of("select substr|"), ["substr(text, start, [length])", "substring(text, start, [length])"]);
+        assert_eq!(of("select SUBSTR|(x)")[0], "SUBSTR(text, start, [length])");
+        assert_eq!(of("select * from a where row_n|"), ["row_number()"]);
+        assert_eq!(of("select current_d|"), ["current_date"]);
+        // Written once, although these are keywords too.
+        assert_eq!(of("select coun|"), ["count(value)"]);
+        for sql in ["select * from substr|", "select a substr|", "select a as substr|", "select a.substr|", "select * from a limit substr|", "select \"substr|", "substr|"] {
+            assert!(of(sql).is_empty(), "{sql}: {:?}", of(sql));
+        }
+        // The user's own names come first, unless a function has been typed in full.
+        let mut metadata = test_metadata();
+        metadata.schemas[0].tables[0].name = String::from("substrates");
+        assert_eq!(shown("Generic SQL", "select subs|", Some(&metadata))[0], "substrates");
+    }
+
+    /// The hint at the `|` in `sql`, with the current argument between asterisks.
+    fn hint(variant: &str, sql: &str) -> Option<String> {
+        let cursor = sql[..sql.find('|').unwrap()].chars().count();
+        let call = SqlCompletionRequest { sql_variant: variant, sql_text: &sql.replacen('|', "", 1), cursor, metadata: None, selected_schema: None }.call()?;
+        Some(call.pieces.into_iter().map(|(text, is_current)| if is_current { format!("*{text}*") } else { text }).collect())
+    }
+
+    #[test]
+    fn the_argument_at_the_cursor_is_known() {
+        for (sql, expected) in [
+            ("select substr(|", "substr(*text: text*, start, [length])"),
+            ("select substr(a, |", "substr(text, *start: integer*, [length])"),
+            ("select substr(a, 1, |)", "substr(text, start, *[length: integer]*)"),
+            ("select substr(upper(a, b), 'x, y', (1, 2)|", "substr(text, start, *[length: integer]*)"),
+            ("select substr(a, 1, 2, |", "substr(text, start, [length])"),
+            ("select substr(a, lower(|", "lower(*text: text*)"),
+            ("select Substring(a from |", "Substring(text *FROM start: integer* [FOR length])"),
+            ("select substring(a from 1 for |", "substring(text FROM start *[FOR length: integer]*)"),
+            ("select cast(a as |", "cast(value *AS type: data type*)"),
+            ("select coalesce(a, b, c, |", "coalesce(value, *replacement: any…*)"),
+            ("select sum(case when a then b end|", "sum(*value: numeric*)"),
+            ("select left(a, |", "left(text, *length: integer*)"),
+            ("select '''é', left(|", "left(*text: text*, length)"),
+        ] {
+            assert_eq!(hint("Generic SQL", sql).as_deref(), Some(expected), "{sql}");
+        }
+        for sql in ["select substr(a)|", "select nothing(|", "select * from a left join (|", "select a in (|", "select coalesce((select |", "select substr|(", "select 'substr(|'", "-- substr(|", "select substr(a); select |"] {
+            assert_eq!(hint("Generic SQL", sql), None, "{sql}");
+        }
+    }
+
     #[test]
     fn numbers_and_texts_bring_up_nothing() {
         let metadata = test_metadata();
@@ -1348,6 +1437,7 @@ mod tests {
             completions.first(),
             Some(&SqlCompletionItem {
                 label: "id".to_string(),
+                detail: String::new(),
                 insert_text: "id".to_string(),
                 kind: SqlCompletionKind::Column,
             }),

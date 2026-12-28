@@ -1,0 +1,11 @@
+{
+  "name": "MySQL",
+  "documentation": ["https://dev.mysql.com/doc/refman/8.4/en/"],
+  "drivers": ["mysql", "mariadb"],
+  "checker": "mysql",
+  "rules": {"quotes": ["`"], "hash_comments": true},
+  "keywords": [
+    "AUTO_INCREMENT", "DATABASES", "DESCRIBE", "DUPLICATE", "EXPLAIN", "IGNORE", "REPLACE", "SHOW", "UNSIGNED", "USE"
+  ],
+  "without": ["FULL JOIN", "FULL OUTER JOIN"]
+}

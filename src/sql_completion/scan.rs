@@ -2,6 +2,16 @@
 
 use std::ops::Range;
 
+use crate::sql_dialects::Spot;
+
+/// What the text of a dialect looks like.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Writing {
+    /// Whether double quotes enclose a text, and not a name.
+    pub(super) double_quotes_are_text: bool,
+    pub(super) hash_comments: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     /// A name or a keyword, written as it is.
@@ -16,6 +26,8 @@ enum Kind {
     Close,
     /// The end of a statement.
     End,
+    /// A text, a number or a prompt.
+    Value,
     Other,
 }
 
@@ -74,10 +86,72 @@ pub(super) enum Place {
     Text,
 }
 
+/// The part of a query that the cursor is in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Clause {
+    /// Before the first word of a query.
+    Start,
+    Select,
+    From,
+    On,
+    Where,
+    Group,
+    Having,
+    Order,
+    Limit,
+    /// The condition of a CASE.
+    When,
+    /// Between the brackets of OVER.
+    Window,
+    Other,
+}
+
+/// What stands before the cursor, without the name at it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Position {
+    pub(super) clause: Clause,
+    /// Whether there are brackets around it that are not those of a query.
+    is_nested: bool,
+    /// Whether a value, a name or closing brackets come right before it, so that no other value can.
+    pub(super) after_value: bool,
+}
+
+impl Position {
+    /// Whether a combination of keywords for `spot` can be written here.
+    pub(super) fn allows(self, spot: Spot) -> bool {
+        use Clause::*;
+        let after = |clauses: &[Clause]| self.after_value && !self.is_nested && clauses.contains(&self.clause);
+        let is_condition = matches!(self.clause, On | Where | Having | When);
+        match spot {
+            Spot::Query => self.clause == Start && !self.after_value,
+            Spot::Join => after(&[From, On]),
+            Spot::Group => after(&[From, On, Where]),
+            Spot::Union => after(&[From, On, Where, Group, Having]),
+            Spot::Order => after(&[From, On, Where, Group, Having]) || self.clause == Window,
+            Spot::Limit => after(&[From, On, Where, Group, Having, Order]),
+            Spot::Test => is_condition && self.after_value,
+            Spot::Condition => is_condition && !self.after_value,
+            Spot::Window => self.clause == Window && !self.after_value,
+        }
+    }
+}
+
+/// The function whose brackets the cursor is in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Call {
+    pub(super) name: String,
+    /// Where the name starts, in bytes.
+    pub(super) at: usize,
+    /// The commas and words between its arguments up to the cursor. The words are in capitals.
+    pub(super) separators: Vec<String>,
+}
+
 /// The statement that the cursor is in.
 #[derive(Debug)]
 pub(super) struct Scan {
     pub(super) place: Place,
+    pub(super) position: Position,
+    pub(super) call: Option<Call>,
     /// What stands before the dot before the cursor.
     pub(super) qualifier: Vec<Part>,
     /// What is written of the name at the cursor.
@@ -116,9 +190,9 @@ const CLAUSES: [&str; 22] = [
     "intersect", "minus", "qualify", "window", "returning", "when", "with",
 ];
 
-/// Reads `text` around the cursor, a byte position. Where `double_quotes_are_text`, they do not enclose names.
-pub(super) fn scan(text: &str, cursor: usize, double_quotes_are_text: bool) -> Scan {
-    let (mut before, ending) = tokens(text, 0..cursor, double_quotes_are_text);
+/// Reads `text` around the cursor, a byte position.
+pub(super) fn scan(text: &str, cursor: usize, writing: Writing) -> Scan {
+    let (mut before, ending) = tokens(text, 0..cursor, writing);
     let after = &text[cursor..];
     let mut replace = cursor..cursor;
     let mut rest = cursor;
@@ -146,13 +220,16 @@ pub(super) fn scan(text: &str, cursor: usize, double_quotes_are_text: bool) -> S
     let statement = before.iter().rposition(|token| token.kind == Kind::End).map_or(0, |end| end + 1);
     before.drain(..statement);
 
-    let (after, _) = tokens(text, rest..text.len(), double_quotes_are_text);
+    let (after, _) = tokens(text, rest..text.len(), writing);
     let mut all = before.clone();
     all.extend(at_cursor.clone());
     all.extend(after.into_iter().take_while(|token| token.kind != Kind::End));
 
+    let call = call(&before);
     let qualifier = qualifier(&mut before, replace.start);
     Scan {
+        position: position(&before),
+        call,
         place: if matches!(ending, Ending::InText) { Place::Text } else { place(&before) },
         qualifier,
         prefix: at_cursor.map(|token| token.text).unwrap_or_default(),
@@ -163,7 +240,7 @@ pub(super) fn scan(text: &str, cursor: usize, double_quotes_are_text: bool) -> S
     }
 }
 
-fn tokens(text: &str, range: Range<usize>, double_quotes_are_text: bool) -> (Vec<Token>, Ending) {
+fn tokens(text: &str, range: Range<usize>, writing: Writing) -> (Vec<Token>, Ending) {
     let mut found: Vec<Token> = Vec::new();
     let mut at = range.start;
     while let Some(first) = text[at..range.end].chars().next() {
@@ -175,7 +252,7 @@ fn tokens(text: &str, range: Range<usize>, double_quotes_are_text: bool) -> (Vec
         };
         at += match first {
             _ if first.is_whitespace() => first.len_utf8(),
-            '-' if left.starts_with("--") => match left.find('\n') {
+            _ if left.starts_with("--") || (first == '#' && writing.hash_comments) => match left.find('\n') {
                 Some(end) => end,
                 None => return (found, Ending::InText),
             },
@@ -184,11 +261,11 @@ fn tokens(text: &str, range: Range<usize>, double_quotes_are_text: bool) -> (Vec
                 None => return (found, Ending::InText),
             },
             '\'' => match closing(left, '\'') {
-                Some((_, length)) => add(Kind::Other, String::new(), length),
+                Some((_, length)) => add(Kind::Value, String::new(), length),
                 None => return (found, Ending::InText),
             },
-            '"' if double_quotes_are_text => match closing(left, '"') {
-                Some((_, length)) => add(Kind::Other, String::new(), length),
+            '"' if writing.double_quotes_are_text => match closing(left, '"') {
+                Some((_, length)) => add(Kind::Value, String::new(), length),
                 None => return (found, Ending::InText),
             },
             '"' | '`' | '[' if first != '[' || starts_name_in_brackets(&text[range.start..at], left) => {
@@ -207,6 +284,12 @@ fn tokens(text: &str, range: Range<usize>, double_quotes_are_text: bool) -> (Vec
                 }
             }
             '?' if left.get(..10).is_some_and(|marker| marker.eq_ignore_ascii_case("??schema??")) => add(Kind::SelectedSchema, String::new(), 10),
+            '?' => {
+                // A prompt, `??name??`, or the place of a value.
+                let name = left.strip_prefix("??").and_then(|rest| rest.split_once("??")).map(|(name, _)| name);
+                let length = name.filter(|name| !name.is_empty() && name.chars().all(is_word_char)).map_or(1, |name| name.len() + 4);
+                add(Kind::Value, String::new(), length)
+            }
             '.' => add(Kind::Dot, String::new(), 1),
             ',' => add(Kind::Comma, String::new(), 1),
             '(' => add(Kind::Open, String::new(), 1),
@@ -214,7 +297,7 @@ fn tokens(text: &str, range: Range<usize>, double_quotes_are_text: bool) -> (Vec
             ';' => add(Kind::End, String::new(), 1),
             _ if first.is_ascii_digit() => {
                 let length = left.find(|value| !is_word_char(value) && value != '.').unwrap_or(left.len());
-                add(Kind::Other, String::new(), length)
+                add(Kind::Value, String::new(), length)
             }
             _ if is_word_char(first) => {
                 let length = left.find(|value| !is_word_char(value)).unwrap_or(left.len());
@@ -314,6 +397,103 @@ fn place(tokens: &[Token]) -> Place {
         }
     }
     Place::Expression
+}
+
+/// Words that are followed by a value, or that start or end a part of a query, so that they are no value themselves.
+const NO_VALUE: [&str; 49] = [
+    "all", "and", "any", "as", "asc", "between", "by", "case", "cross", "desc", "distinct", "else", "escape", "except", "exists", "fetch", "from",
+    "full", "group", "having", "ilike", "in", "inner", "intersect", "into", "is", "join", "left", "like", "limit", "not", "offset", "on", "or",
+    "order", "outer", "over", "partition", "qualify", "right", "select", "set", "then", "union", "using", "values", "when", "where", "with",
+];
+
+fn position(tokens: &[Token]) -> Position {
+    let after_value = tokens.last().is_some_and(|last| match last.kind {
+        Kind::Quoted | Kind::SelectedSchema | Kind::Close | Kind::Value => true,
+        // A name or type follows AS.
+        Kind::Word => !last.is(&NO_VALUE) || last.is(&["as"]) || follows_dot(tokens, tokens.len() - 1),
+        _ => false,
+    });
+    let mut is_nested = false;
+    let at = |clause, is_nested| Position { clause, is_nested, after_value };
+    let (mut depth, mut cases) = (0, 0);
+    for (index, token) in tokens.iter().enumerate().rev() {
+        match token.kind {
+            Kind::Close => depth += 1,
+            Kind::Open if depth > 0 => depth -= 1,
+            Kind::Open => {
+                if index > 0 && tokens[index - 1].is(&["over"]) {
+                    return at(Clause::Window, false);
+                }
+                // A query can start here, but not after the name of a function.
+                if index + 1 == tokens.len() && !names_function(tokens, index) {
+                    return at(Clause::Start, false);
+                }
+                is_nested = true;
+            }
+            _ if depth > 0 => {}
+            Kind::Word if follows_dot(tokens, index) => {}
+            Kind::Word if token.is(&["end"]) => cases += 1,
+            Kind::Word if token.is(&["case"]) => {
+                if cases == 0 {
+                    return at(Clause::Other, is_nested);
+                }
+                cases -= 1;
+            }
+            _ if cases > 0 => {}
+            Kind::Word => {
+                let clause = match token.text.to_ascii_lowercase().as_str() {
+                    "select" => Clause::Select,
+                    // Between the brackets of `extract(year from …)` there is no table.
+                    "from" if !names_tables(tokens, index) => continue,
+                    "from" | "join" => Clause::From,
+                    "on" | "using" => Clause::On,
+                    "where" => Clause::Where,
+                    "group" if !is_nested => Clause::Group,
+                    "having" | "qualify" => Clause::Having,
+                    "order" if !is_nested => Clause::Order,
+                    "limit" | "offset" | "fetch" => Clause::Limit,
+                    "when" => Clause::When,
+                    "union" | "except" | "intersect" | "minus" => Clause::Start,
+                    // The query comes after the last of the named ones.
+                    "with" if tokens.last().is_some_and(|last| last.kind == Kind::Close) => return Position { clause: Clause::Start, is_nested, after_value: false },
+                    "then" | "else" | "with" | "set" | "values" | "update" | "into" | "insert" | "delete" => Clause::Other,
+                    _ => continue,
+                };
+                return at(clause, is_nested);
+            }
+            _ => {}
+        }
+    }
+    at(Clause::Start, is_nested)
+}
+
+/// Whether the bracket at `index` belongs to the name of a function before it.
+fn names_function(tokens: &[Token], index: usize) -> bool {
+    index > 0 && tokens[index - 1].kind == Kind::Word && (!tokens[index - 1].is(&NO_VALUE) || (tokens[index - 1].is(&["left", "right"]) && tokens[index - 1].at.end == tokens[index].at.start))
+}
+
+/// The innermost function that is not closed yet.
+fn call(tokens: &[Token]) -> Option<Call> {
+    let mut depth = 0;
+    let mut separators = Vec::new();
+    for (index, token) in tokens.iter().enumerate().rev() {
+        match token.kind {
+            Kind::Close => depth += 1,
+            Kind::Open if depth > 0 => depth -= 1,
+            Kind::Open if names_function(tokens, index) => {
+                separators.reverse();
+                return Some(Call { name: tokens[index - 1].text.clone(), at: tokens[index - 1].at.start, separators });
+            }
+            // Brackets within an argument.
+            Kind::Open => separators.clear(),
+            _ if depth > 0 => {}
+            Kind::Word if token.is(&["select"]) => return None,
+            Kind::Word if !follows_dot(tokens, index) => separators.push(token.text.to_ascii_uppercase()),
+            Kind::Comma => separators.push(String::from(",")),
+            _ => {}
+        }
+    }
+    None
 }
 
 /// The table or subquery that `tokens` start with, without another name for it, and how many tokens that takes.

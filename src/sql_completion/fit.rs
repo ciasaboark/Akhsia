@@ -3,6 +3,8 @@
 /// From the best to the worst.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) enum Fit {
+    /// The name is the text.
+    Whole,
     /// The name starts with the text.
     Start,
     /// It does so without its `_` and the like: `foob` for `foo_bar`.
@@ -34,7 +36,7 @@ impl<'a> Typed<'a> {
     /// How `name` fits, without regard to case, or nothing when it does not.
     pub(super) fn fit(&self, name: &str) -> Option<Fit> {
         if starts_with(name, self.text) {
-            return Some(Fit::Start);
+            return Some(if name.len() == self.text.len() { Fit::Whole } else { Fit::Start });
         }
         let Some(first) = self.plain.chars().next() else {
             return name.contains(self.text).then_some(Fit::Inside);
@@ -108,6 +110,7 @@ mod tests {
         for (typed, name, expected) in [
             ("", "foo_bar", Some(Fit::Start)),
             ("FOO_b", "foo_bar", Some(Fit::Start)),
+            ("Foo_Bar", "foo_bar", Some(Fit::Whole)),
             ("foob", "foo_bar", Some(Fit::LooseStart)),
             ("foob", "Foo Bar", Some(Fit::LooseStart)),
             ("foo_b", "foobar", Some(Fit::LooseStart)),
