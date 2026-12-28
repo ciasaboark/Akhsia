@@ -66,7 +66,7 @@ struct Inner {
 
 #[derive(Default)]
 struct Known {
-    names: Option<Rc<SqlMetadata>>,
+    names: Option<Arc<SqlMetadata>>,
     /// When the tables were read.
     read_at: Option<Instant>,
     /// Whether the tables were ever read, and the other databases since then.
@@ -130,7 +130,7 @@ impl SqlNames {
     }
 
     /// The names known for a connection. Reads which tables there are when that is not known and can be read.
-    pub(crate) fn of(&self, connection: Option<&str>) -> (Option<Rc<SqlMetadata>>, NamesStatus) {
+    pub(crate) fn of(&self, connection: Option<&str>) -> (Option<Arc<SqlMetadata>>, NamesStatus) {
         let Some(profile) = self.profile(connection) else { return (None, NamesStatus::Fine) };
         let is_open = self.0.borrow().is_open(&profile);
         let due = {
@@ -192,7 +192,7 @@ impl SqlNames {
             known.has_databases = false;
             known.failed.clear();
             if let Some(names) = &mut known.names {
-                Rc::make_mut(names).described.clear();
+                Arc::make_mut(names).described.clear();
             }
         }
         self.changed();
@@ -308,7 +308,7 @@ impl SqlNames {
             match result {
                 Ok(found) => {
                     log::info!("Names for the SQL editor from \"{name}\": {wanted} took {took:.1} s");
-                    let names = Rc::make_mut(known.names.get_or_insert_default());
+                    let names = Arc::make_mut(known.names.get_or_insert_default());
                     match wanted {
                         SqlNamesWanted::Overview => {
                             if known.read_at.replace(Instant::now()).is_some() {
@@ -496,7 +496,7 @@ mod tests {
         let Fixture { names, changes, .. } = fixture(profile(1, "Shop", "odbc", "server", "nowhere"));
         let shop = Some("Shop");
         names.arrived(1, "Shop", 0, &SqlNamesWanted::Overview, Ok(SqlNamesFound::Overview(SqlMetadata::default())));
-        assert_eq!(names.of(shop), (Some(Rc::default()), NamesStatus::Fine));
+        assert_eq!(names.of(shop), (Some(Arc::default()), NamesStatus::Fine));
         // Until some are missing.
         names.want(shop, vec![SqlNamesWanted::Database(String::from("other"))]);
         assert_eq!(names.of(shop).1, NamesStatus::NotConnected);
@@ -562,7 +562,7 @@ mod tests {
             assert!(names.of(file).0.is_none());
             wait(&|| *changes.borrow() == 3);
             let (found, status) = names.of(file);
-            assert_eq!((found.unwrap().schemas[0].tables[0].columns.clone(), status), (Some(vec![String::from("id")]), NamesStatus::Fine));
+            assert_eq!((found.unwrap().schemas[0].tables[0].columns.clone(), status), (Some(vec!["id".into()]), NamesStatus::Fine));
         });
         std::fs::remove_file(path).unwrap();
     }

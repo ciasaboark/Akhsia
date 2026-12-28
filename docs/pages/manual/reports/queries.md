@@ -75,8 +75,11 @@ matches the database.
 
 #### Finding a name
 
-You do not have to know how a name starts. Any part of it, or some of its letters in the right order, will do: `items` finds
-`order_items`, and so do `ordit` and `oi`. The names that fit best come first.
+You do not have to know how a name starts. Any part of it will do, or the starts of its words: `items` finds `order_items`, and so do
+`ordit` and `oi`. The names that fit best come first.
+
+Small typing mistakes are overlooked in the names of databases, schemas, tables and fields: `ordres` still finds `orders`. One mistake
+is allowed from four letters on, and two from eight letters on. These names come last in the list.
 
 ![Typing "items" finds the table order_items](images/sql-autocomplete-part.png)
 

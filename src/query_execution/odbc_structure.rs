@@ -9,7 +9,7 @@ use odbc_api::handles::{SqlText, Statement, StatementImpl, slice_to_utf8};
 use odbc_api::{Connection, Cursor, Error as OdbcError};
 
 use super::structure::{TableStructure, Wanted};
-use crate::sql_completion::{SqlMetadata, SqlNamesFound, SqlNamesWanted, SqlSchemaMetadata, SqlTableMetadata, SqlWrittenName};
+use crate::sql_completion::{SqlMetadata, SqlName, SqlNamesFound, SqlNamesWanted, SqlSchemaMetadata, SqlTableMetadata, SqlWrittenName};
 use crate::state::ConnectionProfile;
 
 /// How long connecting may take, and connecting and reading together.
@@ -97,7 +97,7 @@ pub(super) fn names(connection: &Connection<'static>, wanted: &SqlNamesWanted, s
             }))
         }
         SqlNamesWanted::Databases => Ok(SqlNamesFound::Databases(source(connection.current_catalog().unwrap_or_default()).databases()?)),
-        SqlNamesWanted::Described(name) => Ok(SqlNamesFound::Columns(source(String::new()).described(name)?)),
+        SqlNamesWanted::Described(name) => Ok(SqlNamesFound::Columns(prepared(source(String::new()).described(name)?))),
         SqlNamesWanted::Database(name) => Ok(SqlNamesFound::Database(by_schema(source(name.clone()).tables(None)?))),
         SqlNamesWanted::Columns(table) => {
             let wanted = TableStructure {
@@ -114,9 +114,13 @@ pub(super) fn names(connection: &Connection<'static>, wanted: &SqlNamesWanted, s
                 log::debug!("A table could not be described, so its fields are looked up: {error}");
                 source.columns(&wanted).map(|columns| columns.into_iter().map(|(name, _)| name).collect())
             })?;
-            Ok(SqlNamesFound::Columns(columns))
+            Ok(SqlNamesFound::Columns(prepared(columns)))
         }
     }
+}
+
+fn prepared(names: Vec<String>) -> Vec<SqlName> {
+    names.into_iter().map(SqlName::from).collect()
 }
 
 fn by_schema(tables: Vec<TableStructure>) -> Vec<SqlSchemaMetadata> {
@@ -128,7 +132,7 @@ fn by_schema(tables: Vec<TableStructure>) -> Vec<SqlSchemaMetadata> {
             schemas.push(SqlSchemaMetadata { name, tables: Vec::new() });
         }
         if let Some(schema) = schemas.last_mut() {
-            schema.tables.push(SqlTableMetadata { name: table.name, columns: None });
+            schema.tables.push(SqlTableMetadata { name: table.name.into(), columns: None });
         }
     }
     schemas
@@ -330,7 +334,7 @@ mod tests {
     fn tables_are_put_together_by_schema() {
         let tables = [(Some("b"), "Two"), (None, "loose"), (Some("a"), "x"), (Some("b"), "one"), (Some("b"), "one")];
         let schemas = by_schema(tables.iter().filter_map(|(schema, name)| table_of(row(*schema, name, "TABLE"), None)).collect());
-        let written: Vec<String> = schemas.iter().map(|schema| format!("{}:{}", schema.name, schema.tables.iter().map(|table| table.name.as_str()).collect::<Vec<_>>().join(","))).collect();
+        let written: Vec<String> = schemas.iter().map(|schema| format!("{}:{}", schema.name, schema.tables.iter().map(|table| &*table.name).collect::<Vec<_>>().join(","))).collect();
         assert_eq!(written, [":loose", "a:x", "b:one,Two"]);
     }
 
@@ -367,7 +371,7 @@ mod tests {
         let connection = super::super::odbc::open_within(&profile, CONNECT_TIMEOUT).unwrap().unwrap();
         let names = |wanted| names(&connection, &wanted, &AtomicBool::new(false)).unwrap();
         let SqlNamesFound::Overview(overview) = names(SqlNamesWanted::Overview) else { panic!() };
-        assert_eq!(overview.schemas.iter().flat_map(|schema| &schema.tables).map(|table| table.name.as_str()).collect::<Vec<_>>(), ["order_items", "orderXitems", "totals"]);
+        assert_eq!(overview.schemas.iter().flat_map(|schema| &schema.tables).map(|table| &*table.name).collect::<Vec<_>>(), ["order_items", "orderXitems", "totals"]);
         assert!(overview.schemas.iter().flat_map(|schema| &schema.tables).all(|table| table.columns.is_none()));
         let table = SqlTableId { database: overview.database.clone(), schema: overview.schemas[0].name.clone(), name: "order_items".into() };
         assert_eq!(names(SqlNamesWanted::Columns(table)), SqlNamesFound::Columns(vec!["id".into(), "note".into()]));

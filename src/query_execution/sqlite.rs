@@ -6,7 +6,7 @@ use rusqlite::{Connection, InterruptHandle, OpenFlags, Statement, params_from_it
 use super::ReportExecutionEvent;
 use super::ReportExecutionUpdate;
 use super::{QueryExecutionFailurePolicyV1, QueryParameter};
-use crate::sql_completion::{SqlMetadata, SqlSchemaMetadata, SqlTableMetadata};
+use crate::sql_completion::{SqlMetadata, SqlName, SqlSchemaMetadata, SqlTableMetadata};
 use crate::formatting::DataKind;
 use super::structure::{TableStructure, Wanted};
 use crate::state::{ConnectionProfile, ResultCell, ResultColumn, ResultRow};
@@ -305,7 +305,7 @@ pub(crate) fn inspect_metadata(
                 format!("Unable to inspect SQLite columns for {table_name}: {error}")
             })?;
         let columns = column_statement
-            .query_map([table_name.as_str()], |row| row.get::<_, String>(0))
+            .query_map([table_name.as_str()], |row| row.get::<_, String>(0).map(SqlName::from))
             .map_err(|error| format!("Unable to read SQLite columns for {table_name}: {error}"))?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| {
@@ -313,7 +313,7 @@ pub(crate) fn inspect_metadata(
             })?;
 
         tables.push(SqlTableMetadata {
-            name: table_name,
+            name: table_name.into(),
             columns: Some(columns),
         });
     }

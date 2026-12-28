@@ -1,6 +1,8 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use relm4::gtk;
@@ -14,7 +16,7 @@ use sqlparser::dialect::{Dialect, SQLiteDialect};
 use sqlparser::parser::Parser;
 use sqlparser::tokenizer::{Location, Span, Tokenizer};
 
-use crate::sql_completion::SqlCompletionRequest;
+use crate::sql_completion::{SqlCompletion, SqlCompletionRequest, SqlMetadata};
 use crate::sql_dialects;
 use crate::sql_names::SqlNames;
 use crate::state::{
@@ -324,6 +326,16 @@ struct SqlKeywordCompletion {
     prompt_names: Rc<RefCell<Vec<String>>>,
     /// Whether the selected connection can provide a reserved schema token.
     schema_prompt_available: Rc<RefCell<bool>>,
+    /// Ends the search for names with typos that runs in the background.
+    stop_search: Rc<RefCell<Arc<AtomicBool>>>,
+}
+
+impl SqlKeywordCompletion {
+    /// Closes the list, also for what is still being searched.
+    fn hide(&self) {
+        self.stop_search.borrow().store(true, Ordering::Relaxed);
+        self.popover.popdown();
+    }
 }
 
 /// Distinguishes between create-report and edit-query dialog behavior.
@@ -1501,6 +1513,7 @@ fn install_keyword_completion(
         arguments: ArgumentHint::new(editor_view),
         prompt_names,
         schema_prompt_available: Rc::new(RefCell::new(false)),
+        stop_search: Rc::default(),
     };
 
     {
@@ -1573,7 +1586,7 @@ fn request_missing_names(editor_buffer: &sourceview5::Buffer, completion: &SqlKe
 fn with_completion_request<T>(
     editor_buffer: &sourceview5::Buffer,
     completion: &SqlKeywordCompletion,
-    metadata: Option<&crate::sql_completion::SqlMetadata>,
+    metadata: Option<&SqlMetadata>,
     work: impl FnOnce(SqlCompletionRequest) -> T,
 ) -> T {
     let sql_text = editor_buffer.text(&editor_buffer.start_iter(), &editor_buffer.end_iter(), false);
@@ -1602,7 +1615,7 @@ fn install_keyword_completion_variant_updates(
             &completion,
             selector.active_text().as_deref().unwrap_or("Generic SQL"),
         );
-        completion.popover.popdown();
+        completion.hide();
     });
 }
 
@@ -1631,7 +1644,7 @@ fn install_keyword_completion_connection_updates(
         update_keyword_completion_connection(&completion, selector);
         update_schema_prompt_completion_availability(&completion, &connection_profiles, selector);
         request_missing_names(&editor_buffer, &completion);
-        completion.popover.popdown();
+        completion.hide();
     });
 }
 
@@ -1709,7 +1722,7 @@ fn install_keyword_completion_key_handling(
             // With nothing selected these keys do what they always do.
             gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::Tab if completion.list.selected().is_none() => {
                 completion.waiting.set(None);
-                completion.popover.popdown();
+                completion.hide();
                 glib::Propagation::Proceed
             }
             gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::Tab => {
@@ -1722,7 +1735,7 @@ fn install_keyword_completion_key_handling(
             }
             gdk::Key::Escape => {
                 completion.waiting.set(None);
-                completion.popover.popdown();
+                completion.hide();
                 glib::Propagation::Stop
             }
             _ => glib::Propagation::Proceed,
@@ -1841,8 +1854,9 @@ fn update_keyword_completion_popup(
 ) {
     let may_get_names = request_missing_names(editor_buffer, completion);
     completion.waiting.set(None);
+    completion.stop_search.borrow().store(true, Ordering::Relaxed);
     if !editor_can_show_completion_popup(editor_view) {
-        completion.popover.popdown();
+        completion.hide();
         return;
     }
 
@@ -1863,7 +1877,7 @@ fn update_keyword_completion_popup(
             .map(|prompt_name| Suggestion::from(format!("??{prompt_name}??")))
             .collect::<Vec<_>>();
         if matches.is_empty() {
-            completion.popover.popdown();
+            completion.hide();
             return;
         }
 
@@ -1876,15 +1890,28 @@ fn update_keyword_completion_popup(
     let (metadata, _) = completion.names.of(completion.connection_name.borrow().as_deref());
     let found = with_completion_request(editor_buffer, completion, metadata.as_deref(), |request| request.complete());
     if !force_open && !found.is_begun {
-        completion.popover.popdown();
+        completion.hide();
         return;
     }
     if may_get_names {
         completion.waiting.set(Some((editor_buffer.cursor_position(), force_open)));
     }
     completion.replace.set((found.replace.start as i32, found.replace.end as i32));
+    if found.is_partial && let Some(metadata) = metadata {
+        search_with_typos(editor_buffer, editor_view, completion, metadata);
+        if found.items.is_empty() && completion.popover.is_visible() {
+            // What is there stays until the result is, as the list would flicker with each letter otherwise.
+            completion.list.unselect();
+            return;
+        }
+    }
+    show_found_names(editor_buffer, editor_view, completion, found);
+}
+
+fn show_found_names(editor_buffer: &sourceview5::Buffer, editor_view: &sourceview5::View, completion: &SqlKeywordCompletion, found: SqlCompletion) {
     let matches = found.items.into_iter().map(|item| Suggestion { name: item.insert_text, detail: item.detail }).collect::<Vec<_>>();
     if matches.is_empty() {
+        // Names with typos may still follow.
         completion.popover.popdown();
         return;
     }
@@ -1893,6 +1920,41 @@ fn update_keyword_completion_popup(
     completion.list.show(&matches, found.is_close, completion.popover.is_visible());
     point_keyword_completion_at_cursor(editor_buffer, editor_view, completion);
     completion.popover.popup();
+}
+
+/// Looks for names with typos in the background, and shows them with the others unless the user went on.
+fn search_with_typos(editor_buffer: &sourceview5::Buffer, editor_view: &sourceview5::View, completion: &SqlKeywordCompletion, metadata: Arc<SqlMetadata>) {
+    let stop = Arc::<AtomicBool>::default();
+    completion.stop_search.replace(stop.clone());
+    let cursor = editor_buffer.cursor_position();
+    let sql_text = editor_buffer.text(&editor_buffer.start_iter(), &editor_buffer.end_iter(), false).to_string();
+    let (sql_variant, selected_schema) = (completion.sql_variant.borrow().clone(), completion.selected_schema.clone());
+    let search = gtk::gio::spawn_blocking({
+        let stop = stop.clone();
+        move || {
+            let request = SqlCompletionRequest {
+                sql_variant: &sql_variant,
+                sql_text: &sql_text,
+                cursor: cursor.max(0) as usize,
+                metadata: Some(&metadata),
+                selected_schema: selected_schema.as_deref(),
+            };
+            request.complete_with_typos(&stop)
+        }
+    });
+    let (editor_buffer, editor_view, completion) = (editor_buffer.clone(), editor_view.clone(), completion.clone());
+    glib::spawn_future_local(async move {
+        let found = search.await;
+        if stop.load(Ordering::Relaxed) {
+            return;
+        }
+        match found {
+            Ok(found) if cursor == editor_buffer.cursor_position() && editor_view.has_focus() && editor_can_show_completion_popup(&editor_view) => {
+                show_found_names(&editor_buffer, &editor_view, &completion, found);
+            }
+            _ => completion.popover.popdown(),
+        }
+    });
 }
 
 /// Returns whether the SQL editor is attached deeply enough for popup windows.
@@ -2044,7 +2106,7 @@ fn insert_keyword_completion(
     editor_buffer.end_user_action();
     // The names that this choice has read are not to open the list again.
     completion.waiting.set(None);
-    completion.popover.popdown();
+    completion.hide();
     editor_view.grab_focus();
 }
 
@@ -2058,7 +2120,7 @@ fn insert_prompt_completion(
     let Some((start_offset, end_offset)) = prompt_completion_range_before_cursor(editor_buffer)
     else {
         insert_prompt_token_at_cursor(editor_buffer, editor_view, token_text.trim_matches('?'));
-        completion.popover.popdown();
+        completion.hide();
         return;
     };
 
@@ -2067,7 +2129,7 @@ fn insert_prompt_completion(
     editor_buffer.delete(&mut start, &mut end);
     let mut insert_at = editor_buffer.iter_at_offset(start.offset());
     editor_buffer.insert(&mut insert_at, token_text);
-    completion.popover.popdown();
+    completion.hide();
     editor_view.grab_focus();
 }
 

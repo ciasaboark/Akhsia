@@ -111,6 +111,12 @@ impl Suggestions {
         }
     }
 
+    /// Selects none, as when other names may follow.
+    pub(super) fn unselect(&self) {
+        self.is_picked.set(false);
+        self.selection.set_selected(gtk::INVALID_LIST_POSITION);
+    }
+
     /// The name that is selected.
     pub(super) fn selected(&self) -> Option<String> {
         self.selection.selected_item().and_then(|found| suggestion_of(&found)).map(|found| found.name)
