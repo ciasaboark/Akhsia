@@ -126,6 +126,7 @@ fn drivers_and_servers_tell_the_dialect() {
         ("Cloudera ODBC Driver for Apache Hive", "", Some("Apache Hive")),
         ("Simba ODBC Driver for Google BigQuery", "", Some("Google BigQuery")),
         ("IBM DB2 ODBC DRIVER", "", Some("IBM Db2")),
+        ("IBM INFORMIX ODBC DRIVER", "", Some("IBM Informix")),
         ("Some Driver", "", None),
     ] {
         assert_eq!(of(driver, server), expected, "{driver} {server}");

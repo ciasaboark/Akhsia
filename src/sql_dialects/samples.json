@@ -383,5 +383,31 @@
       "MERGE INTO orders o USING new n ON o.id = n.id WHEN MATCHED THEN DELETE",
       "TRUNCATE TABLE orders IMMEDIATE"
     ]
+  },
+  "IBM Informix": {
+    "valid": [
+      "SELECT FIRST 10 id, name FROM orders WHERE name MATCHES 'a*' AND name NOT MATCHES '*z'",
+      "SELECT SKIP 5 FIRST 10 * FROM shop:orders ORDER BY id { the newest }",
+      "SELECT TODAY - 30 UNITS DAY, CURRENT YEAR TO SECOND FROM systables WHERE tabid = 1",
+      "SELECT EXTEND(created, YEAR TO MONTH), MDY(1, 31, 2026) FROM orders",
+      "SELECT FIRST 5 UNIQUE name FROM orders",
+      "SELECT id FROM orders MINUS SELECT id FROM customers"
+    ],
+    "broken": [
+      "SELECT a FROM",
+      "SELECT a b c FROM orders",
+      "SELECT * FROM orders WHERE (id = 1",
+      "SELECT * FROM orders GROUP id"
+    ],
+    "changes": [
+      "INSERT INTO orders (id) VALUES (1)",
+      "UPDATE orders SET status = 'x' WHERE id = 1",
+      "DELETE FROM orders",
+      "DROP TABLE orders",
+      "CREATE TABLE copies (id INTEGER)",
+      "SELECT * FROM orders INTO TEMP copies WITH NO LOG",
+      "EXECUTE PROCEDURE clean_up()",
+      "TRUNCATE TABLE orders"
+    ]
   }
 }
