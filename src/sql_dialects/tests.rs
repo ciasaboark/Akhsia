@@ -123,6 +123,7 @@ fn drivers_and_servers_tell_the_dialect() {
         ("Simba Spark ODBC Driver", "localhost", Some("Apache Spark SQL")),
         ("Simba Spark ODBC Driver", "adb-1.2.azuredatabricks.net", Some("Databricks")),
         ("Databricks ODBC Driver", "", Some("Databricks")),
+        ("Cloudera ODBC Driver for Apache Hive", "", Some("Apache Hive")),
         ("Some Driver", "", None),
     ] {
         assert_eq!(of(driver, server), expected, "{driver} {server}");

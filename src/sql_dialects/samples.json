@@ -305,5 +305,31 @@
       "MERGE INTO orders o USING new n ON o.id = n.id WHEN MATCHED THEN DELETE",
       "OPTIMIZE orders"
     ]
+  },
+  "Apache Hive": {
+    "valid": [
+      "SELECT `order id`, date_format(created, 'yyyy-MM') FROM db.orders LIMIT 10",
+      "SELECT o.id, item FROM orders o LATERAL VIEW explode(o.items) t AS item",
+      "SELECT * FROM orders o LEFT SEMI JOIN customers c ON o.customer_id = c.id",
+      "SELECT * FROM orders WHERE name RLIKE '^a' DISTRIBUTE BY id SORT BY id",
+      "SELECT status, count(*) FROM orders GROUP BY status WITH ROLLUP"
+    ],
+    "broken": [
+      "SELECT a FROM",
+      "SELECT a b c FROM orders",
+      "SELECT * FROM orders WHERE (id = 1",
+      "SELECT * FROM orders GROUP id"
+    ],
+    "changes": [
+      "INSERT INTO orders (id) VALUES (1)",
+      "UPDATE orders SET status = 'x' WHERE id = 1",
+      "DELETE FROM orders",
+      "DROP TABLE orders",
+      "CREATE TABLE copies (id INTEGER)",
+      "INSERT OVERWRITE TABLE orders SELECT * FROM new",
+      "LOAD DATA INPATH '/x' INTO TABLE orders",
+      "FROM orders INSERT INTO TABLE copies SELECT *",
+      "TRUNCATE TABLE orders"
+    ]
   }
 }
