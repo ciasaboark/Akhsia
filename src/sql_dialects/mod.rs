@@ -13,7 +13,7 @@ mod checker;
 pub(crate) const GENERIC: &str = "Generic SQL";
 
 /// The files, in the order in which drivers are compared with them.
-const FILES: [(&str, &str); 10] = [
+const FILES: [(&str, &str); 11] = [
     ("generic", include_str!("generic.json")),
     ("sqlite", include_str!("sqlite.json")),
     ("postgresql", include_str!("postgresql.json")),
@@ -24,6 +24,7 @@ const FILES: [(&str, &str); 10] = [
     ("azure_sql", include_str!("azure_sql.json")),
     ("fabric", include_str!("fabric.json")),
     ("oracle", include_str!("oracle.json")),
+    ("spark", include_str!("spark.json")),
 ];
 
 static ALL: LazyLock<Vec<SqlDialect>> = LazyLock::new(|| read(&FILES).unwrap_or_else(|error| panic!("{error}")));

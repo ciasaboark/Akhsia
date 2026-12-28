@@ -120,6 +120,7 @@ fn drivers_and_servers_tell_the_dialect() {
         ("ODBC Driver 18 for SQL Server", "tcp:Sales.database.windows.net", Some("Azure SQL Database")),
         ("FreeTDS", "x.datawarehouse.fabric.microsoft.com", Some("Microsoft Fabric")),
         ("Oracle in OraClient19Home1", "", Some("Oracle Database")),
+        ("Simba Spark ODBC Driver", "localhost", Some("Apache Spark SQL")),
         ("Some Driver", "", None),
     ] {
         assert_eq!(of(driver, server), expected, "{driver} {server}");

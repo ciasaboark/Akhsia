@@ -56,3 +56,4 @@ files in the order of `FILES` in `mod.rs`. `cargo test sql_dialects` reads all f
 | Azure SQL Database | learn.microsoft.com, 2026-12-27 | — | as SQL Server |
 | Microsoft Fabric | learn.microsoft.com, 2026-12-27 | — | as SQL Server |
 | Oracle Database | 23 (26ai) | sql-formatter | Safe Mode asks about a `q'[…]'` text with a single quote in it |
+| Apache Spark SQL | spark.apache.org, latest, 2026-12-27 | sql-formatter | — |
