@@ -66,3 +66,4 @@ files in the order of `FILES` in `mod.rs`. `cargo test sql_dialects` reads all f
 | SAP HANA | 2.0 SPS 08 | — | `REPLACE_REGEXPR(… IN … WITH …)`; `WITH HINT (…)` |
 | SAP Adaptive Server | 15.7 ESD #2 | — | `AT ISOLATION`; `COMPUTE` |
 | Firebird | 5.0 | Firebird's source code (`SysFunction.cpp`) | `PLAN (…)` |
+| Microsoft Access | learn.microsoft.com, 2026-12-27 | — | `TRANSFORM … PIVOT`; `PARAMETERS` |

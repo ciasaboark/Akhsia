@@ -522,5 +522,33 @@
       "EXECUTE PROCEDURE clean_up",
       "DELETE FROM orders RETURNING id"
     ]
+  },
+  "Microsoft Access": {
+    "valid": [
+      "SELECT TOP 10 [order id], [total] & \" EUR\" AS price FROM [orders] WHERE created >= #1/31/2026#",
+      "SELECT IIf(total > 1, \"a\", \"b\"), Nz(name, \"\") FROM orders WHERE name LIKE \"a*\"",
+      "SELECT DISTINCTROW name FROM customers",
+      "SELECT c.name, o.id FROM (customers AS c INNER JOIN orders AS o ON c.id = o.customer_id) LEFT JOIN items AS i ON o.id = i.order_id",
+      "SELECT Format(created, \"yyyy-mm\") AS m, Count(*) FROM orders GROUP BY Format(created, \"yyyy-mm\")"
+    ],
+    "broken": [
+      "SELECT a FROM",
+      "SELECT a b c FROM orders",
+      "SELECT * FROM orders WHERE (id = 1",
+      "SELECT * FROM orders GROUP id"
+    ],
+    "changes": [
+      "INSERT INTO orders (id) VALUES (1)",
+      "UPDATE orders SET status = 'x' WHERE id = 1",
+      "DELETE FROM orders",
+      "DROP TABLE orders",
+      "CREATE TABLE copies (id INTEGER)",
+      "SELECT * INTO copies FROM orders",
+      "UPDATE orders INNER JOIN new ON orders.id = new.id SET orders.total = new.total"
+    ],
+    "not_understood": [
+      "TRANSFORM Sum(total) SELECT status FROM orders GROUP BY status PIVOT Format(created, \"yyyy\")",
+      "PARAMETERS [From] DateTime; SELECT * FROM orders WHERE created > [From]"
+    ]
   }
 }
