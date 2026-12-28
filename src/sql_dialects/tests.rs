@@ -130,6 +130,7 @@ fn drivers_and_servers_tell_the_dialect() {
         ("Teradata Database ODBC Driver 17.20", "", Some("Teradata")),
         ("HDBODBC", "", Some("SAP HANA")),
         ("Adaptive Server Enterprise", "", Some("SAP Adaptive Server")),
+        ("Firebird/InterBase(r) driver", "", Some("Firebird")),
         ("Some Driver", "", None),
     ] {
         assert_eq!(of(driver, server), expected, "{driver} {server}");

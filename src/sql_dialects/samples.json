@@ -497,5 +497,30 @@
       "SELECT * FROM orders AT ISOLATION READ UNCOMMITTED",
       "SELECT id FROM orders COMPUTE SUM(id)"
     ]
+  },
+  "Firebird": {
+    "valid": [
+      "SELECT FIRST 10 SKIP 5 id, name FROM orders ORDER BY id",
+      "SELECT * FROM orders WHERE name CONTAINING 'a' AND name NOT STARTING WITH 'b' ROWS 1 TO 10",
+      "SELECT LIST(name, ', '), EXTRACT(WEEKDAY FROM created) FROM orders GROUP BY 2",
+      "SELECT CURRENT_TIMESTAMP, IIF(1 = 1, 'a', 'b') FROM RDB$DATABASE",
+      "SELECT SUBSTRING(name FROM 1 FOR 3) FROM orders OFFSET 5 ROWS FETCH FIRST 10 ROWS ONLY"
+    ],
+    "broken": [
+      "SELECT a FROM",
+      "SELECT a b c FROM orders",
+      "SELECT * FROM orders WHERE (id = 1",
+      "SELECT * FROM orders GROUP id"
+    ],
+    "changes": [
+      "INSERT INTO orders (id) VALUES (1)",
+      "UPDATE orders SET status = 'x' WHERE id = 1",
+      "DELETE FROM orders",
+      "DROP TABLE orders",
+      "CREATE TABLE copies (id INTEGER)",
+      "UPDATE OR INSERT INTO orders (id) VALUES (1)",
+      "EXECUTE PROCEDURE clean_up",
+      "DELETE FROM orders RETURNING id"
+    ]
   }
 }
