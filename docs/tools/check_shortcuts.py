@@ -15,7 +15,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 APP = ROOT / "src" / "app.rs"
-DATA = ROOT / "doc" / "data" / "shortcuts.yml"
+DATA = ROOT / "docs" / "data" / "shortcuts.yml"
 
 CALL = re.compile(r'set_accels_for_action\(\s*"app\.([a-z0-9-]+)"\s*,\s*&\[\s*"([^"]+)"\s*\]\s*\)')
 

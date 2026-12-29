@@ -11,7 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 
-spec = importlib.util.spec_from_file_location("shortcuts_hook", ROOT / "doc" / "hooks" / "shortcuts.py")
+spec = importlib.util.spec_from_file_location("shortcuts_hook", ROOT / "docs" / "hooks" / "shortcuts.py")
 hook = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(hook)
 
