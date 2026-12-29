@@ -3,6 +3,7 @@ use relm4::gtk::glib;
 use relm4::gtk::prelude::*;
 
 use crate::state::{PromptDateDefaultKind, PromptDateTimeConfig};
+use crate::ui::date_picker;
 
 use super::date::{format_date, parse_date_with_format, validate_date_format};
 use super::time::{
@@ -225,9 +226,6 @@ impl DateTimePromptConfigWidgets {
     /// Installs a GTK calendar popover on the date selector button.
     fn install_calendar_popover(&self) {
         let calendar = gtk::Calendar::new();
-        if let Ok(today) = glib::DateTime::now_local() {
-            calendar.select_day(&today);
-        }
         let popover = gtk::Popover::builder()
             .autohide(true)
             .has_arrow(true)
@@ -237,7 +235,14 @@ impl DateTimePromptConfigWidgets {
 
         {
             let popover = popover.clone();
+            let calendar = calendar.clone();
+            let entry = self.default_date_entry.clone();
+            let format_entry = self.date_time_format_entry.clone();
             self.calendar_button.connect_clicked(move |_| {
+                let date = split_date_time_format(format_entry.text().trim())
+                    .and_then(|parts| parse_date_with_format(entry.text().trim(), &parts.date_format))
+                    .ok();
+                date_picker::show_date(&calendar, date.map(|date| (date.year, date.month, date.day)));
                 popover.popup();
             });
         }
@@ -245,7 +250,7 @@ impl DateTimePromptConfigWidgets {
             let default_date_entry = self.default_date_entry.clone();
             let date_time_format_entry = self.date_time_format_entry.clone();
             let popover = popover.clone();
-            calendar.connect_day_selected(move |calendar| {
+            date_picker::connect_day_chosen(&calendar, move |calendar| {
                 let Ok(parts) = split_date_time_format(date_time_format_entry.text().trim()) else {
                     return;
                 };
@@ -325,10 +330,6 @@ impl DateTimePromptConfigWidgets {
                     &second_spin,
                     &am_pm_selector,
                 );
-                hour_spin.set_range(
-                    if uses_twelve_hour_time { 1.0 } else { 0.0 },
-                    if uses_twelve_hour_time { 12.0 } else { 23.0 },
-                );
                 am_pm_group.set_visible(uses_twelve_hour_time);
                 popover.popup();
             });
@@ -404,19 +405,23 @@ fn sync_time_controls_from_entry(
 ) {
     let parsed = optional_trimmed_text(&default_time_entry.text())
         .and_then(|value| parse_time_with_format(&value, time_format, uses_twelve_hour_time).ok())
-        .unwrap_or_else(current_time);
+        .unwrap_or_else(|| current_time(uses_twelve_hour_time));
+    hour_spin.set_range(
+        if uses_twelve_hour_time { 1.0 } else { 0.0 },
+        if uses_twelve_hour_time { 12.0 } else { 23.0 },
+    );
     hour_spin.set_value(parsed.hour as f64);
     minute_spin.set_value(parsed.minute as f64);
     second_spin.set_value(parsed.second as f64);
     am_pm_selector.set_active_id(Some(if parsed.is_pm { "pm" } else { "am" }));
 }
 
-/// Returns the current local time projected into selector fields.
-fn current_time() -> SelectedTime {
+/// Returns the current local time projected into selector fields, for a clock of 12 or 24 hours.
+fn current_time(twelve_hours: bool) -> SelectedTime {
     if let Ok(now) = glib::DateTime::now_local() {
         let hour = now.hour();
         return SelectedTime {
-            hour,
+            hour: crate::ui::date_picker::clock_hour(hour, twelve_hours),
             minute: now.minute(),
             second: now.second(),
             is_pm: hour >= 12,

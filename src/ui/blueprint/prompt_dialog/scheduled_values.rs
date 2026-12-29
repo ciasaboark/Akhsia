@@ -120,7 +120,7 @@ pub(crate) fn validate_value(prompt: &ReportPrompt, value: &str) -> Result<(), S
                 return Err("Number is outside the allowed range.".into());
             }
         }
-        PromptDataType::Date(config) => date::parse_date_with_format(value, &config.date_format)?,
+        PromptDataType::Date(config) => date::parse_date_with_format(value, &config.date_format).map(|_| ())?,
         PromptDataType::Time(config) => {
             time::parse_time_with_format(value, &config.time_format)?;
         }

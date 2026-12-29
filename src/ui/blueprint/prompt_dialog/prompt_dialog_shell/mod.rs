@@ -465,10 +465,14 @@ impl AkhPromptDialogShell {
             let (scroll, adjustment) = (scroll.clone(), adjustment.clone());
             move |_| scroll(&adjustment)
         });
-        // The height of the list changes while it is being laid out, so the scrolling waits until that is done.
+        // The height of the list changes while it is being laid out, so the scrolling waits until that is done. It goes
+        // before drawing and other work, which could otherwise hold it up for as long as the app is busy.
         adjustment.connect_upper_notify(move |adjustment| {
             let (scroll, adjustment) = (scroll.clone(), adjustment.clone());
-            glib::idle_add_local_once(move || scroll(&adjustment));
+            glib::idle_add_local_full(glib::Priority::DEFAULT, move || {
+                scroll(&adjustment);
+                glib::ControlFlow::Break
+            });
         });
     }
 

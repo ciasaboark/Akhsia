@@ -4,7 +4,7 @@
 //! popover, and reports its raw text value plus validity back to the prompt
 //! shell.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use relm4::gtk::{self, TemplateChild, glib, prelude::*, subclass::prelude::*};
@@ -70,6 +70,8 @@ impl AkhTimePromptInputContent {
 pub(crate) struct AkhTimePromptInput {
     content: AkhTimePromptInputContent,
     time_format: String,
+    /// The last time that the box held, for the picker to start on.
+    last_time: Rc<Cell<Option<SelectedTime>>>,
     value_changed_callbacks: Rc<RefCell<Vec<Box<dyn Fn(String)>>>>,
     validity_changed_callbacks: Rc<RefCell<Vec<Box<dyn Fn(bool)>>>>,
     content_changed_callbacks: Rc<RefCell<Vec<Box<dyn Fn()>>>>,
@@ -82,6 +84,7 @@ impl AkhTimePromptInput {
         let input = Self {
             content,
             time_format: config.time_format.clone(),
+            last_time: Rc::default(),
             value_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
             validity_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
             content_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
@@ -112,6 +115,7 @@ impl AkhTimePromptInput {
         let input = Self {
             content,
             time_format: config.time_format.clone(),
+            last_time: Rc::default(),
             value_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
             validity_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
             content_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
@@ -234,6 +238,9 @@ impl AkhTimePromptInput {
 
     /// Keeps the inline error label aligned with the current validation state.
     fn sync_validation_feedback(&self) {
+        if let Ok(time) = parse_time_with_format(self.raw_value().trim(), &self.time_format) {
+            self.last_time.set(Some(time));
+        }
         let message = self.validation_message();
         self.content
             .imp()
@@ -315,7 +322,7 @@ impl AkhTimePromptInput {
         popover.set_parent(&*self.content().imp().time_popover_button);
 
         {
-            let entry = self.content().imp().prompt_value_entry.clone();
+            let last_time = self.last_time.clone();
             let time_format = self.time_format();
             let hour_spin = hour_spin.clone();
             let minute_spin = minute_spin.clone();
@@ -328,19 +335,15 @@ impl AkhTimePromptInput {
                 .time_popover_button
                 .connect_clicked(move |_| {
                     let uses_twelve_hour_time = time_format_uses_12_hour(&time_format);
-                    sync_time_controls_from_entry(
-                        &entry,
-                        &time_format,
-                        uses_twelve_hour_time,
-                        &hour_spin,
-                        &minute_spin,
-                        &second_spin,
-                        &am_pm_selector,
-                    );
+                    let time = last_time.get().unwrap_or_else(|| current_time(uses_twelve_hour_time));
                     hour_spin.set_range(
                         if uses_twelve_hour_time { 1.0 } else { 0.0 },
                         if uses_twelve_hour_time { 12.0 } else { 23.0 },
                     );
+                    hour_spin.set_value(f64::from(time.hour));
+                    minute_spin.set_value(f64::from(time.minute));
+                    second_spin.set_value(f64::from(time.second));
+                    am_pm_selector.set_active_id(Some(if time.is_pm { "pm" } else { "am" }));
                     am_pm_group.set_visible(uses_twelve_hour_time);
                     popover.popup();
                 });
@@ -408,12 +411,12 @@ pub(super) struct SelectedTime {
     pub(super) is_pm: bool,
 }
 
-/// Returns the current local time projected into selector fields.
-pub(super) fn current_time() -> SelectedTime {
+/// Returns the current local time projected into selector fields, for a clock of 12 or 24 hours.
+pub(super) fn current_time(twelve_hours: bool) -> SelectedTime {
     if let Ok(now) = glib::DateTime::now_local() {
         let hour = now.hour();
         return SelectedTime {
-            hour,
+            hour: crate::ui::date_picker::clock_hour(hour, twelve_hours),
             minute: now.minute(),
             second: now.second(),
             is_pm: hour >= 12,
@@ -591,7 +594,7 @@ fn parse_time_tokens(
             })
             .flatten(),
         TimeToken::Hour12(length) | TimeToken::Hour24(length) => {
-            parse_time_field(value, value_index, *length).and_then(|(hour, next)| {
+            parse_time_field(value, value_index, *length).into_iter().find_map(|(hour, next)| {
                 parse_time_tokens(
                     tokens,
                     value,
@@ -602,7 +605,7 @@ fn parse_time_tokens(
             })
         }
         TimeToken::Minute(length) => {
-            parse_time_field(value, value_index, *length).and_then(|(minute, next)| {
+            parse_time_field(value, value_index, *length).into_iter().find_map(|(minute, next)| {
                 parse_time_tokens(
                     tokens,
                     value,
@@ -613,7 +616,7 @@ fn parse_time_tokens(
             })
         }
         TimeToken::Second(length) => {
-            parse_time_field(value, value_index, *length).and_then(|(second, next)| {
+            parse_time_field(value, value_index, *length).into_iter().find_map(|(second, next)| {
                 parse_time_tokens(
                     tokens,
                     value,
@@ -623,8 +626,9 @@ fn parse_time_tokens(
                 )
             })
         }
-        TimeToken::AmPm(length) => {
-            let end = value_index.checked_add(*length)?;
+        TimeToken::AmPm(_) => {
+            // `a` and `aa` differ only in case: both stand for two letters.
+            let end = value_index.checked_add(2)?;
             let slice = value.get(value_index..end)?;
             let is_pm = match slice.to_ascii_lowercase().as_str() {
                 "am" => false,
@@ -642,15 +646,18 @@ fn parse_time_tokens(
     }
 }
 
-/// Parses a numeric time field using one or two characters.
-fn parse_time_field(value: &str, start: usize, length: usize) -> Option<(i32, usize)> {
-    let end = start.checked_add(length)?;
-    let slice = value.get(start..end)?;
-    slice
-        .chars()
-        .all(|character| character.is_ascii_digit())
-        .then(|| slice.parse::<i32>().ok().map(|parsed| (parsed, end)))
-        .flatten()
+/// Reads a number of two digits, or of one or two for a block of one letter, with the position after it.
+fn parse_time_field(value: &str, start: usize, block_length: usize) -> Vec<(i32, usize)> {
+    let lengths: &[usize] = if block_length == 2 { &[2] } else { &[2, 1] };
+    lengths
+        .iter()
+        .filter_map(|length| {
+            let end = start.checked_add(*length)?;
+            let digits = value.get(start..end)?;
+            let number = digits.bytes().all(|byte| byte.is_ascii_digit()).then(|| digits.parse().ok())??;
+            Some((number, end))
+        })
+        .collect()
 }
 
 /// Builds a numeric spinner used by the time selector popover.
@@ -669,28 +676,6 @@ fn build_labeled_field(label: &str, widget: &impl IsA<gtk::Widget>) -> gtk::Box 
     row.append(&label);
     row.append(widget);
     row
-}
-
-/// Updates popover controls from typed text, or falls back to the current local time.
-fn sync_time_controls_from_entry(
-    entry: &gtk::Entry,
-    time_format: &str,
-    uses_twelve_hour_time: bool,
-    hour_spin: &gtk::SpinButton,
-    minute_spin: &gtk::SpinButton,
-    second_spin: &gtk::SpinButton,
-    am_pm_selector: &gtk::ComboBoxText,
-) {
-    let parsed = optional_trimmed_text(&entry.text())
-        .and_then(|value| parse_time_with_format(&value, time_format).ok())
-        .unwrap_or_else(current_time);
-    hour_spin.set_value(parsed.hour as f64);
-    minute_spin.set_value(parsed.minute as f64);
-    second_spin.set_value(parsed.second as f64);
-    am_pm_selector.set_active_id(Some(if parsed.is_pm { "pm" } else { "am" }));
-    if uses_twelve_hour_time && parsed.hour == 0 {
-        hour_spin.set_value(12.0);
-    }
 }
 
 #[cfg(test)]
@@ -742,6 +727,61 @@ mod tests {
     use std::rc::Rc;
 
     use super::*;
+
+    /// Every time that the picker can write is accepted again, for each kind of block.
+    #[test]
+    fn written_times_are_read_back() {
+        for format in ["HH:mm:ss", "H:m:s", "HH:mm", "hh:mm aa", "h:mm a", "h:m:s a"] {
+            let twelve_hours = time_format_uses_12_hour(format);
+            for hour in 0..24 {
+                for minute in [0, 5, 59] {
+                    let time = SelectedTime {
+                        hour: crate::ui::date_picker::clock_hour(hour, twelve_hours),
+                        minute,
+                        second: 0,
+                        is_pm: twelve_hours && hour >= 12,
+                    };
+                    let text = format_time(time, format);
+                    let read = parse_time_with_format(&text, format).unwrap_or_else(|error| panic!("{text}: {error}"));
+                    assert_eq!((read.hour, read.minute, read.is_pm), (time.hour, minute, time.is_pm), "{text}");
+                }
+            }
+        }
+        for (text, format) in [("1:05", "HH:mm"), ("123:05", "H:mm"), ("13:05 pm", "h:mm a"), ("1:05 p", "h:mm a")] {
+            assert!(parse_time_with_format(text, format).is_err(), "{text}");
+        }
+    }
+
+    /// The picker opens on the time that was in the box last, and otherwise on the current time.
+    #[gtk::test]
+    fn the_time_picker_opens_on_the_time_used_last() {
+        let widget = AkhTimePromptInput::from_config(
+            &PromptTimeConfig { default_value: Some("3:20 pm".into()), time_format: "h:mm a".into() },
+            None,
+        );
+        let window = gtk::Window::builder().child(widget.widget()).build();
+        window.present();
+        let button = widget.content().imp().time_popover_button.clone();
+        let opens_on = || {
+            button.emit_clicked();
+            let spins: Vec<gtk::SpinButton> = crate::ui::date_picker::tests::descendants(button.upcast_ref());
+            let am_pm: Vec<gtk::ComboBoxText> = crate::ui::date_picker::tests::descendants(button.upcast_ref());
+            (spins[0].value_as_int(), spins[1].value_as_int(), am_pm[0].active_id().unwrap().to_string())
+        };
+        assert_eq!(opens_on(), (3, 20, String::from("pm")));
+        widget.set_text("11:05 am");
+        assert_eq!(opens_on(), (11, 5, String::from("am")));
+        widget.set_text("");
+        assert_eq!(opens_on(), (11, 5, String::from("am")), "the last time that could be used");
+        window.destroy();
+
+        // Three in the afternoon must not turn into noon on a clock of 12 hours.
+        let now = current_time(true);
+        assert!((1..=12).contains(&now.hour));
+        for format in ["h:mm a", "hh:mm aa"] {
+            assert_eq!(parse_time_with_format(&format_time(now, format), format).map(|time| time.is_pm), Ok(now.is_pm));
+        }
+    }
 
     /// Verifies the time widget defaults to the supplied config value and starts valid.
     #[gtk::test]

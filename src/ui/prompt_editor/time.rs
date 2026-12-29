@@ -173,10 +173,6 @@ impl TimePromptConfigWidgets {
                     &second_spin,
                     &am_pm_selector,
                 );
-                hour_spin.set_range(
-                    if uses_twelve_hour_time { 1.0 } else { 0.0 },
-                    if uses_twelve_hour_time { 12.0 } else { 23.0 },
-                );
                 am_pm_group.set_visible(uses_twelve_hour_time);
                 popover.popup();
             });
@@ -246,19 +242,23 @@ fn sync_time_controls_from_entry(
 ) {
     let parsed = optional_trimmed_text(&default_value_entry.text())
         .and_then(|value| parse_time_with_format(&value, format, uses_twelve_hour_time).ok())
-        .unwrap_or_else(current_time);
+        .unwrap_or_else(|| current_time(uses_twelve_hour_time));
+    hour_spin.set_range(
+        if uses_twelve_hour_time { 1.0 } else { 0.0 },
+        if uses_twelve_hour_time { 12.0 } else { 23.0 },
+    );
     hour_spin.set_value(parsed.hour as f64);
     minute_spin.set_value(parsed.minute as f64);
     second_spin.set_value(parsed.second as f64);
     am_pm_selector.set_active_id(Some(if parsed.is_pm { "pm" } else { "am" }));
 }
 
-/// Returns the current local time projected into selector fields.
-fn current_time() -> SelectedTime {
+/// Returns the current local time projected into selector fields, for a clock of 12 or 24 hours.
+fn current_time(twelve_hours: bool) -> SelectedTime {
     if let Ok(now) = glib::DateTime::now_local() {
         let hour = now.hour();
         return SelectedTime {
-            hour,
+            hour: crate::ui::date_picker::clock_hour(hour, twelve_hours),
             minute: now.minute(),
             second: now.second(),
             is_pm: hour >= 12,
