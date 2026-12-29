@@ -6,7 +6,7 @@ use rusqlite::{Connection, InterruptHandle, OpenFlags, Statement, params_from_it
 use super::ReportExecutionEvent;
 use super::ReportExecutionUpdate;
 use super::{QueryExecutionFailurePolicyV1, QueryParameter};
-use crate::sql_completion::{SqlMetadata, SqlSchemaMetadata, SqlTableMetadata};
+use crate::sql_completion::{SqlMetadata, SqlName, SqlSchemaMetadata, SqlTableMetadata};
 use crate::formatting::DataKind;
 use super::structure::{TableStructure, Wanted};
 use crate::state::{ConnectionProfile, ResultCell, ResultColumn, ResultRow};
@@ -305,7 +305,7 @@ pub(crate) fn inspect_metadata(
                 format!("Unable to inspect SQLite columns for {table_name}: {error}")
             })?;
         let columns = column_statement
-            .query_map([table_name.as_str()], |row| row.get::<_, String>(0))
+            .query_map([table_name.as_str()], |row| row.get::<_, String>(0).map(SqlName::from))
             .map_err(|error| format!("Unable to read SQLite columns for {table_name}: {error}"))?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| {
@@ -313,8 +313,8 @@ pub(crate) fn inspect_metadata(
             })?;
 
         tables.push(SqlTableMetadata {
-            name: table_name,
-            columns,
+            name: table_name.into(),
+            columns: Some(columns),
         });
     }
 
@@ -323,6 +323,7 @@ pub(crate) fn inspect_metadata(
             name: String::from("main"),
             tables,
         }],
+        ..SqlMetadata::default()
     })
 }
 
@@ -598,7 +599,7 @@ mod tests {
         );
         assert!(
             schema.tables.iter().any(|table| table.name == "device_log"
-                && table.columns == ["id", "device_id", "created_at"]),
+                && table.columns.as_deref().unwrap() == ["id", "device_id", "created_at"]),
             "SQLite metadata should include table columns in database order."
         );
         assert!(
@@ -606,7 +607,7 @@ mod tests {
                 .tables
                 .iter()
                 .any(|table| table.name == "active_devices"
-                    && table.columns == ["id", "device_id"]),
+                    && table.columns.as_deref().unwrap() == ["id", "device_id"]),
             "SQLite metadata should include view columns."
         );
 

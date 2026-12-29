@@ -42,9 +42,9 @@ use crate::query_execution::{
 use crate::report_storage::{
     PersistedReportPreview, import_report_with_version, normalize_report_path, save_report,
 };
-use crate::sql_completion::SqlMetadataCache;
+use crate::sql_names::{NamesRequest, SqlNames};
 use crate::state::{
-    AppState, ConnectionProfile, ConnectionRuntimeState, ConnectionType, ExecutionErrorAction,
+    AppState, ConnectionProfile, ConnectionRuntimeState, ExecutionErrorAction,
     ExecutionState, OpenReportState, QueryPart, QueryResult, QueryRunInputs, ReportAssetsV1, ReportAttachmentsV1,
     ReportDefinition, ReportLayout, ReportPrompt, ReportQuery, ReportSelection,
     CopyKind, next_select_all_target, selection_to_clipboard_text,
@@ -56,7 +56,7 @@ use crate::ui::workspace::page_layout::common::runtime::PageLayoutQueryRuntime;
 use crate::ui::workspace::page_layout::renderer::report_preview;
 use crate::ui::{
     EditReportDraft, NewReportDraft, ReportDialogInitialTab, ReportEditorQueryDiffV2, ShellCommand,
-    ShellComponent, ShellInput, ShellOutput, SqlCompletionMetadataProvider, action_state_for_state,
+    ShellComponent, ShellInput, ShellOutput, action_state_for_state,
     blueprint::error_dialog::AkhErrorDialog, show_about_window, show_desktop_integration_prompt,
     show_edit_connection_window, show_edit_query_dialog_at_tab, show_imported_report_dialog,
     show_manage_connections_window, show_new_report_dialog, show_preferences_window,
@@ -72,8 +72,6 @@ const EXECUTION_POLL_INTERVAL_MS: u64 = 16;
 const PROGRESS_SHOWN_EVERY_MS: u64 = 100;
 /// Short delay that lets GTK paint the refresh overlay before query work begins.
 const EXECUTION_START_DELAY_MS: u64 = 250;
-/// Duration that database metadata remains fresh for SQL completion.
-const SQL_METADATA_CACHE_TTL: Duration = Duration::from_secs(2 * 60 * 60);
 /// Amount of effective scroll movement needed before Ctrl-wheel changes zoom.
 
 /// Returns a stable path used when deciding whether a report file is already open.
@@ -327,7 +325,10 @@ pub(crate) struct AppModel {
     preference_store: PreferenceStore,
     /// Follows the size and state of the main window, to remember them.
     window_tracker: Rc<crate::window_state::Tracker>,
-    sql_metadata_cache: Rc<RefCell<SqlMetadataCache>>,
+    /// The names of tables and columns that SQL editors suggest.
+    sql_names: SqlNames,
+    /// Connections that an open SQL editor asked for, whether or not a report uses them.
+    editor_connections: HashSet<String>,
     next_connection_id: Rc<Cell<u64>>,
     next_report_id: u64,
     next_execution_token: u64,
@@ -466,6 +467,8 @@ pub(crate) enum AppInput {
         connection_name: String,
         result: Result<(), String>,
     },
+    /// An SQL editor needs a connection, or none any more, to suggest names.
+    EditorNames(NamesRequest),
     /// Reports that a Save As dialog was dismissed without choosing a path.
     SaveReportAsCanceled,
     /// Clears the active report table selection.
@@ -2192,19 +2195,24 @@ impl SimpleComponent for AppModel {
         let state_window_at_start = state.settings.window.main;
         let state_assistant_placement = state.settings.window.assistant_panel;
         let state_assistant_attach_dir = state.settings.files.last_assistant_attach_dir.clone();
+        let connection_profiles = Rc::new(RefCell::new(loaded_connection_profiles));
+        let connection_manager = ConnectionManager::default();
+        let sql_names = SqlNames::new(connection_profiles.clone(), connection_manager.clone(), {
+            let input_sender = sender.input_sender().clone();
+            move |request| input_sender.emit(AppInput::EditorNames(request))
+        });
         let mut model = AppModel {
             services,
             scheduler_exit_pending: false,
             state,
             shell,
             accelerators,
-            connection_profiles: Rc::new(RefCell::new(loaded_connection_profiles)),
-            connection_manager: ConnectionManager::default(),
+            connection_profiles,
+            connection_manager,
             window_tracker: Rc::new(crate::window_state::Tracker::new(state_window_at_start)),
             preference_store,
-            sql_metadata_cache: Rc::new(RefCell::new(SqlMetadataCache::new(
-                SQL_METADATA_CACHE_TTL,
-            ))),
+            sql_names,
+            editor_connections: HashSet::new(),
             next_connection_id: Rc::new(Cell::new(next_connection_id)),
             next_report_id: 1,
             next_execution_token: 1,
@@ -2338,7 +2346,6 @@ impl SimpleComponent for AppModel {
                 ShellOutput::ReportSelectionChanged(selection) => {
                     self.apply_active_report_selection(selection);
                     self.sync_shell_state();
-                    self.sync_accelerators();
                 }
                 ShellOutput::QueryTabSelected {
                     report_id,
@@ -2568,6 +2575,7 @@ impl SimpleComponent for AppModel {
             } => {
                 self.apply_manual_connection_result(connection_name, result);
             }
+            AppInput::EditorNames(request) => self.handle_editor_names(request, &sender),
             AppInput::SaveReportAsCanceled => {
                 self.pending_save_flow = None;
             }
@@ -2598,7 +2606,6 @@ impl SimpleComponent for AppModel {
                     self.apply_active_report_selection(Vec::new());
                     self.force_active_report_view_rebind();
                     self.sync_shell_state();
-                    self.sync_accelerators();
                 }
             }
             AppInput::SelectAllReportData { with_headers } => {
@@ -2611,7 +2618,6 @@ impl SimpleComponent for AppModel {
                     self.apply_active_report_selection(selection);
                     self.force_active_report_view_rebind();
                     self.sync_shell_state();
-                    self.sync_accelerators();
                 }
             }
             AppInput::PreferenceChanged { key, value } => {
@@ -2694,9 +2700,8 @@ impl AppModel {
         for profile in reconnect_profiles {
             self.connect_profile(profile, sender);
         }
-        self.sql_metadata_cache.borrow_mut().invalidate_all();
+        self.sql_names.forget();
         self.sync_shell_state();
-        self.sync_accelerators();
         saved
     }
 
@@ -2794,7 +2799,7 @@ impl AppModel {
     /// closes or changes connection. Inactive reports and all query-level targets
     /// still count; footer selection alone never owns a database session.
     fn sync_report_connection_usage(&mut self) {
-        let names = open_report_connection_names(&self.state.loaded_reports);
+        let names = self.connection_names_in_use();
         let ids = self
             .state
             .connection_profiles
@@ -2808,35 +2813,33 @@ impl AppModel {
             .retain(|name, _| names.contains(name));
     }
 
-    /// Builds the metadata provider used by SQL editor completion dialogs.
-    fn sql_completion_metadata_provider(&self) -> SqlCompletionMetadataProvider {
-        let connection_profiles = self.connection_profiles.clone();
-        let metadata_cache = self.sql_metadata_cache.clone();
+    /// The connections that may be open: those of open reports, and those that an open SQL editor asked for.
+    fn connection_names_in_use(&self) -> HashSet<String> {
+        let mut names = open_report_connection_names(&self.state.loaded_reports);
+        names.extend(self.editor_connections.iter().cloned());
+        names
+    }
 
-        Rc::new(move |connection_name| {
-            let connection_name = connection_name.filter(|value| !value.trim().is_empty())?;
-            let profile = connection_profiles
-                .borrow()
-                .iter()
-                .find(|profile| profile.name == connection_name)
-                .cloned()?;
-
-            if profile.connection_type != ConnectionType::Sqlite {
-                return None;
+    /// Does what an SQL editor needs to suggest names.
+    fn handle_editor_names(&mut self, request: NamesRequest, sender: &ComponentSender<Self>) {
+        match request {
+            NamesRequest::Connect(name) => {
+                let Some(profile) = self.state.connection_profile_by_name(&name).cloned() else { return };
+                self.editor_connections.insert(name);
+                self.connect_profile(profile, sender);
             }
-
-            match metadata_cache
-                .borrow_mut()
-                .metadata_for_connection(profile.id, || {
-                    crate::query_execution::sqlite::inspect_metadata(&profile)
-                }) {
-                Ok(metadata) => Some(metadata),
-                Err(error) => {
-                    eprintln!("{error}");
-                    None
+            NamesRequest::Lost(name) => {
+                if let Some(state) = self.state.connection_runtime_states.get_mut(&name).filter(|state| state.is_connected()) {
+                    *state = ConnectionRuntimeState::Disconnected;
                 }
+                self.sync_shell_state();
             }
-        })
+            NamesRequest::Closed => {
+                self.editor_connections.clear();
+                self.sync_report_connection_usage();
+                self.sync_shell_state();
+            }
+        }
     }
 
     /// Returns why a report should be treated as unsafe before execution.
@@ -2852,8 +2855,9 @@ impl AppModel {
         }
     }
 
-    /// Pushes the latest application state into the running shell component.
+    /// Pushes the latest application state into the running shell component and the keyboard shortcuts.
     fn sync_shell_state(&self) {
+        self.sql_names.connections_changed(&self.state.connection_runtime_states);
         /*
          * The shell is treated as a pure view over application state. Sending a
          * complete snapshot keeps child components consistent even when several
@@ -2863,6 +2867,7 @@ impl AppModel {
             .sender()
             .send(ShellInput::SyncState(self.state.clone()))
             .expect("shell component should stay alive for the app lifetime");
+        self.sync_accelerators();
     }
 
     /// Synchronizes accelerator enablement with the current application state.
@@ -3047,7 +3052,7 @@ impl AppModel {
                 show_new_report_dialog(
                     &self.shell_root_window(),
                     &connection_profiles,
-                    self.sql_completion_metadata_provider(),
+                    self.sql_names.clone(),
                     format!("Report{}", self.next_report_id),
                     move |draft| {
                         input_sender.emit(AppInput::CreateReport(draft));
@@ -3284,7 +3289,6 @@ impl AppModel {
                 if let Some(active_report) = self.state.active_report_mut() {
                     if active_report.active_schema_name == schema_name {
                         self.sync_shell_state();
-                        self.sync_accelerators();
                         return;
                     }
                     active_report.active_schema_name = schema_name;
@@ -3390,7 +3394,7 @@ impl AppModel {
         show_edit_query_dialog_at_tab(
             &self.shell_root_window(),
             &connection_profiles,
-            self.sql_completion_metadata_provider(),
+            self.sql_names.clone(),
             EditReportDraft {
                 title: active_report.report.title.clone(),
                 description: active_report.report.description.clone(),
@@ -3455,9 +3459,7 @@ impl AppModel {
         sender: &ComponentSender<Self>,
     ) {
         self.sync_report_connection_usage();
-        if !open_report_connection_names(&self.state.loaded_reports)
-            .contains(&connection_profile.name)
-        {
+        if !self.connection_names_in_use().contains(&connection_profile.name) {
             return;
         }
         let connection_name = connection_profile.name.clone();
@@ -3499,11 +3501,10 @@ impl AppModel {
         connection_name: String,
         result: Result<(), String>,
     ) {
-        if !open_report_connection_names(&self.state.loaded_reports).contains(&connection_name) {
+        if !self.connection_names_in_use().contains(&connection_name) {
             // A connect response can arrive after its last report has closed.
             self.sync_report_connection_usage();
             self.sync_shell_state();
-            self.sync_accelerators();
             return;
         }
         let runtime_state = match result {
@@ -3514,7 +3515,6 @@ impl AppModel {
             .connection_runtime_states
             .insert(connection_name, runtime_state);
         self.sync_shell_state();
-        self.sync_accelerators();
     }
 
     /// Resolves a saved schema name against the currently available connection schemas.
@@ -3630,7 +3630,6 @@ impl AppModel {
             .map(|query_state| query_state.selection.clone())
             .unwrap_or_default();
         self.sync_shell_state();
-        self.sync_accelerators();
     }
 
     /// Creates a new in-memory report and makes it the active workspace window.
@@ -3686,7 +3685,6 @@ impl AppModel {
         self.state.selected_report_elements.clear();
         self.sync_report_connection_usage();
         self.sync_shell_state();
-        self.sync_accelerators();
         self.start_report_execution(report_id, RunScope::All, sender);
     }
 
@@ -3711,7 +3709,7 @@ impl AppModel {
         show_imported_report_dialog(
             &self.shell_root_window(),
             &connection_profiles,
-            self.sql_completion_metadata_provider(),
+            self.sql_names.clone(),
             title,
             pending_import.draft.description,
             pending_import.draft.sql,
@@ -3818,7 +3816,6 @@ impl AppModel {
         }
 
         self.sync_shell_state();
-        self.sync_accelerators();
         self.start_report_execution(report_id, RunScope::Needed, sender);
     }
 
@@ -3955,7 +3952,6 @@ impl AppModel {
         }
 
         self.sync_shell_state();
-        self.sync_accelerators();
     }
 
     /// Opens one persisted report file and loads it into application state.
@@ -3998,7 +3994,6 @@ impl AppModel {
         self.state.show_report(report_id);
         self.state.selected_report_elements.clear();
         self.sync_shell_state();
-        self.sync_accelerators();
         true
     }
 
@@ -4070,8 +4065,6 @@ impl AppModel {
 
         if should_run_initial_query {
             self.start_report_execution(report_id, RunScope::All, sender);
-        } else {
-            self.sync_accelerators();
         }
     }
 
@@ -4466,7 +4459,6 @@ impl AppModel {
         self.state.selected_report_elements.clear();
         self.sync_report_connection_usage();
         self.sync_shell_state();
-        self.sync_accelerators();
     }
 
     /// Stores undo/redo availability reported by the active report view.
@@ -4492,7 +4484,6 @@ impl AppModel {
             report.set_view_history_dirty(is_dirty);
         }
         self.sync_shell_state();
-        self.sync_accelerators();
     }
 
     /// Activates the next open report in window order for the Ctrl+Tab shortcut.
@@ -4560,7 +4551,6 @@ impl AppModel {
 
         self.remember_file_dialog_parent("files.last_save_report_dir", &remembered_path);
         self.sync_shell_state();
-        self.sync_accelerators();
         Ok(())
     }
 
@@ -4652,7 +4642,6 @@ impl AppModel {
                 duration_ms: 0,
             };
             self.sync_shell_state();
-            self.sync_accelerators();
             return;
         }
 
@@ -4663,14 +4652,12 @@ impl AppModel {
         if let Some(blocker) = self.prompt_execution_blocker(report_index) {
             self.show_prompt_execution_error(report_index, blocker);
             self.sync_shell_state();
-            self.sync_accelerators();
             return;
         }
 
         if let Some(query_name) = self.schema_execution_blocker(report_index) {
             self.show_schema_execution_error(report_index, &query_name);
             self.sync_shell_state();
-            self.sync_accelerators();
             return;
         }
 
@@ -4810,7 +4797,6 @@ impl AppModel {
         self.state.loaded_reports[report_index].query_execution_batch_state =
             Some(batch_view_model);
         self.sync_shell_state();
-        self.sync_accelerators();
 
         self.enqueue_next_report_query_execution(report_id, execution_token, sender);
     }
@@ -4888,7 +4874,6 @@ impl AppModel {
                 String::from("The selected connection no longer exists."),
             );
             self.sync_shell_state();
-            self.sync_accelerators();
             return false;
         };
 
@@ -4925,7 +4910,6 @@ impl AppModel {
             ConnectionRuntimeState::Connecting,
         );
         self.sync_shell_state();
-        self.sync_accelerators();
 
         let input_sender = sender.input_sender().clone();
         let connection_manager = self.connection_manager.clone();
@@ -5421,7 +5405,6 @@ impl AppModel {
             return;
         }
         self.sync_shell_state();
-        self.sync_accelerators();
     }
 
     /// Shows how far the running queries are, together with whatever else arrives shortly after.

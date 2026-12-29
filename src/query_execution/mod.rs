@@ -19,7 +19,7 @@ pub(crate) use batch::{
     QueryExecutionConnectionSectionV1, QueryExecutionConnectionStatusV1, QueryExecutionQueryRowV1,
     QueryExecutionQueryStatusV1, truncate_connection_and_query_label,
 };
-pub(crate) use connection_manager::ConnectionManager;
+pub(crate) use connection_manager::{ConnectionManager, NamesError};
 pub(crate) use connection_test::test_connection;
 pub(crate) use parameters::{
     ExecutableQuery, QueryParameter, build_executable_query, build_executable_query_for_query,

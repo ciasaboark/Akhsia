@@ -1,0 +1,12 @@
+{
+  "name": "Azure SQL Database",
+  "extends": "Microsoft SQL Server",
+  "documentation": ["https://learn.microsoft.com/en-us/sql/t-sql/functions/functions?view=azuresqldb-current"],
+  "drivers": ["sql server", "msodbcsql", "sqlncli", "freetds", "tdsodbc", "sqlsrv"],
+  "servers": ["database.windows.net", "database.fabric.microsoft.com"],
+  "without": ["HAS_DBACCESS", "OPENDATASOURCE", "OPENROWSET", "SUSER_ID", "SUSER_NAME", "SYSTEM_USER"],
+  "functions": [
+    {"name": "BASE64_DECODE"},
+    {"name": "BASE64_ENCODE"}
+  ]
+}

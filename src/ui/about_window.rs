@@ -70,26 +70,32 @@ struct BundledFontCredit {
 
 include!(env!("AKHSIA_FONT_CREDITS_RS"));
 
-/// An icon taken from elsewhere, as recorded in `resources/icons/third-party`.
-struct IconCredit {
+/// Something taken from elsewhere: an icon, as recorded in `resources/icons/third-party`, or data.
+struct AssetCredit {
     name: &'static str,
     file: &'static str,
     source: &'static str,
     license_text: &'static str,
 }
 
-const ICON_CREDITS: [IconCredit; 2] = [
-    IconCredit {
+const ASSET_CREDITS: [AssetCredit; 3] = [
+    AssetCredit {
         name: "Icon sparkles-2, Tabler Icons",
         file: "ai-sparkles-symbolic.svg",
         source: "https://github.com/tabler/tabler-icons/blob/main/icons/filled/sparkles-2.svg",
         license_text: include_str!("../../resources/icons/third-party/tabler-icons/LICENSE"),
     },
-    IconCredit {
+    AssetCredit {
         name: "Icon send, Tabler Icons",
         file: "ai-send-symbolic.svg",
         source: "https://github.com/tabler/tabler-icons/blob/main/icons/filled/send.svg",
         license_text: include_str!("../../resources/icons/third-party/tabler-icons/LICENSE"),
+    },
+    AssetCredit {
+        name: "Names of SQL functions, sql-formatter",
+        file: "src/sql_dialects",
+        source: "https://github.com/sql-formatter-org/sql-formatter",
+        license_text: include_str!("../sql_dialects/LICENSE-sql-formatter"),
     },
 ];
 
@@ -398,7 +404,7 @@ fn build_credits_page() -> gtk::ScrolledWindow {
     scrolled_page(&content)
 }
 
-/// Builds the Assets child page: the bundled fonts, from metadata generated at build time, and the icons.
+/// Builds the Assets child page: the bundled fonts, from metadata generated at build time, the icons and data.
 fn build_assets_page() -> gtk::ScrolledWindow {
     let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
     content.add_css_class("about-child-page");
@@ -408,7 +414,7 @@ fn build_assets_page() -> gtk::ScrolledWindow {
     content.set_margin_end(12);
 
     let mut assets = load_font_credits();
-    assets.extend(load_icon_credits());
+    assets.extend(load_asset_credits());
     let open_expander = Rc::new(RefCell::new(None::<gtk::Expander>));
     for asset in assets {
         content.append(&build_font_card(asset, open_expander.clone()));
@@ -593,15 +599,15 @@ fn load_font_credits() -> Vec<FontCredit> {
         .collect()
 }
 
-fn load_icon_credits() -> Vec<FontCredit> {
-    ICON_CREDITS
+fn load_asset_credits() -> Vec<FontCredit> {
+    ASSET_CREDITS
         .iter()
-        .map(|icon| FontCredit {
-            name: icon.name.to_string(),
-            files: vec![icon.file.to_string()],
+        .map(|asset| FontCredit {
+            name: asset.name.to_string(),
+            files: vec![asset.file.to_string()],
             license_texts: vec![CreditLicenseText {
                 name: String::from("LICENSE"),
-                text: format!("{}\n\n{}", icon.source, icon.license_text),
+                text: format!("{}\n\n{}", asset.source, asset.license_text),
             }],
         })
         .collect()

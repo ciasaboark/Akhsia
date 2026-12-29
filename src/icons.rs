@@ -42,6 +42,15 @@ pub(crate) const AI_ICON_NAME: &str = "ai-sparkles-symbolic";
 /// A window with a prompt arrow and a speech tail: shows a report's prompt.
 pub(crate) const PROMPT_ICON_NAME: &str = "prompt-symbolic";
 
+/// The same window with a plus that cuts into it: puts a prompt into a query. Drawn for [`EDITOR_ICON_SIZE`].
+pub(crate) const PROMPT_INSERT_ICON_NAME: &str = "prompt-insert-symbolic";
+
+/// Angle brackets in a square: lays out the SQL of a query. Drawn for [`EDITOR_ICON_SIZE`].
+pub(crate) const FORMAT_SQL_ICON_NAME: &str = "format-sql-symbolic";
+
+/// The size at which the edges of the SQL editor's icons are on whole pixels.
+pub(crate) const EDITOR_ICON_SIZE: i32 = 24;
+
 /// Name of the application icon bundled at several sizes under `icons/<size>/apps/`.
 const APP_ICON_NAME: &str = "com.akhsia.desktop";
 
@@ -50,10 +59,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_prompt_icon_is_bundled() {
+    fn the_prompt_and_editor_icons_are_bundled() {
         let resource = gio::Resource::from_data(&glib::Bytes::from_static(ICON_RESOURCE)).unwrap();
-        let path = format!("{ICON_RESOURCE_PATH}/scalable/actions/{PROMPT_ICON_NAME}.svg");
-        let svg = resource.lookup_data(&path, gio::ResourceLookupFlags::NONE).unwrap();
-        assert!(std::str::from_utf8(&svg).unwrap().contains(r#"viewBox="0 0 16 16""#));
+        for (name, size) in [(PROMPT_ICON_NAME, 16), (PROMPT_INSERT_ICON_NAME, EDITOR_ICON_SIZE), (FORMAT_SQL_ICON_NAME, EDITOR_ICON_SIZE)] {
+            let path = format!("{ICON_RESOURCE_PATH}/scalable/actions/{name}.svg");
+            let svg = resource.lookup_data(&path, gio::ResourceLookupFlags::NONE).unwrap();
+            assert!(std::str::from_utf8(&svg).unwrap().contains(&format!(r#"viewBox="0 0 {size} {size}""#)), "{name}");
+        }
     }
 }
