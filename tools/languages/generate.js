@@ -75,7 +75,8 @@ function forms(data, key) {
     const regex = key === 'monthsShort' ? DAY : given.isFormat || (key === 'months' ? DAY : null);
     return { usual: given.standalone, when: [{ like: source(regex), names: given.format }] };
   }
-  if (id === 'el') when = [['D.*MMMM', 'D MMMM']];
+  // A D before the first MMMM.
+  if (id === 'el') when = [['^(?:M{0,3}[^M])*?M{0,3}D', 'D MMMM']];
   else if (id === 'pl') when = [['D MMMM', 'D MMMM']];
   else if (id === 'uk') when = [['(\\[[ВвУу]\\]) ?dddd', '[в] dddd'], ['\\[?(?:минулої|наступної)? ?\\] ?dddd', '[x] dddd']];
   else if (key === 'monthsShort' && /-MMM-/.test(String(given))) when = [['-MMM-', '-MMM-']];

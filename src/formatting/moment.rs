@@ -176,7 +176,8 @@ pub(crate) fn token_example(token: &str) -> String {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Piece {
-    Literal(String),
+    /// Text that is written as it is, and how the pattern has it, such as `[at]`.
+    Literal { text: String, source: String },
     Token(&'static str),
 }
 
@@ -209,7 +210,7 @@ impl MomentPattern {
     pub(crate) fn format_in(&self, parts: &DateTimeParts, language: Option<&Language>) -> Option<String> {
         let whole = self.expanded(language);
         // Some languages write a name differently next to a day.
-        let text = if language.is_some() { whole.text() } else { String::new() };
+        let text = if language.is_some() { whole.source() } else { String::new() };
         whole.pieces.iter().map(|piece| piece.write(parts, language, &text)).collect()
     }
 
@@ -253,7 +254,18 @@ impl MomentPattern {
             .iter()
             .map(|piece| match piece {
                 Piece::Token(token) => (*token).to_string(),
-                Piece::Literal(text) => literal_text(text),
+                Piece::Literal { text, .. } => literal_text(text),
+            })
+            .collect()
+    }
+
+    /// The pattern as it was typed. The form of a name can depend on whether the text next to it is in brackets.
+    fn source(&self) -> String {
+        self.pieces
+            .iter()
+            .map(|piece| match piece {
+                Piece::Token(token) => *token,
+                Piece::Literal { source, .. } => source,
             })
             .collect()
     }
@@ -263,7 +275,7 @@ impl Piece {
     /// `pattern` is the whole pattern that this is a piece of.
     fn write(&self, parts: &DateTimeParts, language: Option<&Language>, pattern: &str) -> Option<String> {
         match self {
-            Self::Literal(text) => Some(text.clone()),
+            Self::Literal { text, .. } => Some(text.clone()),
             Self::Token(token) => render_token(token, parts, language, pattern),
         }
     }
@@ -300,15 +312,13 @@ fn expand(token: &'static str, language: Option<&Language>, depth: u8, pieces: &
 
 /// How to write a text in a pattern so that it stays as it is.
 pub(crate) fn literal_text(text: &str) -> String {
-    if !text.contains(|ch: char| ch.is_alphabetic() || ch == '[') {
-        return text.to_string();
-    }
-    // Spaces around the text stay out of the brackets, and a ] means nothing outside of them.
+    // Spaces around the text stay out of the brackets. A [ is in brackets of its own, which it would end otherwise.
     let bracketed = |part: &str| {
         let core = part.trim_matches(' ');
-        if core.is_empty() { part.to_string() } else { part.replacen(core, &format!("[{core}]"), 1) }
+        let needs_brackets = core.contains(|ch: char| ch.is_alphabetic() || ch == ']');
+        if needs_brackets { part.replacen(core, &format!("[{core}]"), 1) } else { part.to_string() }
     };
-    text.split(']').map(bracketed).collect::<Vec<_>>().join("]")
+    text.split('[').map(bracketed).collect::<Vec<_>>().join("[[]")
 }
 
 /// Whether a token writes something else in another language or region.
@@ -331,16 +341,20 @@ pub(crate) fn needs_date(token: &str) -> bool {
 /// Appends the pieces of `pattern`.
 fn compile(pattern: &str, pieces: &mut Vec<Piece>) -> Result<(), String> {
     let mut rest = pattern;
-    let mut literal = String::new();
-    let flush = |literal: &mut String, pieces: &mut Vec<Piece>| {
-        if !literal.is_empty() {
-            pieces.push(Piece::Literal(std::mem::take(literal)));
+    // The text since the last token, and how the pattern has it.
+    let mut literal = (String::new(), String::new());
+    let flush = |(text, source): &mut (String, String), pieces: &mut Vec<Piece>| {
+        if !source.is_empty() {
+            pieces.push(Piece::Literal { text: std::mem::take(text), source: std::mem::take(source) });
         }
     };
     while !rest.is_empty() {
         if let Some(inner) = rest.strip_prefix('[') {
-            let end = inner.find(']').ok_or("a [ has no closing ]")?;
-            literal.push_str(&inner[..end]);
+            // As in Moment.js, the text goes on to the last ] before another [. Only `[[]` has a [ inside.
+            let until_next = &inner[..inner.find('[').unwrap_or(inner.len())];
+            let end = until_next.rfind(']').or_else(|| inner.find(']')).ok_or("a [ has no closing ]")?;
+            literal.0.push_str(&inner[..end]);
+            literal.1.push_str(&rest[..end + 2]);
             rest = &inner[end + 1..];
             continue;
         }
@@ -351,7 +365,8 @@ fn compile(pattern: &str, pieces: &mut Vec<Piece>) -> Result<(), String> {
             continue;
         }
         let ch = rest.chars().next().unwrap_or(' ');
-        literal.push(ch);
+        literal.0.push(ch);
+        literal.1.push(ch);
         rest = &rest[ch.len_utf8()..];
     }
     flush(&mut literal, pieces);
@@ -1074,5 +1089,41 @@ mod tests {
         assert!(MomentPattern::parse("D MMM").unwrap().needs_language());
         assert!(MomentPattern::parse("h:mm A").unwrap().needs_language());
         assert!(!MomentPattern::parse("YYYY-MM-DD[T]HH:mm:ssZ [week] W").unwrap().needs_language());
+    }
+
+    /// Cases in which a comparison with Moment.js found differences.
+    #[test]
+    fn plain_text_and_brackets_are_taken_as_in_moment_js() {
+        let write = |code, pattern: &str| {
+            let parts = parse_temporal("2026-12-29 11:55:00").unwrap();
+            MomentPattern::parse(pattern).unwrap().format_in(&parts, crate::formatting::languages::find(code)).unwrap()
+        };
+        for (code, pattern, text) in [
+            // A name has another form after a day, but not with letters between them that are not in brackets.
+            ("hr", "D MMMM", "29 prosinca"),
+            ("hr", "D [od] MMMM", "29 od prosinca"),
+            ("hr", "DTMMMM", "29Tprosinac"),
+            ("uk", "[у] dddd", "у вівторок"),
+            // In Greek only a day before the first name counts.
+            ("el", "D MMMM", "29 Δεκεμβρίου"),
+            ("el", "MMMM D MMMM", "Δεκέμβριος 29 Δεκέμβριος"),
+            ("en-US", "[]h]", "]h"),
+            ("en-US", "[]h[]", "11"),
+            ("en-US", "[a] h] [b] h", "a] h b 11"),
+            ("en-US", "[[]h[]]", "[11]"),
+        ] {
+            assert_eq!(write(code, pattern), text, "{code} {pattern}");
+        }
+    }
+
+    /// The text of a pattern can be read as a pattern again.
+    #[test]
+    fn literal_text_stays_as_it_is() {
+        let parts = parse_temporal("2026-12-29 11:55:00").unwrap();
+        for text in ["at", " at ", "]", "[", "a]b", "a[b]c", "[YYYY]", "] a [", " - ", "a] ]", "[[", "]["] {
+            let pattern = format!("{}YYYY{}D{}", super::literal_text(text), super::literal_text(text), super::literal_text(text));
+            let written = MomentPattern::parse(&pattern).unwrap().format(&parts).unwrap();
+            assert_eq!(written, format!("{text}2026{text}29{text}"), "{pattern}");
+        }
     }
 }

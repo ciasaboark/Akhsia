@@ -361,7 +361,7 @@ mod tests {
             (Date, "D de M de YY", "D [de] M [de] YY", "5 de 1 de 26"),
             (Date, "Do/M/YYYY", "D[o/]M/YYYY", "5o/1/2026"),
             (Date, "YYYY-MM-DD h", "YYYY-MM-DD [h]", "2026-01-05 h"),
-            (Date, "[YYYY]MM]DD", "[[]YYYY]MM]DD", "[2026]01]05"),
+            (Date, "[YYYY]MM]DD", "[[]YYYY[]]MM[]]DD", "[2026]01]05"),
             (Time, "hh:mm aa", "hh:mm A", "03:04 PM"),
             (Time, "h:mm a", "h:mm a", "3:04 pm"),
             (Time, "HH h", "HH h", "15 3"),

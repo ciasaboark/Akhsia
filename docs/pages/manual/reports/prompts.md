@@ -96,7 +96,7 @@ Below the format is an example: the current date and time as the format writes t
 A date format needs at least one token for a part of the date. The time tokens can be used too, and write midnight.
 
 The same format is used to read a value that you type, so the **Default Value** must match it. Names and AM/PM can be typed in upper or
-lower case. A value that does not match, or a date that does not exist, such as `13/45/2026`, is refused. When a format leaves out the
+lower case, and numbers with a zero in front: `01/05/2026` is used as `1/5/2026` when the format is `M/D/YYYY`. A value that does not match, or a date that does not exist, such as `13/45/2026`, is refused. When a format leaves out the
 year, Akhsia takes a date that you type to be in the current year.
 
 #### Language

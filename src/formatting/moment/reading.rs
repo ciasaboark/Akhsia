@@ -53,18 +53,12 @@ struct Found {
 /// One way to read a token at the start of a text.
 struct Reading {
     length: usize,
-    /// Whether the text was a name, which can be spelled in another way than the pattern writes it.
-    is_name: bool,
     say: Box<dyn Fn(&mut Found) -> bool>,
 }
 
 impl Reading {
     fn new(length: usize, say: impl Fn(&mut Found) -> bool + 'static) -> Self {
-        Self { length, is_name: false, say: Box::new(say) }
-    }
-
-    fn name(length: usize, say: impl Fn(&mut Found) -> bool + 'static) -> Self {
-        Self { length, is_name: true, say: Box::new(say) }
+        Self { length, say: Box::new(say) }
     }
 }
 
@@ -81,7 +75,7 @@ fn agree<T: PartialEq>(slot: &mut Option<T>, value: T) -> bool {
 
 impl MomentPattern {
     /// Reads `text`, which must be the whole of a value written with this pattern in `language`, and returns it with its
-    /// proper spelling: names and AM/PM may be typed in any case, without accents, and in the language of this computer or
+    /// proper spelling, as the pattern writes it: numbers may have a leading zero, and names and AM/PM may be typed in any case, without accents, and in the language of this computer or
     /// English. What the pattern does not say comes from `base` when it is a larger unit than one that it does say, and is
     /// the start of that otherwise.
     pub(crate) fn read(&self, text: &str, base: &DateTimeParts, language: &'static Language) -> Result<(DateTimeParts, String), ReadError> {
@@ -98,7 +92,7 @@ impl MomentPattern {
         let Some(parts) = reader.read(&whole.pieces, text, &found, &mut typed) else {
             return Err(if reader.has_form { ReadError::Value } else { ReadError::Form });
         };
-        let pattern = whole.text();
+        let pattern = whole.source();
         let spelled = whole.pieces.iter().zip(typed).map(|(piece, typed)| typed.or_else(|| piece.write(&parts, Some(language), &pattern)));
         let spelled = spelled.collect::<Option<String>>().ok_or(ReadError::Value)?;
         Ok((parts, spelled))
@@ -114,7 +108,8 @@ struct Reader<'a> {
 }
 
 impl Reader<'_> {
-    /// Reads the rest of a text. `typed` gets the text of each piece, or nothing for a name.
+    /// Reads the rest of a text. `typed` gets the text of a piece that cannot be written again from what was read, and
+    /// nothing for the others.
     fn read(&mut self, pieces: &[Piece], rest: &str, found: &Found, typed: &mut Vec<Option<String>>) -> Option<DateTimeParts> {
         let Some((piece, pieces)) = pieces.split_first() else {
             if !rest.is_empty() {
@@ -125,9 +120,9 @@ impl Reader<'_> {
         };
         let before = typed.len();
         match piece {
-            Piece::Literal(literal) => {
-                let rest = rest.strip_prefix(literal.as_str())?;
-                typed.push(Some(literal.clone()));
+            Piece::Literal { text, .. } => {
+                let rest = rest.strip_prefix(text.as_str())?;
+                typed.push(None);
                 if let Some(parts) = self.read(pieces, rest, found, typed) {
                     return Some(parts);
                 }
@@ -142,7 +137,8 @@ impl Reader<'_> {
                     }
                     let (text, rest) = rest.split_at(reading.length);
                     typed.truncate(before);
-                    typed.push((!reading.is_name).then(|| text.to_string()));
+                    // A moment has no more than milliseconds.
+                    typed.push(token.starts_with("SSSS").then(|| text.to_string()));
                     if let Some(parts) = self.read(pieces, rest, &found, typed) {
                         return Some(parts);
                     }
@@ -167,7 +163,7 @@ impl Reader<'_> {
                 names(language).into_iter().filter_map(|(index, name)| Some((same_text(rest, name)?, index as i64))).collect();
             known.sort_by_key(|(length, _)| std::cmp::Reverse(*length));
             known.dedup();
-            readings.extend(known.into_iter().map(|(length, index)| Reading::name(length, move |found| say(found, index))));
+            readings.extend(known.into_iter().map(|(length, index)| Reading::new(length, move |found| say(found, index))));
         }
         readings
     }
@@ -181,7 +177,7 @@ impl Reader<'_> {
                 .filter_map(|number| Some((same_text(rest, &language.ordinal(token, number))?, i64::from(number))))
                 .collect();
             known.sort_by_key(|(length, _)| std::cmp::Reverse(*length));
-            readings.extend(known.into_iter().map(|(length, number)| Reading::name(length, move |found| say(found, number))));
+            readings.extend(known.into_iter().map(|(length, number)| Reading::new(length, move |found| say(found, number))));
         }
         readings
     }
@@ -194,7 +190,7 @@ impl Reader<'_> {
                 language.halves().into_iter().filter_map(|(word, ranges)| Some((same_text(rest, word)?, ranges))).collect();
             known.sort_by_key(|(length, _)| std::cmp::Reverse(*length));
             readings.extend(
-                known.into_iter().map(|(length, ranges)| Reading::name(length, move |found| agree(&mut found.half, ranges.clone()))),
+                known.into_iter().map(|(length, ranges)| Reading::new(length, move |found| agree(&mut found.half, ranges.clone()))),
             );
         }
         readings
@@ -639,5 +635,20 @@ mod tests {
         let pattern = MomentPattern::parse("MMMM Do, h:mm A").unwrap();
         let (_, spelled) = pattern.read("january 5TH, 3:20 pm", &now(true, true), english()).unwrap();
         assert_eq!(spelled, "January 5th, 3:20 PM");
+    }
+
+    /// The query gets a value as the pattern writes it, however it was typed.
+    #[test]
+    fn numbers_are_written_as_the_pattern_has_them() {
+        for (pattern, typed, spelled) in [
+            ("M/D/YYYY", "01/05/2026", "1/5/2026"),
+            ("H:mm", "09:05", "9:05"),
+            ("h:mm A", "03:20 pm", "3:20 PM"),
+            ("w gggg", "01 2026", "1 2026"),
+            ("HH:mm:ss.SSSSSS", "09:05:01.123456", "09:05:01.123456"),
+        ] {
+            let read = MomentPattern::parse(pattern).unwrap().read(typed, &at("2026-12-29 13:45:06"), english()).unwrap();
+            assert_eq!(read.1, spelled, "{pattern}");
+        }
     }
 }
