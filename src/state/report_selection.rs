@@ -624,7 +624,7 @@ mod tests {
                         ResultCell::value(String::from("b.local")),
                     ],
                 },
-            ],
+            ].into(),
             row_count: 2,
         }
     }
@@ -899,7 +899,7 @@ mod tests {
             rows: vec![
                 ResultRow { values: vec![ResultCell::value("5".into()), ResultCell::value("x".into())] },
                 ResultRow { values: vec![ResultCell::null(), ResultCell::value("y".into())] },
-            ],
+            ].into(),
             row_count: 2,
         };
         let settings = FormatSettings {

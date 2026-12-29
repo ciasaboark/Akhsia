@@ -568,4 +568,67 @@ mod tests {
         // And once the drawing is over the policy is out of force again.
         assert_eq!(redaction::treatment(redaction::Content::BodyCell), redaction::Treatment::Show);
     }
+
+    /// A report with one table of `columns` columns and `rows` rows, and its render plan.
+    fn table_plan(rows: usize, columns: usize) -> (QueryResult, PageRenderPlanV1) {
+        use crate::state::{ResultCell, ResultColumn, ResultRow};
+        let result = QueryResult {
+            columns: (0..columns).map(|column| ResultColumn::new(format!("Column {column}"), None)).collect(),
+            rows: (0..rows)
+                .map(|row| ResultRow { values: (0..columns).map(|column| ResultCell::value(format!("Value {row} {column}"))).collect() })
+                .collect(),
+            row_count: rows,
+        };
+        let report = open_report(ReportLayout::Page, Some(result.clone()));
+        let plan = page_set_plan(&report, None, false).expect("a plan").expect("the plan has pages");
+        (result, plan)
+    }
+
+    #[test]
+    fn the_pages_of_a_plan_share_the_rows_and_the_definition_of_their_table() {
+        use crate::state::PageObjectKindV1;
+        let (result, plan) = table_plan(400, 30);
+        assert!(plan.pages.len() > 10);
+        let shared = plan.query_results_by_query_id.values().next().expect("the plan has the result");
+        assert!(shared.rows.shares_with(&result.rows), "the rows are not copied");
+        let table_of = |page: &PageRenderPageV1| {
+            page.widgets.iter().find(|widget| matches!(&*widget.source, PageObjectKindV1::QueryTable(_))).map(|widget| widget.source.clone())
+        };
+        let first = table_of(&plan.pages[0]).expect("a table");
+        assert!(plan.pages.iter().filter_map(table_of).all(|table| std::sync::Arc::ptr_eq(&table, &first)));
+        // The pages can be counted without making them.
+        let report = open_report(ReportLayout::Page, Some(result.clone())).report;
+        let uuids: Vec<Uuid> = report.queries.iter().map(|query| query.query_uuid).collect();
+        let runtime = PageLayoutQueryRuntime::from_query_results(&[layout_adapter::query_key(uuids[0])], &[Some(&result)]);
+        let layout = report.page_layout.as_ref().expect("a page layout");
+        let sets = layout_adapter::page_sets_from_layout(layout, &[String::from("Orders")], &uuids, &runtime, &report.assets, &report.attachments, None);
+        let count = |objects: &[crate::state::PageObjectV1]| {
+            crate::ui::workspace::page_layout::renderer::render_plan::page_count_of(&sets[0].page.id, objects, |_| Some(&result))
+        };
+        assert_eq!(count(&sets[0].objects), plan.pages.len());
+    }
+
+    #[test]
+    fn an_overview_shows_where_the_text_is_and_the_drawn_page_comes_with_a_copy() {
+        use crate::ui::workspace::page_layout::renderer::cairo_draw::{
+            render_page_bitmap, render_page_thumbnail, render_page_with_overview,
+        };
+        let (_, plan) = table_plan(200, 8);
+        let dark = |bitmap: &crate::ui::workspace::page_layout::renderer::cairo_draw::PageBitmapV1| {
+            // The average darkness of the page, from 0 to 255.
+            let pixels = (0..bitmap.height as usize)
+                .flat_map(|y| bitmap.pixels[y * bitmap.stride..][..bitmap.width as usize * 4].chunks(4));
+            let (sum, count) = pixels.fold((0u64, 0u64), |(sum, count), pixel| (sum + 255 - u64::from(pixel[1]), count + 1));
+            sum as f64 / count as f64
+        };
+        let (page, copy) = render_page_with_overview(&plan, 1, 816.0, Some(96)).expect("a page");
+        let copy = copy.expect("a copy");
+        assert_eq!((page.width, copy.width), (816, 96));
+        assert_eq!(page.pixels, render_page_bitmap(&plan, 1, 816.0).expect("the page alone").pixels);
+        let bars = render_page_thumbnail(&plan, 1, 96.0).expect("an overview");
+        assert_eq!((bars.width, bars.height), (copy.width, copy.height));
+        let (real, bars) = (dark(&copy), dark(&bars));
+        assert!(bars > 1.0 && (bars / real - 1.0).abs() < 0.5, "the bars are {bars:.1} dark, and the page {real:.1}");
+        assert!(render_page_with_overview(&plan, 1, 64.0, Some(96)).expect("a small page").1.is_none());
+    }
 }

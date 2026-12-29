@@ -479,7 +479,7 @@ mod tests {
     fn results_and_the_active_tab_follow_their_query() {
         let mut state = OpenReportState::new(1, report_with_query_count(3), None, None, None, false, HashMap::new());
         for (index, slot) in state.query_states.iter_mut().enumerate() {
-            slot.finish_run(std::sync::Arc::new(crate::state::QueryResult { columns: Vec::new(), rows: Vec::new(), row_count: index }));
+            slot.finish_run(std::sync::Arc::new(crate::state::QueryResult { columns: Vec::new(), rows: Vec::new().into(), row_count: index }));
         }
         let rows = |state: &OpenReportState| -> Vec<Option<usize>> {
             state.query_states.iter().map(|slot| slot.current_result.as_ref().map(|result| result.row_count)).collect()
@@ -503,7 +503,7 @@ mod tests {
     #[test]
     fn a_legacy_query_keeps_its_result_when_it_gets_an_identifier() {
         let mut state = OpenReportState::new(1, report_with_query_count(0), None, None, None, false, HashMap::new());
-        state.query_states[0].current_result = Some(std::sync::Arc::new(crate::state::QueryResult { columns: Vec::new(), rows: Vec::new(), row_count: 7 }));
+        state.query_states[0].current_result = Some(std::sync::Arc::new(crate::state::QueryResult { columns: Vec::new(), rows: Vec::new().into(), row_count: 7 }));
         state.report.queries = state.report.queries_for_storage();
         state.sync_query_states_to_report();
         assert_eq!(state.active_query_result().map(|result| result.row_count), Some(7));

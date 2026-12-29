@@ -1100,7 +1100,7 @@ mod tests {
                     ResultCell::value(String::from("1")),
                     ResultCell::value(String::from("alpha")),
                 ],
-            }],
+            }].into(),
             row_count: 1,
         }
     }
@@ -1624,7 +1624,7 @@ mod tests {
             report.query_states[index].begin_run(inputs);
             report.query_states[index].finish_run(std::sync::Arc::new(crate::state::QueryResult {
                 columns: Vec::new(),
-                rows: Vec::new(),
+                rows: Vec::new().into(),
                 row_count: index,
             }));
         }
@@ -5205,7 +5205,7 @@ impl AppModel {
                     .remove(&result_key)
                     .unwrap_or(QueryResult {
                         columns: Vec::new(),
-                        rows: Vec::new(),
+                        rows: Vec::new().into(),
                         row_count,
                     });
                 // The column types are settled once, here, with the whole result in hand.

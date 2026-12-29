@@ -15,6 +15,7 @@ use relm4::gtk::prelude::*;
 
 use super::super::zoom_bar::{ZoomActions, ZoomBar, ZoomMode};
 use super::WorkspaceInput;
+use super::strips::{Painted, Strips, snapped};
 use super::grid::{fit_column_width, fit_row_height, BASE_HEADER_HEIGHT, BASE_ROW_HEIGHT, GridHit, GridLayout, GridPainter, GridStyle, MAX_ZOOM, MIN_ZOOM, parse_hex_color, style_override};
 use crate::app_settings::{TableMinimapMode, TableTextStylePreference};
 use crate::formatting::FormatSettings;
@@ -399,6 +400,10 @@ struct TableCanvas {
     result: Rc<QueryResult>,
     formats: CellFormats,
     style: GridStyle,
+    /// The parts of the table that are drawn already.
+    strips: RefCell<Strips>,
+    /// Whether strips are being drawn ahead of the scrolling.
+    drawing_ahead: Cell<bool>,
     size_key: u64,
     scroller: gtk::ScrolledWindow,
     /// Gives the scroller its scroll range; nothing is drawn on it, but it takes the input.
@@ -545,6 +550,8 @@ pub(super) fn build(
         result: Rc::new(query_result.clone()),
         formats: cell_formats,
         style,
+        strips: RefCell::new(Strips::default()),
+        drawing_ahead: Cell::new(false),
         size_key,
         scroller: scroller.clone(),
         spacer: spacer.clone(),
@@ -671,8 +678,15 @@ impl TableCanvas {
         (h.value(), v.value(), h.value() + h.page_size(), v.value() + v.page_size())
     }
 
-    fn draw(&self, cr: &gtk::cairo::Context) {
-        let state = self.state.borrow();
+    /// The part of the content in view, with its corner on a whole pixel of the screen.
+    fn view_on_pixels(&self, scale: f64) -> (f64, f64, f64, f64) {
+        let view = self.view_rect();
+        let (left, top) = (snapped(view.0, scale), snapped(view.1, scale));
+        (left, top, left + view.2 - view.0, top + view.3 - view.1)
+    }
+
+    /// The style in the colors of the theme.
+    fn themed_style(&self) -> GridStyle {
         // Colors follow the theme at every paint, so a theme switch shows without a rebuild.
         let mut style = self.style.clone();
         if relm4::adw::StyleManager::default().is_dark() {
@@ -682,30 +696,69 @@ impl TableCanvas {
             style.foreground = (0.12, 0.13, 0.14, 1.0);
             style.background = (1.0, 1.0, 1.0, 1.0);
         }
-        let background = style.background;
-        cr.set_source_rgba(background.0, background.1, background.2, background.3);
-        let _ = cr.paint();
-        // Gray smoothing keeps text free of color fringes at every zoom.
-        if let Ok(mut options) = gtk::cairo::FontOptions::new() {
-            options.set_antialias(gtk::cairo::Antialias::Gray);
-            cr.set_font_options(&options);
-        }
-        let view = self.view_rect();
-        // Nothing is drawn under the scrollbars.
-        cr.rectangle(0.0, 0.0, view.2 - view.0, view.3 - view.1);
-        cr.clip();
-        cr.translate(-view.0, -view.1);
+        style
+    }
+
+    fn painter<'a>(&'a self, state: &'a CanvasState, style: &'a GridStyle) -> GridPainter<'a> {
         GridPainter {
             layout: &state.layout,
             result: &self.result,
             formats: &self.formats,
             selection: &state.selection,
-            style: &style,
+            style,
             freeze_header: state.freeze_header,
             show_row_numbers: state.show_row_numbers,
             alternate_rows: alternate_rows(),
         }
-        .draw(cr, view);
+    }
+
+    /// Goes on with the text once a paint is over: with what that paint left for later, or else ahead of the scrolling.
+    fn draw_later(self: &Rc<Self>, painted: Painted) {
+        let canvas = Rc::downgrade(self);
+        if painted == Painted::WithBars {
+            glib::idle_add_local_once(move || {
+                if let Some(canvas) = canvas.upgrade() {
+                    canvas.paint.queue_draw();
+                }
+            });
+            return;
+        }
+        if self.drawing_ahead.replace(true) {
+            return;
+        }
+        // One strip at a time, after everything else there is to do.
+        glib::idle_add_local_full(glib::Priority::LOW, move || {
+            let Some(canvas) = canvas.upgrade() else { return glib::ControlFlow::Break };
+            let more = canvas.paint.is_mapped() && {
+                let scale = f64::from(canvas.paint.scale_factor().max(1));
+                let (state, style) = (canvas.state.borrow(), canvas.themed_style());
+                canvas.strips.borrow_mut().draw_ahead(&canvas.painter(&state, &style), canvas.view_on_pixels(scale), scale)
+            };
+            if more {
+                return glib::ControlFlow::Continue;
+            }
+            canvas.drawing_ahead.set(false);
+            glib::ControlFlow::Break
+        });
+    }
+
+    fn draw(self: &Rc<Self>, cr: &gtk::cairo::Context) {
+        let state = self.state.borrow();
+        let style = self.themed_style();
+        let background = style.background;
+        cr.set_source_rgba(background.0, background.1, background.2, background.3);
+        let _ = cr.paint();
+        super::grid::use_table_text(cr);
+        let scale = f64::from(self.paint.scale_factor().max(1));
+        let view = self.view_on_pixels(scale);
+        // Nothing is drawn under the scrollbars.
+        cr.rectangle(0.0, 0.0, view.2 - view.0, view.3 - view.1);
+        cr.clip();
+        cr.translate(-view.0, -view.1);
+        let painter = self.painter(&state, &style);
+        let painted = self.strips.borrow_mut().paint(&painter, cr, view, scale);
+        painter.draw_header_band(cr, view);
+        self.draw_later(painted);
         if let Some(band) = state.band.as_ref().filter(|band| band.moved) {
             let (x, y) = (band.start.0.min(band.current.0), band.start.1.min(band.current.1));
             let (width, height) = ((band.start.0 - band.current.0).abs(), (band.start.1 - band.current.1).abs());

@@ -14,7 +14,7 @@ use crate::state::{
     TextFrameObjectV1, TextRenderContextV1, WatermarkObjectV1, length_to_points,
 };
 use crate::ui::workspace::page_layout::common::query_table::{
-    paginate_query_table_columns, paginate_query_table_rows, query_table_total_page_count,
+    paginate_query_table_columns, query_table_row_slice_count, query_table_rows_for_page_slice, query_table_total_page_count,
 };
 use crate::ui::workspace::page_layout::common::watermark::{
     watermark_repeat_step, watermark_tile_positions,
@@ -168,7 +168,7 @@ pub fn render_page_widget_legacy(
     draw_sink: &mut dyn PageRenderDrawSinkV1,
 ) -> Result<(), PageRenderError> {
     // Render based on widget kind using the legacy object types
-    match &widget.source {
+    match &*widget.source {
         crate::state::PageObjectKindV1::Unknown(_) => Ok(()),
         crate::state::PageObjectKindV1::TextFrame(text_frame) => {
             render_legacy_text_frame(text_frame, context, widget, draw_sink);
@@ -383,7 +383,7 @@ fn render_legacy_query_table(
     let page_width = widget.bounds.width.value;
     let page_height = widget.bounds.height.value;
     let column_slices = paginate_query_table_columns(&query_table.table.columns, page_width);
-    let row_slices = paginate_query_table_rows(&query_result.rows, page_height);
+    let row_slice_count = query_table_row_slice_count(query_result.rows.len(), page_height);
     let total_page_count = query_table_total_page_count(
         &query_table.table.columns,
         &query_result.rows,
@@ -395,15 +395,12 @@ fn render_legacy_query_table(
         .min(column_slices.len().saturating_sub(1));
     let row_slice_index = slice_context
         .row_slice_index()
-        .min(row_slices.len().saturating_sub(1));
+        .min(row_slice_count - 1);
     let page_columns = column_slices
         .get(column_slice_index)
         .map(|columns| columns.as_slice())
         .unwrap_or(&[]);
-    let page_rows = row_slices
-        .get(row_slice_index)
-        .map(|rows| rows.as_slice())
-        .unwrap_or(&[]);
+    let page_rows = query_table_rows_for_page_slice(&query_result.rows, page_height, row_slice_index);
 
     let rect = widget.bounds.clone();
 
@@ -621,7 +618,7 @@ page_set_name: String::new(),
                 LengthV1::points(120.0),
             ),
             editable: true,
-            source,
+            source: source.into(),
             page_count: 1,
             page_index: 0,
         }
@@ -690,7 +687,7 @@ page_set_name: String::new(),
                 LengthV1::points(50.0),
             ),
             editable: true,
-            source: crate::state::PageObjectKindV1::TextFrame(Default::default()),
+            source: crate::state::PageObjectKindV1::TextFrame(Default::default()).into(),
             page_count: 1,
             page_index: 0,
         };
@@ -771,7 +768,7 @@ page_set_name: String::new(),
                 text: Some("Test".to_string()),
                 style: Default::default(),
                 repeat: false,
-            }),
+            }).into(),
             page_count: 1,
             page_index: 0,
         };
@@ -917,7 +914,7 @@ page_set_name: String::new(),
                 text: Some("Test".to_string()),
                 style: Default::default(),
                 repeat: false,
-            }),
+            }).into(),
             page_count: 1,
             page_index: 0,
         };
@@ -995,7 +992,7 @@ page_set_name: String::new(),
                 LengthV1::points(50.0),
             ),
             editable: true,
-            source: crate::state::PageObjectKindV1::TextFrame(Default::default()),
+            source: crate::state::PageObjectKindV1::TextFrame(Default::default()).into(),
             page_count: 1,
             page_index: 0,
         };
@@ -1078,7 +1075,7 @@ page_set_name: String::new(),
                 LengthV1::points(50.0),
             ),
             editable: true,
-            source: crate::state::PageObjectKindV1::TextFrame(Default::default()),
+            source: crate::state::PageObjectKindV1::TextFrame(Default::default()).into(),
             page_count: 1,
             page_index: 0,
         };
@@ -1122,7 +1119,7 @@ page_set_name: String::new(),
                 text: Some("Test".to_string()),
                 style: Default::default(),
                 repeat: false,
-            }),
+            }).into(),
             page_count: 1,
             page_index: 0,
         };
@@ -1391,7 +1388,7 @@ page_set_name: None,
                             ResultCell::value("four".to_string()),
                         ],
                     },
-                ],
+                ].into(),
                 row_count: 2,
             },
         );

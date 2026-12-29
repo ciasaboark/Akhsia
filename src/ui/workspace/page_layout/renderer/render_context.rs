@@ -370,7 +370,7 @@ page_set_name: String::new(),
         let mut query_results = HashMap::new();
         let result = QueryResult {
             columns: Vec::new(),
-            rows: Vec::new(),
+            rows: Vec::new().into(),
             row_count: 0,
         };
         query_results.insert("users".to_string(), result);

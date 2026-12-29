@@ -134,7 +134,7 @@ mod tests {
                         ResultCell::value(String::from("bravo,charlie")),
                     ],
                 },
-            ],
+            ].into(),
             row_count: 2,
         }
     }
@@ -166,7 +166,7 @@ mod tests {
     fn a_csv_export_says_which_row_it_is_writing_and_that_it_is_finishing() {
         use crate::export::progress::{ExportEvent, ProgressSink};
         let rows = (1..=250).map(|n| ResultRow { values: vec![ResultCell::value(n.to_string()), ResultCell::value(String::from("x"))] }).collect::<Vec<_>>();
-        let result = QueryResult { columns: vec![ResultColumn::new(String::from("id"), None), ResultColumn::new(String::from("name"), None)], row_count: rows.len(), rows };
+        let result = QueryResult { columns: vec![ResultColumn::new(String::from("id"), None), ResultColumn::new(String::from("name"), None)], row_count: rows.len(), rows: rows.into() };
         let path = std::env::temp_dir().join(format!("akhsia-csv-progress-{}.csv", uuid::Uuid::new_v4()));
         let (sender, receiver) = std::sync::mpsc::channel();
         super::export_query_result_to_csv_with_progress(&path, &result, &CsvExportOptions::default(), &Default::default(), &ProgressSink::new(sender)).unwrap();

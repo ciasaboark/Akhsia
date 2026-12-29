@@ -65,6 +65,11 @@ What has changed in each version of Akhsia.
 - The SQL editor now suggests keywords only where they fit, together with common combinations such as `LEFT JOIN` and `GROUP BY`.
 - The SQL editor now suggests tables before the query has a `FROM`.
 - Added SQL variants for MariaDB, Microsoft SQL Server, Azure SQL Database, Microsoft Fabric, Oracle Database, Apache Spark SQL, Databricks, Apache Hive, Google BigQuery, IBM Db2, IBM Informix, Teradata, SAP HANA, SAP Adaptive Server, Firebird, Microsoft Access and Claris FileMaker. A new query uses the one that matches its connection.
+- The page set view is much faster with long reports. Pages you scroll past quickly no longer hold up the ones you stop at, and adding a page set no longer makes the window wait.
+- Pages in the page set view are now drawn at the exact size they are shown.
+- The page minimap now fills in faster. It outlines each page first, and fades over to the page itself once you have been there.
+- Fixed a bug where the page set view flickered and briefly showed other pages while zooming.
+- Scrolling through a wide or long table is now smoother. When you scroll quickly, bars stand in for the text for a moment.
 
 ## 1.0.2
 

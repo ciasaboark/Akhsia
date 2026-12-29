@@ -310,8 +310,7 @@ pub(crate) fn query_table_page_count_fit(
 
 /// Returns the number of vertical pages a query table needs for the supplied height.
 pub(crate) fn query_table_row_page_count(rows: &[ResultRow], table_height_points: f64) -> usize {
-    let page_count = paginate_query_table_rows(rows, table_height_points).len();
-    page_count.max(1)
+    query_table_row_slice_count(rows.len(), table_height_points)
 }
 
 /// Returns the total number of pages a query table needs for the supplied width and height.
@@ -354,26 +353,15 @@ pub(crate) fn query_table_rows_for_page_slice(
     rows: &[ResultRow],
     table_height_points: f64,
     page_index: usize,
-) -> Vec<&ResultRow> {
-    paginate_query_table_rows(rows, table_height_points)
-        .into_iter()
-        .nth(page_index)
-        .unwrap_or_default()
+) -> &[ResultRow] {
+    let rows_per_page = query_table_rows_per_page(table_height_points);
+    let first = page_index.saturating_mul(rows_per_page).min(rows.len());
+    &rows[first..first.saturating_add(rows_per_page).min(rows.len())]
 }
 
-/// Slices visible query-table rows into the pages they fit on.
-pub(crate) fn paginate_query_table_rows(
-    rows: &[ResultRow],
-    table_height_points: f64,
-) -> Vec<Vec<&ResultRow>> {
-    let rows_per_page = query_table_rows_per_page(table_height_points);
-    if rows.is_empty() {
-        return vec![Vec::new()];
-    }
-
-    rows.chunks(rows_per_page)
-        .map(|chunk| chunk.iter().collect::<Vec<_>>())
-        .collect()
+/// Returns how many vertical page slices the rows take; a table without rows takes one.
+pub(crate) fn query_table_row_slice_count(row_count: usize, table_height_points: f64) -> usize {
+    row_count.div_ceil(query_table_rows_per_page(table_height_points)).max(1)
 }
 
 /// Returns the number of body rows that fit on one query-table page slice.
@@ -443,10 +431,9 @@ pub fn query_table_slice_context_for_page_index<'a>(
     page_index: usize,
 ) -> Option<QueryTableSliceContextV1<'a>> {
     let column_slices = paginate_query_table_columns(columns, table_width_points);
-    let row_slices = paginate_query_table_rows(rows, table_height_points);
 
     let column_slice_count = column_slices.len();
-    let row_slice_count = row_slices.len();
+    let row_slice_count = query_table_row_slice_count(rows.len(), table_height_points);
 
     if column_slice_count == 0 || row_slice_count == 0 {
         return None;
@@ -466,7 +453,7 @@ pub fn query_table_slice_context_for_page_index<'a>(
         row_slice_index,
         row_slice_count,
         columns: column_slices[column_slice_index].clone(),
-        rows: row_slices[row_slice_index].clone(),
+        rows: query_table_rows_for_page_slice(rows, table_height_points, row_slice_index).iter().collect(),
     })
 }
 
@@ -478,8 +465,8 @@ mod tests {
         let height = QUERY_TABLE_HEADER_HEIGHT_POINTS + QUERY_TABLE_FOOTER_HEIGHT_POINTS + 180.0;
         let default_fit = ColumnFit { row_height: QUERY_TABLE_ROW_HEIGHT_POINTS, ..ColumnFit::NONE };
         let tall_fit = ColumnFit { row_height: 36.0, ..ColumnFit::NONE };
-        assert_eq!(paginate_query_table_rows(&rows, default_fit.rows_height(height))[0].len(), 10);
-        assert_eq!(paginate_query_table_rows(&rows, tall_fit.rows_height(height))[0].len(), 5);
+        assert_eq!(query_table_rows_for_page_slice(&rows, default_fit.rows_height(height), 0).len(), 10);
+        assert_eq!(query_table_rows_for_page_slice(&rows, tall_fit.rows_height(height), 0).len(), 5);
     }
 
     use super::*;
@@ -507,14 +494,15 @@ mod tests {
             })
             .collect::<Vec<_>>();
 
-        let pages = paginate_query_table_rows(&rows, 80.0);
-
-        assert!(pages.len() > 1);
-        assert_eq!(
-            pages.iter().map(|page| page.len()).sum::<usize>(),
-            rows.len()
-        );
-        assert_eq!(query_table_row_page_count(&rows, 80.0), pages.len());
+        let count = query_table_row_page_count(&rows, 80.0);
+        assert!(count > 1);
+        // Every row is on one page, in order, and there is nothing after the last page.
+        let paged: Vec<ResultRow> =
+            (0..count).flat_map(|page| query_table_rows_for_page_slice(&rows, 80.0, page).to_vec()).collect();
+        assert_eq!(paged, rows);
+        assert!((0..count).all(|page| !query_table_rows_for_page_slice(&rows, 80.0, page).is_empty()));
+        assert!(query_table_rows_for_page_slice(&rows, 80.0, count).is_empty());
+        assert_eq!(query_table_row_page_count(&[], 80.0), 1, "a table without rows has a page too");
     }
 
     /// Confirms total page counts combine horizontal and vertical pagination.
@@ -1030,7 +1018,7 @@ mod tests {
             columns: vec![crate::state::ResultColumn::new("alpha".to_string(), None)],
             rows: vec![ResultRow {
                 values: vec![ResultCell::value("long body value".to_string())],
-            }],
+            }].into(),
             row_count: 1,
         };
 

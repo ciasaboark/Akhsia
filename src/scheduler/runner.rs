@@ -293,7 +293,7 @@ fn execute_prepared(prepared: PreparedRun, control: RunControl, steps: &mut RunS
         );
         let mut result = QueryResult {
             columns: Vec::new(),
-            rows: Vec::new(),
+            rows: Vec::new().into(),
             row_count: 0,
         };
         loop {

@@ -222,7 +222,7 @@ mod tests {
             &[
                 Some(&QueryResult {
                     columns: vec![ResultColumn::new("amount".to_string(), None)],
-                    rows: Vec::new(),
+                    rows: Vec::new().into(),
                     row_count: 0,
                 }),
                 None,
@@ -257,7 +257,7 @@ mod tests {
                     ResultColumn::new("first".to_string(), None),
                     ResultColumn::new("second".to_string(), None),
                 ],
-                rows: Vec::new(),
+                rows: Vec::new().into(),
                 row_count: 0,
             })],
         );

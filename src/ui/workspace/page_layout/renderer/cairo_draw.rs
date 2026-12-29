@@ -6,6 +6,7 @@
 use std::cell::RefCell;
 use std::io::Write;
 use std::rc::Rc;
+use std::sync::{Mutex, MutexGuard};
 
 use relm4::gtk::cairo;
 use relm4::gtk::pango;
@@ -22,7 +23,7 @@ use crate::state::{
 use crate::ui::workspace::page_layout::common::query_table::{
     MIN_COLUMN_WIDTH_POINTS, MIN_HEADER_HEIGHT_POINTS, MIN_ROW_HEIGHT_POINTS, QUERY_TABLE_FOOTER_HEIGHT_POINTS,
     QUERY_TABLE_ROW_HEIGHT_POINTS, paginate_query_table_columns,
-    paginate_query_table_rows, query_table_rows_for_page_slice,
+    query_table_row_slice_count, query_table_rows_for_page_slice,
 };
 use crate::ui::workspace::page_layout::common::text_layout::{
     PangoTextLayoutSpec, build_pango_text_layout, pango_text_vertical_offset,
@@ -526,6 +527,90 @@ fn make_cell_layout(context: &pango::Context, style: &TextStyleV1, wrap: bool) -
     )
 }
 
+/// Taken in turns by the threads that draw text to images. The library that draws it has one lock for all of its fonts,
+/// taken again for every piece of text, and threads that fight over that one are slower together than one alone.
+static TEXT_DRAWING: Mutex<()> = Mutex::new(());
+
+/// Waits for this thread's turn to draw text to an image. The main thread never waits, and other kinds of output need
+/// no turn.
+fn text_drawing_turn(cr: &cairo::Context) -> Option<MutexGuard<'static, ()>> {
+    (cr.target().type_() == cairo::SurfaceType::Image && !relm4::gtk::is_initialized_main_thread())
+        .then(|| TEXT_DRAWING.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+}
+
+/// The text of a cell, laid out and ready to be drawn. Laying it out is what threads can do at the same time.
+struct PreparedText {
+    layout: pango::Layout,
+    /// The part of the cell the text may be drawn in.
+    rect: PointRect,
+    /// How far below the top of `rect` the text starts.
+    offset: f64,
+    /// Whether some of the text would be outside `rect`.
+    overflows: bool,
+}
+
+impl PreparedText {
+    /// Lays out `text` in `rect` with `layout`, vertically centered.
+    fn new(layout: pango::Layout, text: &str, rect: PointRect, wrap: bool) -> Option<Self> {
+        if text.is_empty() || rect.width <= 0.0 {
+            return None;
+        }
+        layout.set_text(text);
+        // A wrapping layout may use as many lines as fit the cell; otherwise it stays on one line.
+        layout.set_height(if wrap { (rect.height * f64::from(pango::SCALE)) as i32 } else { -1 });
+        layout.set_width(crate::ui::workspace::page_layout::common::text_layout::pango_layout_width_units(rect.width));
+        let (ink, logical) = layout.extents();
+        let points = |units: i32| f64::from(units) / f64::from(pango::SCALE);
+        let offset = pango_text_vertical_offset(rect.height, points(logical.height()));
+        let overflows = points(ink.x()) < 0.0
+            || points(ink.x() + ink.width()) > rect.width
+            || offset + points(ink.y()) < 0.0
+            || offset + points(ink.y() + ink.height()) > rect.height;
+        Some(Self { layout, rect, offset, overflows })
+    }
+
+    /// Draws the text. Only text that needs it is clipped, which costs about as much as drawing it does.
+    fn draw(&self, cr: &cairo::Context, color: Rgba) {
+        let rect = self.rect;
+        if self.overflows {
+            let _ = cr.save();
+            cr.rectangle(rect.x, rect.y, rect.width, rect.height);
+            cr.clip();
+        }
+        set_color(cr, color);
+        cr.move_to(rect.x, rect.y + self.offset);
+        pangocairo::functions::show_layout(cr, &self.layout);
+        if self.overflows {
+            let _ = cr.restore();
+        } else {
+            cr.new_path();
+        }
+    }
+}
+
+/// How wide a character is taken to be in a tiny overview picture, and how high its bar is, as shares of the font size.
+const OVERVIEW_CHARACTER: (f64, f64) = (0.5, 0.55);
+/// How dark the bars in a tiny overview picture are: about as dark as text that small looks.
+const OVERVIEW_OPACITY: f64 = 0.25;
+
+/// Draws a bar about as long as `text` would be, for overview pictures in which text is too small to read. Nothing is
+/// measured, so it takes next to no time.
+fn draw_overview_bar(cr: &cairo::Context, layout: &pango::Layout, text: &str, color: Rgba, rect: PointRect) {
+    let size = layout.font_description().map_or(DEFAULT_TABLE_FONT_SIZE_POINTS, |font| f64::from(font.size()) / f64::from(pango::SCALE));
+    let widest = rect.width / (size * OVERVIEW_CHARACTER.0).max(0.1);
+    let characters = text.chars().take(widest.ceil().max(1.0) as usize).count();
+    let width = (characters as f64 * size * OVERVIEW_CHARACTER.0).min(rect.width);
+    let height = (size * OVERVIEW_CHARACTER.1).min(rect.height);
+    let x = match layout.alignment() {
+        pango::Alignment::Right => rect.x + rect.width - width,
+        pango::Alignment::Center => rect.x + (rect.width - width) / 2.0,
+        _ => rect.x,
+    };
+    set_color(cr, Rgba(color.0, color.1, color.2, color.3 * OVERVIEW_OPACITY));
+    cr.rectangle(x, rect.y + (rect.height - height) / 2.0, width, height);
+    let _ = cr.fill();
+}
+
 /// Draws text with a prepared layout, clipped and vertically centered in a cell.
 ///
 /// A preview that is being drawn under a redaction policy shows a placeholder bar of the same width in place of the
@@ -570,18 +655,11 @@ fn draw_cell_text(
             return;
         }
     }
-    layout.set_text(text);
-    // A wrapping layout may use as many lines as fit the cell; otherwise it stays on one line.
-    layout.set_height(if wrap { (rect.height * f64::from(pango::SCALE)) as i32 } else { -1 });
-    layout.set_width(crate::ui::workspace::page_layout::common::text_layout::pango_layout_width_units(rect.width));
-    let offset = pango_text_vertical_offset(rect.height, layout_height_points(layout));
-    let _ = cr.save();
-    cr.rectangle(rect.x, rect.y, rect.width, rect.height);
-    cr.clip();
-    set_color(cr, color);
-    cr.move_to(rect.x, rect.y + offset);
-    pangocairo::functions::show_layout(cr, layout);
-    let _ = cr.restore();
+    if super::image_processing::drawing_overview() {
+        draw_overview_bar(cr, layout, text, color, rect);
+    } else if let Some(text) = PreparedText::new(layout.clone(), text, rect, wrap) {
+        text.draw(cr, color);
+    }
 }
 
 /// Draws one query-table page slice.
@@ -604,9 +682,7 @@ fn draw_query_table(
     let column_slices = crate::ui::workspace::page_layout::common::query_table::paginate_query_table_columns_fit(columns, rect.width, fit);
     let column_page_count = column_slices.len().max(1);
     let row_page_count = query_result
-        .map(|result| paginate_query_table_rows(&result.rows, fit.rows_height(rect.height)).len())
-        .unwrap_or(1)
-        .max(1);
+        .map_or(1, |result| query_table_row_slice_count(result.rows.len(), fit.rows_height(rect.height)));
     let total_pages = column_page_count.saturating_mul(row_page_count).max(1);
     let page_index = widget.page_index.min(total_pages - 1);
     let column_index = page_index % column_page_count;
@@ -680,40 +756,57 @@ fn draw_query_table(
         })
         .collect();
 
+    let inside = |cell: PointRect| PointRect {
+        x: cell.x + TABLE_CELL_PADDING_POINTS,
+        width: (cell.width - TABLE_CELL_PADDING_POINTS * 2.0).max(1.0),
+        ..cell
+    };
+    let cell_at = |cell_x: f64, row_top: f64, column: &QueryTableColumnV1| PointRect {
+        x: cell_x,
+        y: row_top,
+        width: column.width.max(MIN_COLUMN_WIDTH_POINTS).min(usable_width),
+        height: row_height,
+    };
+    // Text that is drawn as it is is laid out for the whole table first, while other threads may draw, and drawn after.
+    let as_it_is = redaction::treatment(Content::BodyCell) == Treatment::Show && !super::image_processing::drawing_overview();
+    let mut prepared = Vec::new();
+    if as_it_is {
+        prepared.reserve(page_rows.len() * page_columns.len());
+        for (index, row) in page_rows.iter().enumerate() {
+            let row_top = rect.y + header_height + index as f64 * row_height;
+            let mut cell_x = rect.x + fit.fixed / 2.0;
+            for (column, (_, layout, _, visible_index, formatter)) in page_columns.iter().zip(body_columns.iter()) {
+                let cell = cell_at(cell_x, row_top, column);
+                let text = body_cell_text(column, *visible_index, row, formatter);
+                prepared.push(PreparedText::new(layout.copy(), &text, inside(cell), true));
+                cell_x += cell.width + fit.per_column;
+            }
+        }
+    }
+    let mut prepared = prepared.into_iter();
+    let turn = text_drawing_turn(cr);
     let mut row_top = rect.y + header_height;
-    for row in &page_rows {
+    for row in page_rows {
         let mut cell_x = rect.x + fit.fixed / 2.0;
         for (column, (appearance, layout, color, visible_index, formatter)) in
             page_columns.iter().zip(body_columns.iter())
         {
-            let width = column.width.max(MIN_COLUMN_WIDTH_POINTS).min(usable_width);
-            let cell = PointRect {
-                x: cell_x,
-                y: row_top,
-                width,
-                height: row_height,
-            };
+            let cell = cell_at(cell_x, row_top, column);
             fill_rect(cr, cell, appearance.background.as_deref());
-            draw_cell_text(
-                cr,
-                layout,
-                &body_cell_text(column, *visible_index, row, formatter),
-                *color,
-                PointRect {
-                    x: cell.x + TABLE_CELL_PADDING_POINTS,
-                    width: (cell.width - TABLE_CELL_PADDING_POINTS * 2.0).max(1.0),
-                    ..cell
-                },
-                true,
-                Content::BodyCell,
-            );
-            cell_x += width + fit.per_column;
+            if !as_it_is {
+                let text = body_cell_text(column, *visible_index, row, formatter);
+                draw_cell_text(cr, layout, &text, *color, inside(cell), true, Content::BodyCell);
+            } else if let Some(text) = prepared.next().flatten() {
+                text.draw(cr, *color);
+            }
+            cell_x += cell.width + fit.per_column;
         }
         row_top += row_height;
         if let Some(stroke) = &borders.between_rows {
             draw_horizontal_rule(cr, rect.x, table_right, row_top, stroke);
         }
     }
+    drop(turn);
     let table_bottom = row_top;
     if let Some(stroke) = &borders.between_columns {
         let mut edge = rect.x + fit.fixed / 2.0;
@@ -911,7 +1004,7 @@ pub(crate) fn draw_query_table_for_editor(
         kind: PageRenderWidgetKindV1::QueryTable,
         bounds: object.top_left_rect(),
         editable: true,
-        source: PageObjectKindV1::QueryTable(table.clone()),
+        source: std::sync::Arc::new(PageObjectKindV1::QueryTable(table.clone())),
         page_count,
         page_index,
     };
@@ -1037,7 +1130,7 @@ pub(crate) fn draw_page(cr: &cairo::Context, plan: &PageRenderPlanV1, page: &Pag
             }
         }
         let _ = cr.save();
-        match (&widget.kind, &widget.source) {
+        match (&widget.kind, &*widget.source) {
             (PageRenderWidgetKindV1::TextFrame, PageObjectKindV1::TextFrame(frame)) => {
                 draw_text_frame(
                     cr,
@@ -1226,7 +1319,7 @@ pub(crate) fn render_page_rect(
 }
 
 /// Rasterizes one page as a small overview picture `width_px` wide, without applying image
-/// rendering methods, which nobody can see at that size.
+/// rendering methods and with bars in place of the text of tables, which nobody can see at that size.
 pub(crate) fn render_page_thumbnail(
     plan: &PageRenderPlanV1,
     page_index: usize,
@@ -1240,34 +1333,102 @@ pub(crate) fn render_page_thumbnail(
     let scale = width_px / page_width;
     let width = width_px.round().max(1.0) as i32;
     let height = (page_height * scale).round().max(1.0) as i32;
-    render_page_rect_in_mode(plan, page_index, scale, (0, 0, width, height), super::image_processing::ImageRenderMode::Thumbnail)
+    render_page_rect_in_mode(plan, page_index, scale, (0, 0, width, height), super::image_processing::ImageRenderMode::Overview)
+}
+
+/// Rasterizes one page like [`render_page_bitmap`], with a copy of it `overview_px` wide made from the finished pixels.
+pub(crate) fn render_page_with_overview(
+    plan: &PageRenderPlanV1,
+    page_index: usize,
+    width_px: f64,
+    overview_px: Option<u32>,
+) -> Result<(PageBitmapV1, Option<PageBitmapV1>), String> {
+    let page = plan
+        .pages
+        .get(page_index)
+        .ok_or_else(|| format!("page index {page_index} is out of range"))?;
+    let (page_width, page_height) = page_size_points(&page.page_setup);
+    let scale = width_px / page_width;
+    let size = (0, 0, width_px.round().max(1.0) as i32, (page_height * scale).round().max(1.0) as i32);
+    let (surface, incomplete) = draw_page_rect(plan, page_index, scale, size, super::image_processing::bitmap_mode())?;
+    // An overview is for keeps, so one with an unfinished image in it is not made.
+    let overview = overview_px.filter(|_| !incomplete).and_then(|width| shrunk_copy(&surface, width));
+    Ok((bitmap_of(surface, incomplete)?, overview))
+}
+
+/// A copy of a picture that is `width_px` wide. Nothing comes back for a picture that is not wider than that.
+fn shrunk_copy(surface: &cairo::ImageSurface, width_px: u32) -> Option<PageBitmapV1> {
+    let factor = f64::from(width_px) / f64::from(surface.width());
+    if factor >= 1.0 {
+        return None;
+    }
+    let height = (f64::from(surface.height()) * factor).round().max(1.0) as i32;
+    let small = cairo::ImageSurface::create(cairo::Format::ARgb32, width_px as i32, height).ok()?;
+    {
+        let cr = cairo::Context::new(&small).ok()?;
+        cr.scale(factor, f64::from(height) / f64::from(surface.height()));
+        cr.set_source_surface(surface, 0.0, 0.0).ok()?;
+        cr.source().set_filter(cairo::Filter::Good);
+        // The edges are the page's own, not mixed with the nothing around it.
+        cr.source().set_extend(cairo::Extend::Pad);
+        cr.paint().ok()?;
+    }
+    bitmap_of(small, false).ok()
 }
 
 fn render_page_rect_in_mode(
     plan: &PageRenderPlanV1,
     page_index: usize,
     scale: f64,
-    (x, y, width, height): (i32, i32, i32, i32),
+    rect: (i32, i32, i32, i32),
     mode: super::image_processing::ImageRenderMode,
 ) -> Result<PageBitmapV1, String> {
+    let (surface, incomplete) = draw_page_rect(plan, page_index, scale, rect, mode)?;
+    bitmap_of(surface, incomplete)
+}
+
+/// Sets how text is drawn in the picture of a page.
+fn use_picture_text(cr: &cairo::Context) {
+    if let Ok(mut options) = cairo::FontOptions::new() {
+        // Smoothed in grey, all text looks the same wherever it is on the page, and has no color fringes when the
+        // picture is resized.
+        options.set_antialias(cairo::Antialias::Gray);
+        // Rows are rarely on whole pixels. Letters fitted to the pixels would be lower in some rows than in others.
+        options.set_hint_style(cairo::HintStyle::None);
+        cr.set_font_options(&options);
+    }
+}
+
+/// Draws one rectangle of a page, and says whether an image in it was still being processed.
+fn draw_page_rect(
+    plan: &PageRenderPlanV1,
+    page_index: usize,
+    scale: f64,
+    (x, y, width, height): (i32, i32, i32, i32),
+    mode: super::image_processing::ImageRenderMode,
+) -> Result<(cairo::ImageSurface, bool), String> {
     let page = plan
         .pages
         .get(page_index)
         .ok_or_else(|| format!("page index {page_index} is out of range"))?;
     let _mode = super::image_processing::enter_mode(mode);
     let _ = super::image_processing::take_deferred_flag();
-    let (width, height) = (width.max(1), height.max(1));
-    let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, width, height)
+    let surface = cairo::ImageSurface::create(cairo::Format::ARgb32, width.max(1), height.max(1))
         .map_err(|error| error.to_string())?;
     {
         let cr = cairo::Context::new(&surface).map_err(|error| error.to_string())?;
+        use_picture_text(&cr);
         cr.translate(-f64::from(x), -f64::from(y));
         cr.scale(scale, scale);
         draw_page(&cr, plan, page);
     }
-    let incomplete = super::image_processing::take_deferred_flag();
+    Ok((surface, super::image_processing::take_deferred_flag()))
+}
+
+/// The pixels of a finished picture, which can go to another thread.
+fn bitmap_of(mut surface: cairo::ImageSurface, incomplete: bool) -> Result<PageBitmapV1, String> {
     surface.flush();
-    let stride = surface.stride() as usize;
+    let (width, height, stride) = (surface.width(), surface.height(), surface.stride() as usize);
     let pixels = surface
         .data()
         .map_err(|error| error.to_string())?
