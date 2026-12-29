@@ -8,6 +8,7 @@ use relm4::gtk;
 use crate::image_support::{
     file_name_for_path, get_image_display_path, guess_image_mime_type, image_source_hash,
 };
+use crate::ui::file_folders::{self, FileKind};
 use crate::state::{
     EditHistory, ImageFitModeV1, ImageFrameObjectV1, ImageSourceV1, PageFrameV1, PageObjectKindV1,
     PageObjectV1, ReportAssetsV1, ReportAttachmentsV1,
@@ -183,6 +184,7 @@ pub(crate) fn build_image_frame_inspector(
             filter.add_pattern("*.svg");
             filter.set_name(Some("Images"));
             dialog.add_filter(&filter);
+            file_folders::start_in(&dialog, file_folders::start_folder(FileKind::Picture).as_deref());
             let file_label = file_label.clone();
             let attachments = attachments.clone();
             let assets_changed = assets_changed.clone();
@@ -212,6 +214,7 @@ pub(crate) fn build_image_frame_inspector(
                     dialog.destroy();
                     return;
                 };
+                file_folders::remember(FileKind::Picture, &path);
                 let source_hash = image_source_hash(&bytes);
                 if let Some(attachment) = attachments
                     .borrow()

@@ -7,7 +7,8 @@ extension.
 
 1. Choose **Connection** > **Manage Connections**, and select the connection.
 2. Select **Export connection**, the disk button under its details.
-3. Choose a name and a place for the file, and select **Export**.
+3. Choose a name and a place for the file, and select **Export**. Akhsia remembers the folder for the next time you export or import
+   a connection.
 
 !!! note "What an exported connection leaves out"
 

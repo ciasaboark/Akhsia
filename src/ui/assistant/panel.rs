@@ -1902,7 +1902,7 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
             let dialog = gtk::FileDialog::builder().title("Attach an image").modal(true).build();
             dialog.set_filters(Some(&filters));
             // Starts in the folder last attached from, or in the home folder when that has gone.
-            let start = crate::app_settings::resolve_assistant_attach_dir(remembered.borrow().as_deref());
+            let start = crate::app_settings::remembered_dir_or_home(remembered.borrow().as_deref());
             if let Some(start) = start {
                 dialog.set_initial_folder(Some(&gio::File::for_path(start)));
             }

@@ -9,6 +9,7 @@ use relm4::gtk::prelude::*;
 use rusqlite::{Connection, OpenFlags};
 
 use super::update_file_path_display;
+use crate::ui::file_folders::{self, FileKind};
 use crate::state::ConnectionProfile;
 
 /// Maximum number of SQLite tables to sample for the connection summaries.
@@ -171,10 +172,14 @@ pub fn show_file_picker(
     dialog.add_filter(&all_files);
     dialog.set_filter(&sqlite_filter);
 
-    if !value.borrow().trim().is_empty() {
-        let existing_path = std::path::PathBuf::from(value.borrow().as_str());
-        let file = gtk::gio::File::for_path(existing_path);
-        let _ = dialog.set_file(&file);
+    // Starts at the current file, or in its folder when the file has gone, or in the folder used last.
+    let current = std::path::PathBuf::from(value.borrow().trim());
+    if !(current.is_file() && dialog.set_file(&gtk::gio::File::for_path(&current)).is_ok()) {
+        let folder = current
+            .parent()
+            .and_then(crate::app_settings::openable_directory)
+            .or_else(|| file_folders::start_folder(FileKind::Database));
+        file_folders::start_in(&dialog, folder.as_deref());
     }
 
     dialog.connect_response(move |dialog, response| {
@@ -182,6 +187,7 @@ pub fn show_file_picker(
             && let Some(file) = dialog.file()
             && let Some(path) = file.path()
         {
+            file_folders::remember(FileKind::Database, &path);
             let selected_path = path.to_string_lossy().into_owned();
             *value.borrow_mut() = selected_path.clone();
             update_file_path_display(&display, &selected_path);

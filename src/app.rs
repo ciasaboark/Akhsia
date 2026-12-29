@@ -7,7 +7,6 @@ use std::sync::mpsc::TryRecvError;
 use std::thread;
 use std::time::Duration;
 
-use directories::BaseDirs;
 use relm4::gtk;
 use relm4::gtk::gdk;
 use relm4::gtk::gio;
@@ -16,7 +15,7 @@ use relm4::gtk::prelude::*;
 use relm4::prelude::*;
 use sourceview5::prelude::*;
 
-use crate::app_settings::{ExportDialogSettings, PreferenceStore, PreferenceValue};
+use crate::app_settings::{ExportDialogSettings, PreferenceStore, PreferenceValue, openable_directory, remembered_dir_or_home};
 use crate::appimage_desktop_integration::{
     install_desktop_integration, set_default_for_akh, should_offer_desktop_integration,
 };
@@ -86,13 +85,6 @@ fn comparable_report_path(path: &Path) -> PathBuf {
         .unwrap_or_else(|_| normalize_report_path(path))
 }
 
-/// Returns the configured dialog folder, falling back to the user's home folder.
-fn configured_dialog_dir(configured_path: Option<&str>) -> Option<PathBuf> {
-    configured_path
-        .and_then(|path| valid_directory_path(Path::new(path)))
-        .or_else(user_home_dir)
-}
-
 /// Returns the folder Save As should start from for one report.
 fn save_as_dialog_dir(
     report: &OpenReportState,
@@ -101,18 +93,8 @@ fn save_as_dialog_dir(
     report
         .file_path()
         .and_then(Path::parent)
-        .and_then(valid_directory_path)
-        .or_else(|| configured_dialog_dir(configured_save_dir))
-}
-
-/// Returns the supplied path when it is an existing directory.
-fn valid_directory_path(path: &Path) -> Option<PathBuf> {
-    path.is_dir().then(|| path.to_path_buf())
-}
-
-/// Returns the current user's home directory for file chooser fallbacks.
-fn user_home_dir() -> Option<PathBuf> {
-    BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf())
+        .and_then(openable_directory)
+        .or_else(|| remembered_dir_or_home(configured_save_dir))
 }
 
 /// Returns prompt variable names that are referenced by structured query parts.
@@ -434,6 +416,8 @@ pub(crate) enum AppInput {
     AssistantPlacementChanged(crate::app_settings::AssistantPlacement),
     /// A file was attached from the chat's + button, so its folder is remembered for the next attach.
     AssistantAttachedFile(PathBuf),
+    /// A file was read or written in a window with a remembered folder, which is saved under this preference key.
+    FileFolderUsed(&'static str, PathBuf),
     /// Completes the asynchronous scheduled-job check before the normal dirty-report flow.
     SchedulerExitChecked(Result<bool, String>),
     /// Confirms application exit after the scheduler warning.
@@ -2192,6 +2176,10 @@ impl SimpleComponent for AppModel {
             .launch(state.clone())
             .forward(sender.input_sender(), AppInput::Shell);
 
+        crate::ui::file_folders::install(state.settings.files.clone(), {
+            let input = sender.input_sender().clone();
+            move |key, path| input.emit(AppInput::FileFolderUsed(key, path))
+        });
         let state_window_at_start = state.settings.window.main;
         let state_assistant_placement = state.settings.window.assistant_panel;
         let state_assistant_attach_dir = state.settings.files.last_assistant_attach_dir.clone();
@@ -2473,6 +2461,7 @@ impl SimpleComponent for AppModel {
             AppInput::AssistantAttachedFile(path) => {
                 self.remember_file_dialog_parent("files.last_assistant_attach_dir", &path);
             }
+            AppInput::FileFolderUsed(key, path) => self.remember_file_dialog_parent(key, &path),
             AppInput::AssistantPlacementChanged(placement) => {
                 if let Err(error) = self.preference_store.set_assistant_placement(placement) {
                     eprintln!("{error}");
@@ -3066,7 +3055,7 @@ impl AppModel {
                 self.show_edit_report_dialog(sender, initial_tab);
             }
             ShellCommand::Open => {
-                let initial_dir = configured_dialog_dir(
+                let initial_dir = remembered_dir_or_home(
                     self.state.settings.files.last_open_report_dir.as_deref(),
                 );
                 show_open_report_dialog(
@@ -3076,7 +3065,7 @@ impl AppModel {
                 );
             }
             ShellCommand::Import => {
-                let initial_dir = configured_dialog_dir(
+                let initial_dir = remembered_dir_or_home(
                     self.state.settings.files.last_import_report_dir.as_deref(),
                 );
                 show_import_report_dialog(
@@ -5952,21 +5941,6 @@ fn report_query_names_for_export(report: &ReportDefinition) -> Vec<String> {
         .collect()
 }
 
-/// Applies an initial folder to a file chooser when the folder is valid.
-fn set_file_chooser_current_folder(dialog: &gtk::FileChooserDialog, folder: Option<&Path>) {
-    let Some(folder) = folder else {
-        return;
-    };
-
-    let file = gio::File::for_path(folder);
-    if let Err(error) = dialog.set_current_folder(Some(&file)) {
-        eprintln!(
-            "Unable to set file chooser folder to {}: {error}",
-            folder.display()
-        );
-    }
-}
-
 /// Opens the report picker used by both the File menu and empty workspace state.
 fn show_open_report_dialog(
     parent: &gtk::ApplicationWindow,
@@ -5989,7 +5963,7 @@ fn show_open_report_dialog(
     );
     dialog.set_default_response(gtk::ResponseType::Accept);
     dialog.add_filter(&report_file_filter());
-    set_file_chooser_current_folder(&dialog, initial_dir);
+    crate::ui::file_folders::start_in(&dialog, initial_dir);
 
     dialog.connect_response(move |dialog, response| {
         if response == gtk::ResponseType::Accept
@@ -6028,7 +6002,7 @@ fn show_import_report_dialog(
     );
     dialog.set_default_response(gtk::ResponseType::Accept);
     dialog.add_filter(&cognos_import_file_filter());
-    set_file_chooser_current_folder(&dialog, initial_dir);
+    crate::ui::file_folders::start_in(&dialog, initial_dir);
 
     let parent_window = parent.clone();
     dialog.connect_response(move |dialog, response| {
@@ -7054,7 +7028,7 @@ fn show_save_as_dialog(
         selected_existing_file = dialog.set_file(&existing_file).is_ok();
     }
     if !selected_existing_file {
-        set_file_chooser_current_folder(&dialog, initial_dir);
+        crate::ui::file_folders::start_in(&dialog, initial_dir);
     }
     dialog.add_filter(&report_file_filter());
 

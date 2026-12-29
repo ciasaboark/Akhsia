@@ -153,9 +153,12 @@ impl FilePanel {
                     return;
                 };
                 glib::spawn_future_local(async move {
-                    if let Ok(file) = gtk::FileDialog::builder()
-                        .title("Export Folder")
-                        .build()
+                    let dialog = gtk::FileDialog::builder().title("Export Folder").build();
+                    let current = PathBuf::from(panel.folder.text().trim());
+                    if let Some(folder) = crate::app_settings::openable_directory(&current).or_else(default_export_folder) {
+                        dialog.set_initial_folder(Some(&gtk::gio::File::for_path(folder)));
+                    }
+                    if let Ok(file) = dialog
                         .select_folder_future(Some(&window))
                         .await
                     {

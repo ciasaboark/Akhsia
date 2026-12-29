@@ -2,6 +2,10 @@
 
 What has changed in each version of Akhsia.
 
+## Unversioned
+
+- Now remembers the last used path to export/import connections, add pictures and choose databases.
+
 ## 1.1.0
 
 - Added one continuous view of all the page sets in a report, with a minimap of the whole report.

@@ -99,7 +99,7 @@ impl AppState {
         self.active_report()
             .map(|report| {
                 let dirty_prefix = if report.dirty { "* " } else { "" };
-                format!("Aksia - [{dirty_prefix}{}]", report.title())
+                format!("Akhsia - [{dirty_prefix}{}]", report.title())
             })
             .unwrap_or_else(|| String::from("Akhsia"))
     }

@@ -11,6 +11,7 @@ pub(crate) mod dialog_header;
 #[cfg(test)]
 mod dialog_header_shots;
 mod error_dialog;
+pub(crate) mod file_folders;
 mod focus;
 mod font_selector;
 pub(crate) mod shortcuts_dialog;
