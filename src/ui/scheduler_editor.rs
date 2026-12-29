@@ -678,12 +678,10 @@ impl Editor {
                 .build();
             // Read the shared setting when opening the picker, so reports
             // opened in the main window since this editor opened are reflected.
-            if let Ok(store) = crate::app_settings::PreferenceStore::open() {
-                if let Some(folder) = store.settings().files.last_open_report_dir.as_deref()
-                    .map(str::trim).filter(|folder| !folder.is_empty())
-                    .map(PathBuf::from).filter(|folder| folder.is_dir()) {
-                    dialog.set_initial_folder(Some(&gtk::gio::File::for_path(folder)));
-                }
+            let opened_from = crate::app_settings::PreferenceStore::open().ok()
+                .and_then(|store| store.settings().files.last_open_report_dir.clone());
+            if let Some(folder) = crate::app_settings::remembered_dir_or_home(opened_from.as_deref()) {
+                dialog.set_initial_folder(Some(&gtk::gio::File::for_path(folder)));
             }
             if let Ok(file) = dialog
                 .open_future(Some(&window))

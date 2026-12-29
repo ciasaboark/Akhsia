@@ -518,6 +518,12 @@ pub(crate) struct FileSettings {
     /// assistant's picker starts where the user last attached a file.
     #[serde(default)]
     pub(crate) last_assistant_attach_dir: Option<String>,
+    /// Last folder a connection was exported to or imported from.
+    pub(crate) last_connection_dir: Option<String>,
+    /// Last folder a picture was added to a report from.
+    pub(crate) last_picture_dir: Option<String>,
+    /// Last folder a SQLite database was chosen from.
+    pub(crate) last_database_dir: Option<String>,
 }
 
 impl Default for FileSettings {
@@ -528,6 +534,9 @@ impl Default for FileSettings {
             last_import_report_dir: None,
             last_export_dir: None,
             last_assistant_attach_dir: None,
+            last_connection_dir: None,
+            last_picture_dir: None,
+            last_database_dir: None,
         }
     }
 }
@@ -960,6 +969,15 @@ fn get_preference_value(settings: &AppSettings, key: &str) -> Option<PreferenceV
         "files.last_assistant_attach_dir" => Some(PreferenceValue::OptionalString(
             settings.files.last_assistant_attach_dir.clone(),
         )),
+        "files.last_connection_dir" => Some(PreferenceValue::OptionalString(
+            settings.files.last_connection_dir.clone(),
+        )),
+        "files.last_picture_dir" => Some(PreferenceValue::OptionalString(
+            settings.files.last_picture_dir.clone(),
+        )),
+        "files.last_database_dir" => Some(PreferenceValue::OptionalString(
+            settings.files.last_database_dir.clone(),
+        )),
         "files.last_export_dir" => Some(PreferenceValue::OptionalString(
             settings.files.last_export_dir.clone(),
         )),
@@ -1135,6 +1153,18 @@ fn apply_preference_value(
             settings.files.last_assistant_attach_dir = value;
             Ok(())
         }
+        ("files.last_connection_dir", PreferenceValue::OptionalString(value)) => {
+            settings.files.last_connection_dir = value;
+            Ok(())
+        }
+        ("files.last_picture_dir", PreferenceValue::OptionalString(value)) => {
+            settings.files.last_picture_dir = value;
+            Ok(())
+        }
+        ("files.last_database_dir", PreferenceValue::OptionalString(value)) => {
+            settings.files.last_database_dir = value;
+            Ok(())
+        }
         ("files.last_export_dir", PreferenceValue::OptionalString(value)) => {
             settings.files.last_export_dir = value;
             Ok(())
@@ -1146,16 +1176,15 @@ fn apply_preference_value(
 /// Resolves the best initial export folder for the dialog from the saved path and user defaults.
 pub(crate) fn resolve_export_dialog_initial_dir(saved_export_dir: Option<&str>) -> Option<PathBuf> {
     saved_export_dir
-        .and_then(|path| valid_absolute_directory_path(Path::new(path)))
+        .and_then(|path| openable_directory(Path::new(path)))
         .or_else(|| glib::user_special_dir(UserDirectory::Documents))
         .or_else(user_home_dir)
 }
 
-/// The folder the chat's + button starts in: the folder last attached from when it still exists, otherwise the user's
-/// home folder.
-pub(crate) fn resolve_assistant_attach_dir(saved_attach_dir: Option<&str>) -> Option<PathBuf> {
-    saved_attach_dir
-        .and_then(|path| valid_absolute_directory_path(Path::new(path)))
+/// The folder a file window starts in: the remembered one when it can still be opened, otherwise the home folder.
+pub(crate) fn remembered_dir_or_home(remembered: Option<&str>) -> Option<PathBuf> {
+    remembered
+        .and_then(|path| openable_directory(Path::new(path)))
         .or_else(user_home_dir)
 }
 
@@ -1164,13 +1193,9 @@ fn user_home_dir() -> Option<PathBuf> {
     BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf())
 }
 
-/// Returns the supplied path when it is an existing directory.
-fn valid_absolute_directory_path(path: &Path) -> Option<PathBuf> {
-    if path.is_absolute() && path.is_dir() {
-        Some(path.to_path_buf())
-    } else {
-        None
-    }
+/// The path, when it is an absolute path to a folder that exists and can be opened.
+pub(crate) fn openable_directory(path: &Path) -> Option<PathBuf> {
+    (path.is_absolute() && fs::read_dir(path).is_ok()).then(|| path.to_path_buf())
 }
 
 /// Returns whether a dotted preference key is supported by the store.
@@ -1215,6 +1240,9 @@ fn is_known_preference_key(key: &str) -> bool {
             | "files.last_import_report_dir"
             | "files.last_export_dir"
             | "files.last_assistant_attach_dir"
+            | "files.last_connection_dir"
+            | "files.last_picture_dir"
+            | "files.last_database_dir"
     )
 }
 
@@ -1516,7 +1544,7 @@ mod tests {
         AppSettings, ColorPickerTab, ColorSettings, ColorSpaceSetting, ExportDialogSettings,
         ExportFormat, ExportPanelSettings, ExportSettingValue, NullDisplayMode, PreferenceStore,
         PreferenceValue, SavedColor, TableMinimapMode, TextStyleConfig, UpdateAction,
-        resolve_assistant_attach_dir, resolve_export_dialog_initial_dir,
+        remembered_dir_or_home, resolve_export_dialog_initial_dir,
     };
     use std::fs;
     use std::path::Path;
@@ -2128,13 +2156,27 @@ mod tests {
         assert_eq!(store.settings().formats.numbers, crate::formatting::NumberFormat::default());
     }
 
-    /// The + button starts where the user last attached from, and from home when that folder has gone.
     #[test]
-    fn the_chat_attach_folder_is_remembered_and_falls_back_to_home() {
+    fn a_remembered_folder_that_has_gone_falls_back_to_home() {
         let existing = std::env::temp_dir();
-        assert_eq!(resolve_assistant_attach_dir(Some(existing.to_str().unwrap())), Some(existing));
+        assert_eq!(remembered_dir_or_home(Some(existing.to_str().unwrap())), Some(existing));
         let gone = std::env::temp_dir().join(format!("akhsia-gone-{}", uuid::Uuid::new_v4()));
-        assert_eq!(resolve_assistant_attach_dir(Some(gone.to_str().unwrap())), super::user_home_dir());
-        assert_eq!(resolve_assistant_attach_dir(None), super::user_home_dir());
+        assert_eq!(remembered_dir_or_home(Some(gone.to_str().unwrap())), super::user_home_dir());
+        assert_eq!(remembered_dir_or_home(None), super::user_home_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_remembered_folder_that_cannot_be_opened_falls_back_to_home() {
+        use std::os::unix::fs::PermissionsExt;
+        let locked = std::env::temp_dir().join(format!("akhsia-locked-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&locked).unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        // An administrator can open every folder.
+        if fs::read_dir(&locked).is_err() {
+            assert_eq!(remembered_dir_or_home(locked.to_str()), super::user_home_dir());
+        }
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::remove_dir(&locked).unwrap();
     }
 }

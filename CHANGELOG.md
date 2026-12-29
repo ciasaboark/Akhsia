@@ -2,6 +2,10 @@
 
 What has changed in each version of Akhsia.
 
+## Unversioned
+
+- Fixed a bug where the windows for importing and exporting connections, adding pictures and choosing databases did not open in the folder you used last.
+
 ## 1.1.0
 
 - Added one continuous view of all the page sets in a report, with a minimap of the whole report.

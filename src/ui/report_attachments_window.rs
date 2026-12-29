@@ -15,6 +15,7 @@ use relm4::adw::prelude::AdwWindowExt;
 use relm4::{adw, gtk};
 
 use crate::image_support::{DecodedImageV1, decode_image_attachment, guess_image_mime_type, resolve_image_source};
+use crate::ui::file_folders::{self, FileKind};
 use crate::state::{ImageSourceV1, ReportAttachmentV1, ReportAttachmentsV1};
 use crate::ui::workspace::page_layout::editor::windows::image_source_wizard::prompt_embed_image_dialog;
 
@@ -668,6 +669,9 @@ fn add_picture(state: &Rc<Window>) {
     filters.append(&filter);
     let dialog = gtk::FileDialog::builder().title("Add Picture").modal(true).build();
     dialog.set_filters(Some(&filters));
+    if let Some(folder) = file_folders::start_folder(FileKind::Picture) {
+        dialog.set_initial_folder(Some(&gio::File::for_path(folder)));
+    }
     let weak: Weak<Window> = Rc::downgrade(state);
     let Some(window) = state.window.upgrade() else { return };
     let alert_parent = window.clone();
@@ -681,6 +685,7 @@ fn add_picture(state: &Rc<Window>) {
             Ok((bytes, _)) => bytes.to_vec(),
             Err(_) => return show_alert(&alert_parent, "Picture Not Read", "The picture could not be read."),
         };
+        file_folders::remember(FileKind::Picture, &path);
         let mime_type = guess_image_mime_type(&bytes, name.as_deref()).unwrap_or_default();
         let source_hash = crate::image_support::image_source_hash(&bytes);
         let apply = {

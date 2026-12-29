@@ -11,6 +11,7 @@ use crate::connection_storage::{
     default_connection_export_filename, export_connection, import_connection,
     normalize_connection_export_path,
 };
+use crate::ui::file_folders::{self, FileKind};
 use crate::state::{ConnectionFieldValue, ConnectionProfile};
 use crate::ui::confirmation_dialog::{ConfirmationDialog, build_confirmation};
 use adw::prelude::*;
@@ -1121,6 +1122,7 @@ fn show_import_connection_dialog(
     dialog.add_button("Import", gtk::ResponseType::Accept);
     dialog.set_default_response(gtk::ResponseType::Accept);
     dialog.add_filter(&connection_file_filter());
+    file_folders::start_in(&dialog, file_folders::start_folder(FileKind::Connection).as_deref());
 
     let parent_window_for_response = parent_window.clone();
     dialog.connect_response(move |dialog, response| {
@@ -1130,6 +1132,7 @@ fn show_import_connection_dialog(
         {
             match import_connection(&path) {
                 Ok(imported_connection) => {
+                    file_folders::remember(FileKind::Connection, &path);
                     if connection_name_exists(
                         &connection_profiles.borrow(),
                         &imported_connection.name,
@@ -1297,6 +1300,7 @@ fn show_export_connection_dialog(parent: &gtk::Window, connection: &ConnectionPr
     dialog.add_button("Export", gtk::ResponseType::Accept);
     dialog.set_default_response(gtk::ResponseType::Accept);
     dialog.add_filter(&connection_file_filter());
+    file_folders::start_in(&dialog, file_folders::start_folder(FileKind::Connection).as_deref());
     dialog.set_current_name(&default_connection_export_filename(&connection.name));
 
     let connection = connection.clone();
@@ -1315,6 +1319,8 @@ fn show_export_connection_dialog(parent: &gtk::Window, connection: &ConnectionPr
                     "Export Connection",
                     &error,
                 );
+            } else {
+                file_folders::remember(FileKind::Connection, &normalized_path);
             }
         }
         dialog.close();
