@@ -75,6 +75,10 @@ button.ai-jump.ai-jump-error { background-color: #e01b24; color: white; animatio
   0%, 100% { background-color: #e01b24; }
   50% { background-color: shade(#e01b24, 0.9); }
 }
+.ai-copied { padding: 4px 14px; border-radius: 999px; font-size: 90%; font-weight: bold; color: @window_fg_color; background-color: mix(@window_bg_color, @success_bg_color, 0.35); border: 1px solid alpha(@success_bg_color, 0.8); box-shadow: 0 2px 8px alpha(black, 0.22); }
+/* The same for what GTK selects in a paragraph and what the chat selects across them. */
+.ai-text > selection { background-color: alpha(@accent_bg_color, 0.35); color: inherit; }
+.ai-selection { color: alpha(@accent_bg_color, 0.35); }
 .ai-typing { padding: 10px 12px 8px 12px; border-radius: 14px 14px 14px 4px; background-color: alpha(currentColor, 0.09); }
 @keyframes ai-bounce {
   0%, 60%, 100% { transform: translateY(0); opacity: 0.35; }

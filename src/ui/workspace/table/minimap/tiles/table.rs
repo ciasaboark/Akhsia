@@ -153,7 +153,7 @@ mod tests {
                     ResultCell::value("7".into()),
                     ResultCell::value("alpha".into()),
                 ],
-            }],
+            }].into(),
             row_count: 1,
         };
 
@@ -181,7 +181,7 @@ mod tests {
                 ResultRow {
                     values: vec![ResultCell::value("abcdefghijkl".into())],
                 },
-            ],
+            ].into(),
             row_count: 2,
         };
 
@@ -206,7 +206,7 @@ mod tests {
                 ResultRow {
                     values: vec![ResultCell::value("west".into())],
                 },
-            ],
+            ].into(),
             row_count: 2,
         };
 
@@ -235,7 +235,7 @@ mod tests {
                 values: vec![ResultCell::value(
                     "this is much longer than the visible cell".into(),
                 )],
-            }],
+            }].into(),
             row_count: 1,
         };
 

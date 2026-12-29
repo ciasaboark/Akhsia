@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use relm4::gtk::{self, TemplateChild, glib, prelude::*, subclass::prelude::*};
 
-use crate::query_execution::QueryExecutionBatchViewModelV1;
+use crate::query_execution::{QueryExecutionBatchViewModelV1, QueryExecutionQueryRowV1};
 use crate::ui::workspace::query_execution_card::{
     build_query_execution_connection_row, build_query_execution_query_row,
 };
@@ -39,6 +39,8 @@ mod imp {
         pub cancel_button: TemplateChild<gtk::Button>,
         /// Batch execution token used to track which execution the card reflects.
         pub batch_execution_token: Cell<u64>,
+        /// What the card shows now.
+        pub(super) shown_batch: RefCell<Option<QueryExecutionBatchViewModelV1>>,
         /// Callback for the cancel button.
         pub on_cancel_clicked: Rc<RefCell<Option<Box<dyn Fn()>>>>,
     }
@@ -88,41 +90,32 @@ impl AkhRunningQueryOverlayCard {
         card
     }
 
-    /// Replaces the card contents with the supplied batch execution state.
+    /// Shows the supplied state of the run. Only the rows that differ from what is showing are replaced, so that the
+    /// spinners of queries that have not ended keep turning.
     pub(crate) fn set_batch(&self, batch: &QueryExecutionBatchViewModelV1) {
-        self.imp().batch_execution_token.set(batch.execution_token);
-        self.imp().title_label.set_label(&batch.headline);
-        self.imp().status_label.set_label(&batch.status_message);
-
-        clear_box_children(self.imp().connection_rows.as_ref());
-        for section in &batch.connection_sections {
-            self.imp()
-                .connection_rows
-                .append(&build_query_execution_connection_row(section));
+        let imp = self.imp();
+        let shown = imp.shown_batch.replace(Some(batch.clone()));
+        if shown.as_ref() == Some(batch) {
+            return;
         }
+        imp.batch_execution_token.set(batch.execution_token);
+        imp.title_label.set_label(&batch.headline);
+        imp.status_label.set_label(&batch.status_message);
 
-        clear_box_children(self.imp().query_rows.as_ref());
-        for row in &batch.query_rows {
-            self.imp()
-                .query_rows
-                .append(&build_query_execution_query_row(
-                    row,
-                    QUERY_ROW_LABEL_CHARACTER_BUDGET,
-                ));
+        let (sections, rows) = shown.map_or_else(Default::default, |shown| (shown.connection_sections, shown.query_rows));
+        update_rows(&imp.connection_rows, &sections, &batch.connection_sections, PartialEq::eq, build_query_execution_connection_row);
+        update_rows(&imp.query_rows, &rows, &batch.query_rows, looks_the_same, |row| {
+            build_query_execution_query_row(row, QUERY_ROW_LABEL_CHARACTER_BUDGET)
+        });
+        if activity(&rows) != activity(&batch.query_rows) {
+            self.scroll_to_activity(batch);
         }
-        self.scroll_to_activity(batch);
     }
 
     /// Scrolls the list of queries so the one that is running, or else the one that finished last, is
     /// in the middle. It waits for the rows to be laid out, since their positions are not known before.
     fn scroll_to_activity(&self, batch: &QueryExecutionBatchViewModelV1) {
-        use crate::query_execution::QueryExecutionQueryStatusV1 as Status;
-        let focus = batch
-            .query_rows
-            .iter()
-            .rposition(|row| matches!(row.status, Status::Running))
-            .or_else(|| batch.query_rows.iter().rposition(|row| matches!(row.status, Status::Succeeded | Status::Failed { .. })));
-        let Some(index) = focus else { return };
+        let Some(index) = activity(&batch.query_rows) else { return };
         let card = self.downgrade();
         glib::idle_add_local_once(move || {
             let Some(card) = card.upgrade() else { return };
@@ -183,10 +176,43 @@ impl AkhRunningQueryOverlayCard {
     }
 }
 
-/// Removes every child widget from one GTK box.
-fn clear_box_children(box_: &gtk::Box) {
-    while let Some(child) = box_.first_child() {
-        box_.remove(&child);
+/// The row of the query that is running, or else of the one that ended last.
+fn activity(rows: &[QueryExecutionQueryRowV1]) -> Option<usize> {
+    use crate::query_execution::QueryExecutionQueryStatusV1 as Status;
+    rows.iter()
+        .rposition(|row| matches!(row.status, Status::Running))
+        .or_else(|| rows.iter().rposition(|row| matches!(row.status, Status::Succeeded | Status::Failed { .. })))
+}
+
+/// Whether two states of a query are shown by the same row. A queued query has the same spinner as a running one.
+fn looks_the_same(one: &QueryExecutionQueryRowV1, other: &QueryExecutionQueryRowV1) -> bool {
+    one == other
+        || (one.status.is_unfinished()
+            && other.status.is_unfinished()
+            && one.connection_name == other.connection_name
+            && one.query_name == other.query_name)
+}
+
+/// Makes the rows in `list`, which show `shown`, show `next`. A row that stays the same is left as it is.
+fn update_rows<T>(list: &gtk::Box, shown: &[T], next: &[T], same: impl Fn(&T, &T) -> bool, build: impl Fn(&T) -> gtk::Widget) {
+    let mut before: Option<gtk::Widget> = None;
+    for (index, item) in next.iter().enumerate() {
+        let old = before.as_ref().map_or_else(|| list.first_child(), |row| row.next_sibling());
+        if let Some(old) = &old
+            && shown.get(index).is_some_and(|shown| same(shown, item))
+        {
+            before = Some(old.clone());
+            continue;
+        }
+        let row = build(item);
+        list.insert_child_after(&row, before.as_ref());
+        if let Some(old) = old {
+            list.remove(&old);
+        }
+        before = Some(row);
+    }
+    while let Some(extra) = before.as_ref().map_or_else(|| list.first_child(), |row| row.next_sibling()) {
+        list.remove(&extra);
     }
 }
 
@@ -247,5 +273,53 @@ mod tests {
             1,
             "Clicking the cancel button should invoke the callback supplied at construction time."
         );
+    }
+
+    /// Showing progress must not start the spinners over, which looks like they stand still.
+    #[gtk::test]
+    fn progress_replaces_only_the_rows_that_look_different() {
+        use QueryExecutionQueryStatusV1 as Status;
+        let batch = |status_text: &str, statuses: &[Status]| QueryExecutionBatchViewModelV1 {
+            execution_token: 3,
+            headline: String::from("Fetching Data"),
+            status_message: String::from(status_text),
+            connection_sections: vec![QueryExecutionConnectionSectionV1 {
+                connection_name: String::from("Shop"),
+                status_text: String::from(status_text),
+                status: QueryExecutionConnectionStatusV1::Open,
+            }],
+            query_rows: statuses
+                .iter()
+                .enumerate()
+                .map(|(index, status)| QueryExecutionQueryRowV1 {
+                    connection_name: String::from("Shop"),
+                    query_name: format!("Query {index}"),
+                    status: status.clone(),
+                })
+                .collect(),
+        };
+        let rows = |list: &gtk::Box| -> Vec<gtk::Widget> {
+            std::iter::successors(list.first_child(), |row| row.next_sibling()).collect()
+        };
+        let card = AkhRunningQueryOverlayCard::new(&batch("Connecting", &[Status::Running, Status::Queued, Status::Queued]), || {});
+        let (first, connection) = (rows(card.query_rows()), rows(card.connection_rows()));
+        assert_eq!((first.len(), connection.len()), (3, 1));
+
+        card.set_batch(&batch("Running", &[Status::Succeeded, Status::Running, Status::Queued]));
+        let second = rows(card.query_rows());
+        assert_eq!(second.len(), 3);
+        assert_ne!(second[0], first[0], "a query that ended has another mark");
+        assert_eq!(second[1..], first[1..], "the spinners of the others keep turning");
+        assert!(second[0].last_child().unwrap().is::<gtk::Image>());
+        assert!(second[1].last_child().unwrap().is::<gtk::Spinner>());
+        assert_ne!(rows(card.connection_rows()), connection, "the connection has another status");
+        assert_eq!(card.status_label().text(), "Running");
+
+        card.set_batch(&batch("Running", &[Status::Succeeded, Status::Running]));
+        assert_eq!(rows(card.query_rows()), second[..2]);
+        card.set_batch(&batch("Running", &[Status::Succeeded, Status::Running, Status::Failed { non_recoverable: false }]));
+        let last = rows(card.query_rows());
+        assert_eq!((last.len(), &last[..2]), (3, &second[..2]));
+        assert!(last[2].last_child().unwrap().is::<gtk::Image>());
     }
 }

@@ -1,0 +1,575 @@
+{
+  "Generic SQL": {
+    "valid": [
+      "SELECT DISTINCT o.status, COUNT(*) AS n FROM orders o LEFT OUTER JOIN customers c ON c.id = o.customer_id GROUP BY o.status HAVING COUNT(*) > 1 ORDER BY n DESC",
+      "SELECT SUBSTRING(name FROM 1 FOR 3), EXTRACT(YEAR FROM created) FROM orders",
+      "SELECT SUM(total) OVER (PARTITION BY status ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM orders",
+      "WITH big AS (SELECT * FROM orders WHERE total > 100) SELECT * FROM big UNION ALL SELECT * FROM orders"
+    ],
+    "broken": [
+      "SELECT a FROM",
+      "SELECT a b c FROM orders",
+      "SELECT * FROM orders WHERE (id = 1",
+      "SELECT * FROM orders GROUP id"
+    ],
+    "changes": [
+      "INSERT INTO orders (id) VALUES (1)",
+      "UPDATE orders SET status = 'x' WHERE id = 1",
+      "DELETE FROM orders",
+      "DROP TABLE orders",
+      "CREATE TABLE copies (id INTEGER)"
+    ]
+  },
+  "SQLite": {
+    "valid": [
+      "SELECT strftime('%Y-%m', created), group_concat(name, ', ') FROM orders GROUP BY 1",
+      "SELECT [order id], `name`, \"total\" FROM orders WHERE name GLOB 'a*' LIMIT 10 OFFSET 5",
+      "SELECT value FROM json_each('[1, 2]')",
+      "SELECT iif(total > 1, 'a', 'b'), name COLLATE NOCASE FROM orders WHERE name IS NOT 'x' AND total IS NOT NULL AND name NOT GLOB '*z'",
+      "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 5) SELECT x FROM n",
+      "SELECT count(*) FILTER (WHERE total > 1) FROM orders"
+    ],
+    "broken": [
+      "SELECT a FROM",
+      "SELECT a b c FROM orders",
+      "SELECT * FROM orders WHERE (id = 1",
+      "SELECT * FROM orders GROUP id"
+    ],
+    "changes": [
+      "INSERT INTO orders (id) VALUES (1)",
+      "UPDATE orders SET status = 'x' WHERE id = 1",
+      "DELETE FROM orders",
+      "DROP TABLE orders",
+      "CREATE TABLE copies (id INTEGER)",
+      "PRAGMA journal_mode = DELETE",
+      "ATTACH DATABASE 'x.db' AS x",
+      "REPLACE INTO orders VALUES (1)",
+      "VACUUM"
+    ]
+  },
+  "PostgreSQL": {
+    "valid": [
+      "SELECT date_trunc('month', created)::date, string_agg(name, ', ' ORDER BY name) FROM orders GROUP BY 1",
+      "SELECT DISTINCT ON (customer_id) * FROM orders ORDER BY customer_id, created DESC NULLS LAST",
+      "SELECT o.* FROM customers c CROSS JOIN LATERAL (SELECT * FROM orders WHERE customer_id = c.id LIMIT 3) o",
+      "SELECT data->>'name' FROM orders WHERE data @> '{\"a\": 1}' AND name ILIKE 'a%' AND name IS DISTINCT FROM 'b'",
+      "SELECT * FROM generate_series(1, 10) AS n FETCH FIRST 3 ROWS ONLY",
+      "SELECT ARRAY[1, 2], now() - INTERVAL '1 day', $$text$$"
+    ],
+    "broken": [
+      "SELECT a FROM",
+      "SELECT a b c FROM orders",
+      "SELECT * FROM orders WHERE (id = 1",
+      "SELECT * FROM orders GROUP id"
+    ],
+    "changes": [
+      "INSERT INTO orders (id) VALUES (1)",
+      "UPDATE orders SET status = 'x' WHERE id = 1",
+      "DELETE FROM orders",
+      "DROP TABLE orders",
+      "CREATE TABLE copies (id INTEGER)",
+      "WITH gone AS (DELETE FROM orders RETURNING *) SELECT * FROM gone",
+      "SELECT * INTO copies FROM orders",
+      "TRUNCATE orders",
+      "COPY orders FROM '/tmp/x'"
+    ]
+  },
+  "MySQL": {
+    "valid": [
+      "SELECT DATE_FORMAT(created, '%Y-%m') AS m, GROUP_CONCAT(name ORDER BY name SEPARATOR ', ') FROM `orders` GROUP BY m WITH ROLLUP",
+      "SELECT IF(total > 1, \"a\", \"b\") FROM orders WHERE name REGEXP '^a' LIMIT 5, 10",
+      "SELECT * FROM orders WHERE created > NOW() - INTERVAL 1 DAY # today",
+      "SELECT * FROM orders o STRAIGHT_JOIN customers c ON c.id = o.customer_id",
+      "SELECT DATE_ADD(created, INTERVAL 1 MONTH) FROM orders FORCE INDEX (x) WHERE name NOT RLIKE 'b'",
+      "SELECT CAST(total AS UNSIGNED), 7 DIV 2 FROM DUAL"
+    ],
+    "broken": [
+      "SELECT a FROM",
+      "SELECT a b c FROM orders",
+      "SELECT * FROM orders WHERE (id = 1",
+      "SELECT * FROM orders GROUP id"
+    ],
+    "changes": [
+      "INSERT INTO orders (id) VALUES (1)",
+      "UPDATE orders SET status = 'x' WHERE id = 1",
+      "DELETE FROM orders",
+      "DROP TABLE orders",
+      "CREATE TABLE copies (id INTEGER)",
+      "REPLACE INTO orders VALUES (1)",
+      "INSERT INTO orders (id) VALUES (1) ON DUPLICATE KEY UPDATE id = 2",
+      "SET GLOBAL max_connections = 1",
+      "SELECT * FROM orders INTO OUTFILE '/tmp/x'",
+      "TRUNCATE TABLE orders"
+    ]
+  },
+  "MariaDB": {
+    "valid": [
+      "SELECT DATE_FORMAT(created, '%Y-%m') AS m, GROUP_CONCAT(name SEPARATOR ', ') FROM `orders` GROUP BY m WITH ROLLUP",
+      "SELECT MEDIAN(total) OVER (PARTITION BY status) FROM orders",
+      "SELECT id FROM orders EXCEPT SELECT id FROM customers",
+      "SELECT NVL(name, 'x'), IF(total > 1, \"a\", \"b\") FROM orders LIMIT 5, 10",
+      "SELECT JSON_VALUE('{\"a\": 1}', '$.a')"
+    ],
+    "broken": [
+      "SELECT a FROM",
+      "SELECT a b c FROM orders",
+      "SELECT * FROM orders WHERE (id = 1",
+      "SELECT * FROM orders GROUP id"
+    ],
+    "changes": [
+      "INSERT INTO orders (id) VALUES (1)",
+      "UPDATE orders SET status = 'x' WHERE id = 1",
+      "DELETE FROM orders",
+      "DROP TABLE orders",
+      "CREATE TABLE copies (id INTEGER)",
+      "REPLACE INTO orders VALUES (1)",
+      "DELETE FROM orders RETURNING id",
+      "SELECT NEXT VALUE FOR s INTO @x",
+      "TRUNCATE TABLE orders"
+    ]
+  },
+  "Snowflake": {
+    "valid": [
+      "SELECT data:customer.name::string AS name, IFF(total > 1, 'a', 'b') FROM orders QUALIFY ROW_NUMBER() OVER (PARTITION BY id ORDER BY created DESC) = 1",
+      "SELECT f.value FROM orders, LATERAL FLATTEN(input => data) f",
+      "SELECT * EXCLUDE (total) FROM db.public.orders SAMPLE (10) WHERE name ILIKE ANY ('a%', 'b%')",
+      "SELECT LISTAGG(name, ', ') WITHIN GROUP (ORDER BY name) FROM orders GROUP BY ALL",
+      "SELECT * FROM orders PIVOT (SUM(total) FOR status IN ('a', 'b')) // comment",
+      "SELECT DATEADD(day, 1, CURRENT_DATE), $1 FROM @stage/file.csv",
+      "SELECT id FROM orders MINUS SELECT id FROM customers"
+    ],
+    "broken": [
+      "SELECT a FROM",
+      "SELECT a b c FROM orders",
+      "SELECT * FROM orders WHERE (id = 1",
+      "SELECT * FROM orders GROUP id"
+    ],
+    "changes": [
+      "INSERT INTO orders (id) VALUES (1)",
+      "UPDATE orders SET status = 'x' WHERE id = 1",
+      "DELETE FROM orders",
+      "DROP TABLE orders",
+      "CREATE TABLE copies (id INTEGER)",
+      "MERGE INTO orders o USING new n ON o.id = n.id WHEN MATCHED THEN DELETE",
+      "COPY INTO orders FROM @stage",
+      "CREATE OR REPLACE TABLE copies AS SELECT * FROM orders",
+      "TRUNCATE TABLE orders"
+    ]
+  },
+  "Microsoft SQL Server": {
+    "valid": [
+      "SELECT TOP (10) WITH TIES [order id], total FROM [dbo].[orders] WITH (NOLOCK) ORDER BY total DESC",
+      "SELECT DISTINCT TOP 5 name = c.name FROM customers c CROSS APPLY (SELECT TOP 1 * FROM orders o WHERE o.customer_id = c.id) x",
+      "SELECT CONVERT(varchar(10), created, 120), DATEADD(day, 1, GETDATE()) FROM orders ORDER BY id OFFSET 10 ROWS FETCH NEXT 5 ROWS ONLY",
+      "SELECT STRING_AGG(name, ', ') WITHIN GROUP (ORDER BY name) FROM orders GROUP BY status FOR JSON PATH",
+      "SELECT * FROM orders PIVOT (SUM(total) FOR status IN ([a], [b])) AS p",
+      "SELECT @@VERSION, N'text', TRY_CAST('1' AS int) FROM #temp OPTION (RECOMPILE)"
+    ],
+    "broken": [
+      "SELECT a FROM",
+      "SELECT a b c FROM orders",
+      "SELECT * FROM orders WHERE (id = 1",
+      "SELECT * FROM orders GROUP id"
+    ],
+    "changes": [
+      "INSERT INTO orders (id) VALUES (1)",
+      "UPDATE orders SET status = 'x' WHERE id = 1",
+      "DELETE FROM orders",
+      "DROP TABLE orders",
+      "CREATE TABLE copies (id INTEGER)",
+      "SELECT * INTO #copies FROM orders",
+      "EXEC sp_who",
+      "MERGE orders AS o USING new AS n ON o.id = n.id WHEN MATCHED THEN DELETE;",
+      "TRUNCATE TABLE orders"
+    ]
+  },
+  "Azure SQL Database": {
+    "valid": [
+      "SELECT TOP 5 [order id] FROM dbo.orders o OUTER APPLY OPENJSON(o.data) j ORDER BY 1",
+      "SELECT CONCAT_WS(', ', name, status), DATETRUNC(month, created) FROM orders",
+      "SELECT value FROM STRING_SPLIT('a,b', ',')"
+    ],
+    "broken": [
+      "SELECT a FROM",
+      "SELECT a b c FROM orders",
+      "SELECT * FROM orders WHERE (id = 1",
+      "SELECT * FROM orders GROUP id"
+    ],
+    "changes": [
+      "INSERT INTO orders (id) VALUES (1)",
+      "UPDATE orders SET status = 'x' WHERE id = 1",
+      "DELETE FROM orders",
+      "DROP TABLE orders",
+      "CREATE TABLE copies (id INTEGER)",
+      "SELECT * INTO copies FROM orders",
+      "EXEC sp_who"
+    ]
+  },
+  "Microsoft Fabric": {
+    "valid": [
+      "SELECT TOP 5 [order id] FROM dbo.orders WHERE name LIKE 'a%'",
+      "SELECT status, MEDIAN(total) FROM orders GROUP BY status",
+      "SELECT * FROM orders QUALIFY ROW_NUMBER() OVER (PARTITION BY id ORDER BY created) = 1",
+      "SELECT STRING_AGG(name, ', ') FROM orders"
+    ],
+    "broken": [
+      "SELECT a FROM",
+      "SELECT a b c FROM orders",
+      "SELECT * FROM orders WHERE (id = 1",
+      "SELECT * FROM orders GROUP id"
+    ],
+    "changes": [
+      "INSERT INTO orders (id) VALUES (1)",
+      "UPDATE orders SET status = 'x' WHERE id = 1",
+      "DELETE FROM orders",
+      "DROP TABLE orders",
+      "CREATE TABLE copies (id INTEGER)",
+      "CREATE TABLE copies AS SELECT * FROM orders",
+      "COPY INTO orders FROM 'https://x'",
+      "TRUNCATE TABLE orders"
+    ]
+  },
+  "Oracle Database": {
+    "valid": [
+      "SELECT e.name, NVL(d.name, 'none') FROM employees e, departments d WHERE e.dept_id = d.id(+)",
+      "SELECT LEVEL, name FROM employees START WITH manager_id IS NULL CONNECT BY PRIOR id = manager_id",
+      "SELECT TO_CHAR(SYSDATE, 'YYYY-MM-DD') FROM DUAL",
+      "SELECT * FROM orders WHERE ROWNUM <= 10 MINUS SELECT * FROM old_orders",
+      "SELECT LISTAGG(name, ', ') WITHIN GROUP (ORDER BY name) FROM orders GROUP BY status",
+      "SELECT * FROM orders ORDER BY total DESC FETCH FIRST 10 ROWS ONLY",
+      "SELECT q'[text]' FROM orders o CROSS APPLY (SELECT * FROM customers c WHERE c.id = o.customer_id)"
+    ],
+    "broken": [
+      "SELECT a FROM",
+      "SELECT a b c FROM orders",
+      "SELECT * FROM orders WHERE (id = 1",
+      "SELECT * FROM orders GROUP id"
+    ],
+    "changes": [
+      "INSERT INTO orders (id) VALUES (1)",
+      "UPDATE orders SET status = 'x' WHERE id = 1",
+      "DELETE FROM orders",
+      "DROP TABLE orders",
+      "CREATE TABLE copies (id INTEGER)",
+      "MERGE INTO orders o USING new n ON (o.id = n.id) WHEN MATCHED THEN UPDATE SET o.total = n.total",
+      "TRUNCATE TABLE orders",
+      "BEGIN DELETE FROM orders; END;"
+    ]
+  },
+  "Apache Spark SQL": {
+    "valid": [
+      "SELECT `order id`, \"text\", date_format(created, 'yyyy-MM') FROM db.orders LIMIT 10",
+      "SELECT o.id, item FROM orders o LATERAL VIEW explode(o.items) t AS item",
+      "SELECT * FROM orders o LEFT SEMI JOIN customers c ON o.customer_id = c.id",
+      "SELECT transform(items, x -> x + 1), CAST(total AS STRING) FROM orders TABLESAMPLE (10 PERCENT)",
+      "SELECT * FROM orders WHERE name RLIKE '^a' DISTRIBUTE BY id SORT BY id",
+      "SELECT status, count(*) FROM orders GROUP BY status WITH ROLLUP"
+    ],
+    "broken": [
+      "SELECT a FROM",
+      "SELECT a b c FROM orders",
+      "SELECT * FROM orders WHERE (id = 1",
+      "SELECT * FROM orders GROUP id"
+    ],
+    "changes": [
+      "INSERT INTO orders (id) VALUES (1)",
+      "UPDATE orders SET status = 'x' WHERE id = 1",
+      "DELETE FROM orders",
+      "DROP TABLE orders",
+      "CREATE TABLE copies (id INTEGER)",
+      "INSERT OVERWRITE TABLE orders SELECT * FROM new",
+      "MERGE INTO orders o USING new n ON o.id = n.id WHEN MATCHED THEN DELETE",
+      "TRUNCATE TABLE orders"
+    ]
+  },
+  "Databricks": {
+    "valid": [
+      "SELECT `order id`, data:customer.name::string FROM main.sales.orders QUALIFY row_number() OVER (PARTITION BY id ORDER BY created) = 1",
+      "SELECT * FROM orders VERSION AS OF 12",
+      "SELECT * EXCEPT (total) FROM orders o LEFT ANTI JOIN customers c ON o.customer_id = c.id",
+      "SELECT explode(items) FROM orders LIMIT 10"
+    ],
+    "broken": [
+      "SELECT a FROM",
+      "SELECT a b c FROM orders",
+      "SELECT * FROM orders WHERE (id = 1",
+      "SELECT * FROM orders GROUP id"
+    ],
+    "changes": [
+      "INSERT INTO orders (id) VALUES (1)",
+      "UPDATE orders SET status = 'x' WHERE id = 1",
+      "DELETE FROM orders",
+      "DROP TABLE orders",
+      "CREATE TABLE copies (id INTEGER)",
+      "INSERT OVERWRITE TABLE orders SELECT * FROM new",
+      "MERGE INTO orders o USING new n ON o.id = n.id WHEN MATCHED THEN DELETE",
+      "OPTIMIZE orders"
+    ]
+  },
+  "Apache Hive": {
+    "valid": [
+      "SELECT `order id`, date_format(created, 'yyyy-MM') FROM db.orders LIMIT 10",
+      "SELECT o.id, item FROM orders o LATERAL VIEW explode(o.items) t AS item",
+      "SELECT * FROM orders o LEFT SEMI JOIN customers c ON o.customer_id = c.id",
+      "SELECT * FROM orders WHERE name RLIKE '^a' DISTRIBUTE BY id SORT BY id",
+      "SELECT status, count(*) FROM orders GROUP BY status WITH ROLLUP"
+    ],
+    "broken": [
+      "SELECT a FROM",
+      "SELECT a b c FROM orders",
+      "SELECT * FROM orders WHERE (id = 1",
+      "SELECT * FROM orders GROUP id"
+    ],
+    "changes": [
+      "INSERT INTO orders (id) VALUES (1)",
+      "UPDATE orders SET status = 'x' WHERE id = 1",
+      "DELETE FROM orders",
+      "DROP TABLE orders",
+      "CREATE TABLE copies (id INTEGER)",
+      "INSERT OVERWRITE TABLE orders SELECT * FROM new",
+      "LOAD DATA INPATH '/x' INTO TABLE orders",
+      "FROM orders INSERT INTO TABLE copies SELECT *",
+      "TRUNCATE TABLE orders"
+    ]
+  },
+  "Google BigQuery": {
+    "valid": [
+      "SELECT name, FORMAT_DATE('%Y-%m', created) FROM `my-project.sales.orders` WHERE status = \"open\" # today",
+      "SELECT * EXCEPT (total) FROM sales.orders",
+      "SELECT o.id, i FROM sales.orders AS o, UNNEST(o.items) AS i WITH OFFSET AS n",
+      "SELECT STRUCT(1 AS a, 'b' AS c), [1, 2, 3], SAFE_CAST('1' AS INT64)",
+      "SELECT * FROM sales.orders QUALIFY ROW_NUMBER() OVER (PARTITION BY id ORDER BY created DESC) = 1",
+      "SELECT id FROM a UNION DISTINCT SELECT id FROM b"
+    ],
+    "broken": [
+      "SELECT a FROM",
+      "SELECT a b c FROM orders",
+      "SELECT * FROM orders WHERE (id = 1",
+      "SELECT * FROM orders GROUP id"
+    ],
+    "changes": [
+      "INSERT INTO orders (id) VALUES (1)",
+      "UPDATE orders SET status = 'x' WHERE id = 1",
+      "DELETE FROM orders",
+      "DROP TABLE orders",
+      "CREATE TABLE copies (id INTEGER)",
+      "MERGE sales.orders o USING new n ON o.id = n.id WHEN MATCHED THEN DELETE",
+      "CREATE OR REPLACE TABLE sales.copies AS SELECT * FROM sales.orders",
+      "TRUNCATE TABLE sales.orders"
+    ]
+  },
+  "IBM Db2": {
+    "valid": [
+      "SELECT CURRENT DATE - 3 MONTHS - 1 DAY, CURRENT TIMESTAMP FROM SYSIBM.SYSDUMMY1",
+      "SELECT id, name CONCAT ' x' FROM orders WHERE created > CURRENT DATE - 30 DAYS FETCH FIRST 10 ROWS ONLY WITH UR",
+      "SELECT LISTAGG(name, ', ') WITHIN GROUP (ORDER BY name) FROM orders GROUP BY ROLLUP(status) FOR READ ONLY",
+      "SELECT LEVEL, name FROM employees START WITH boss IS NULL CONNECT BY PRIOR id = boss",
+      "WITH big AS (SELECT * FROM orders WHERE total > 1) SELECT * FROM big OPTIMIZE FOR 10 ROWS",
+      "SELECT * FROM TABLE(MON_GET_CONNECTION(NULL, -1)) AS t"
+    ],
+    "broken": [
+      "SELECT a FROM",
+      "SELECT a b c FROM orders",
+      "SELECT * FROM orders WHERE (id = 1",
+      "SELECT * FROM orders GROUP id"
+    ],
+    "changes": [
+      "INSERT INTO orders (id) VALUES (1)",
+      "UPDATE orders SET status = 'x' WHERE id = 1",
+      "DELETE FROM orders",
+      "DROP TABLE orders",
+      "CREATE TABLE copies (id INTEGER)",
+      "SELECT id FROM FINAL TABLE (INSERT INTO orders (id) VALUES (1))",
+      "MERGE INTO orders o USING new n ON o.id = n.id WHEN MATCHED THEN DELETE",
+      "TRUNCATE TABLE orders IMMEDIATE"
+    ]
+  },
+  "IBM Informix": {
+    "valid": [
+      "SELECT FIRST 10 id, name FROM orders WHERE name MATCHES 'a*' AND name NOT MATCHES '*z'",
+      "SELECT SKIP 5 FIRST 10 * FROM shop:orders ORDER BY id { the newest }",
+      "SELECT TODAY - 30 UNITS DAY, CURRENT YEAR TO SECOND FROM systables WHERE tabid = 1",
+      "SELECT EXTEND(created, YEAR TO MONTH), MDY(1, 31, 2026) FROM orders",
+      "SELECT FIRST 5 UNIQUE name FROM orders",
+      "SELECT id FROM orders MINUS SELECT id FROM customers"
+    ],
+    "broken": [
+      "SELECT a FROM",
+      "SELECT a b c FROM orders",
+      "SELECT * FROM orders WHERE (id = 1",
+      "SELECT * FROM orders GROUP id"
+    ],
+    "changes": [
+      "INSERT INTO orders (id) VALUES (1)",
+      "UPDATE orders SET status = 'x' WHERE id = 1",
+      "DELETE FROM orders",
+      "DROP TABLE orders",
+      "CREATE TABLE copies (id INTEGER)",
+      "SELECT * FROM orders INTO TEMP copies WITH NO LOG",
+      "EXECUTE PROCEDURE clean_up()",
+      "TRUNCATE TABLE orders"
+    ]
+  },
+  "Teradata": {
+    "valid": [
+      "SELECT TOP 10 id, ZEROIFNULL(total) FROM shop.orders ORDER BY total DESC",
+      "SELECT id, name FROM orders QUALIFY ROW_NUMBER() OVER (PARTITION BY id ORDER BY created DESC) = 1",
+      "SELECT CAST(created AS DATE FORMAT 'YYYY-MM-DD'), ADD_MONTHS(CURRENT_DATE, -1) FROM orders",
+      "SELECT status, SUM(total) FROM orders WHERE created BETWEEN DATE '2026-01-01' AND DATE '2026-01-31' GROUP BY 1",
+      "SELECT id FROM orders MINUS SELECT id FROM customers",
+      "SELECT * FROM orders SAMPLE 10"
+    ],
+    "broken": [
+      "SELECT a FROM",
+      "SELECT a b c FROM orders",
+      "SELECT * FROM orders WHERE (id = 1",
+      "SELECT * FROM orders GROUP id"
+    ],
+    "changes": [
+      "INSERT INTO orders (id) VALUES (1)",
+      "UPDATE orders SET status = 'x' WHERE id = 1",
+      "DELETE FROM orders",
+      "DROP TABLE orders",
+      "CREATE TABLE copies (id INTEGER)",
+      "DEL FROM orders",
+      "CREATE VOLATILE TABLE copies AS (SELECT * FROM orders) WITH DATA",
+      "MERGE INTO orders o USING new n ON o.id = n.id WHEN MATCHED THEN DELETE"
+    ],
+    "not_understood": [
+      "SEL id FROM orders",
+      "LOCKING ROW FOR ACCESS SELECT * FROM orders"
+    ]
+  },
+  "SAP HANA": {
+    "valid": [
+      "SELECT CURRENT_DATE, ADD_DAYS(TO_DATE('2026-01-31', 'YYYY-MM-DD'), 30) FROM DUMMY",
+      "SELECT TOP 10 \"order id\", IFNULL(name, 'none') FROM shop.orders ORDER BY total DESC",
+      "SELECT * FROM orders WHERE name LIKE_REGEXPR '^a' LIMIT 10 OFFSET 5",
+      "SELECT STRING_AGG(name, ', ' ORDER BY name) FROM orders GROUP BY status FOR JSON",
+      "SELECT id FROM orders MINUS SELECT id FROM customers"
+    ],
+    "broken": [
+      "SELECT a FROM",
+      "SELECT a b c FROM orders",
+      "SELECT * FROM orders WHERE (id = 1",
+      "SELECT * FROM orders GROUP id"
+    ],
+    "changes": [
+      "INSERT INTO orders (id) VALUES (1)",
+      "UPDATE orders SET status = 'x' WHERE id = 1",
+      "DELETE FROM orders",
+      "DROP TABLE orders",
+      "CREATE TABLE copies (id INTEGER)",
+      "UPSERT orders VALUES (1) WITH PRIMARY KEY",
+      "MERGE INTO orders o USING new n ON o.id = n.id WHEN MATCHED THEN DELETE",
+      "CALL clean_up()",
+      "TRUNCATE TABLE orders"
+    ],
+    "not_understood": [
+      "SELECT REPLACE_REGEXPR('a' IN name WITH 'b') FROM orders"
+    ]
+  },
+  "SAP Adaptive Server": {
+    "valid": [
+      "SELECT TOP 10 [order id], total FROM dbo.orders ORDER BY total DESC",
+      "SELECT c.name, o.id FROM customers c, orders o WHERE c.id *= o.customer_id",
+      "SELECT CONVERT(varchar(10), created, 101), DATEADD(dd, 1, GETDATE()) FROM shop..orders",
+      "SELECT total = SUM(total) FROM #temp GROUP BY status",
+      "SELECT STR_REPLACE(name, 'a', 'b') FROM orders WHERE name LIKE '[a-c]%'"
+    ],
+    "broken": [
+      "SELECT a FROM",
+      "SELECT a b c FROM orders",
+      "SELECT * FROM orders WHERE (id = 1",
+      "SELECT * FROM orders GROUP id"
+    ],
+    "changes": [
+      "INSERT INTO orders (id) VALUES (1)",
+      "UPDATE orders SET status = 'x' WHERE id = 1",
+      "DELETE FROM orders",
+      "DROP TABLE orders",
+      "CREATE TABLE copies (id INTEGER)",
+      "SELECT * INTO #copies FROM orders",
+      "EXEC sp_who",
+      "TRUNCATE TABLE orders"
+    ],
+    "not_understood": [
+      "SELECT * FROM orders AT ISOLATION READ UNCOMMITTED",
+      "SELECT id FROM orders COMPUTE SUM(id)"
+    ]
+  },
+  "Firebird": {
+    "valid": [
+      "SELECT FIRST 10 SKIP 5 id, name FROM orders ORDER BY id",
+      "SELECT * FROM orders WHERE name CONTAINING 'a' AND name NOT STARTING WITH 'b' ROWS 1 TO 10",
+      "SELECT LIST(name, ', '), EXTRACT(WEEKDAY FROM created) FROM orders GROUP BY 2",
+      "SELECT CURRENT_TIMESTAMP, IIF(1 = 1, 'a', 'b') FROM RDB$DATABASE",
+      "SELECT SUBSTRING(name FROM 1 FOR 3) FROM orders OFFSET 5 ROWS FETCH FIRST 10 ROWS ONLY"
+    ],
+    "broken": [
+      "SELECT a FROM",
+      "SELECT a b c FROM orders",
+      "SELECT * FROM orders WHERE (id = 1",
+      "SELECT * FROM orders GROUP id"
+    ],
+    "changes": [
+      "INSERT INTO orders (id) VALUES (1)",
+      "UPDATE orders SET status = 'x' WHERE id = 1",
+      "DELETE FROM orders",
+      "DROP TABLE orders",
+      "CREATE TABLE copies (id INTEGER)",
+      "UPDATE OR INSERT INTO orders (id) VALUES (1)",
+      "EXECUTE PROCEDURE clean_up",
+      "DELETE FROM orders RETURNING id"
+    ]
+  },
+  "Microsoft Access": {
+    "valid": [
+      "SELECT TOP 10 [order id], [total] & \" EUR\" AS price FROM [orders] WHERE created >= #1/31/2026#",
+      "SELECT IIf(total > 1, \"a\", \"b\"), Nz(name, \"\") FROM orders WHERE name LIKE \"a*\"",
+      "SELECT DISTINCTROW name FROM customers",
+      "SELECT c.name, o.id FROM (customers AS c INNER JOIN orders AS o ON c.id = o.customer_id) LEFT JOIN items AS i ON o.id = i.order_id",
+      "SELECT Format(created, \"yyyy-mm\") AS m, Count(*) FROM orders GROUP BY Format(created, \"yyyy-mm\")"
+    ],
+    "broken": [
+      "SELECT a FROM",
+      "SELECT a b c FROM orders",
+      "SELECT * FROM orders WHERE (id = 1",
+      "SELECT * FROM orders GROUP id"
+    ],
+    "changes": [
+      "INSERT INTO orders (id) VALUES (1)",
+      "UPDATE orders SET status = 'x' WHERE id = 1",
+      "DELETE FROM orders",
+      "DROP TABLE orders",
+      "CREATE TABLE copies (id INTEGER)",
+      "SELECT * INTO copies FROM orders",
+      "UPDATE orders INNER JOIN new ON orders.id = new.id SET orders.total = new.total"
+    ],
+    "not_understood": [
+      "TRANSFORM Sum(total) SELECT status FROM orders GROUP BY status PIVOT Format(created, \"yyyy\")",
+      "PARAMETERS [From] DateTime; SELECT * FROM orders WHERE created > [From]"
+    ]
+  },
+  "Claris FileMaker": {
+    "valid": [
+      "SELECT \"order id\", UPPER(name) + ' x' FROM orders WHERE created >= DATE '2026-01-31' ORDER BY total DESC",
+      "SELECT * FROM orders WHERE created = {d '2026-01-31'} OFFSET 5 ROWS FETCH FIRST 10 ROWS ONLY",
+      "SELECT c.name, COUNT(o.id) FROM customers c LEFT OUTER JOIN orders o ON c.id = o.customer_id GROUP BY c.name",
+      "SELECT CASE WHEN total > 1 THEN 'a' ELSE STRVAL(total) END FROM orders"
+    ],
+    "broken": [
+      "SELECT a FROM",
+      "SELECT a b c FROM orders",
+      "SELECT * FROM orders WHERE (id = 1",
+      "SELECT * FROM orders GROUP id"
+    ],
+    "changes": [
+      "INSERT INTO orders (id) VALUES (1)",
+      "UPDATE orders SET status = 'x' WHERE id = 1",
+      "DELETE FROM orders",
+      "DROP TABLE orders",
+      "CREATE TABLE copies (id INTEGER)"
+    ]
+  }
+}

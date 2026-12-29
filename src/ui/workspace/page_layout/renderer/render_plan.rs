@@ -1,11 +1,14 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use crate::state::{
     PageLayoutV1, PageObjectKindV1, PageObjectV1, PageSetupV1, QueryResult, RectV1, ReportAssetsV1,
     ReportAttachmentsV1, length_to_points,
 };
-use crate::ui::workspace::page_layout::common::query_table::query_table_total_page_count;
+use crate::ui::workspace::page_layout::common::query_table::{
+    ColumnFit, query_table_row_slice_count, query_table_total_page_count, query_table_total_page_count_fit,
+};
 use crate::ui::workspace::page_layout::renderer::render_target::PageRenderTargetV1;
 use crate::ui::workspace::page_layout::renderer::widget_slice_context::PageRenderWidgetSliceContextV1;
 
@@ -82,8 +85,8 @@ pub(crate) struct PageRenderWidgetV1 {
     pub(crate) bounds: RectV1,
     /// Whether the widget can be edited on this page.
     pub(crate) editable: bool,
-    /// Original object payload needed by the downstream renderer.
-    pub(crate) source: PageObjectKindV1,
+    /// Original object payload needed by the downstream renderer, shared by all pages the widget is on.
+    pub(crate) source: Arc<PageObjectKindV1>,
     /// Total number of pages this widget spans horizontally.
     pub(crate) page_count: usize,
     /// Zero-based page index within the widget's horizontal sequence.
@@ -261,8 +264,7 @@ pub(crate) fn derive_page_render_plan(
             let widgets = page_layout
                 .objects
                 .iter()
-                // A widget this build does not know is not drawn.
-                .filter(|object| object.page_id == page.id && object.visible && !object.kind.is_unknown())
+                .filter(|object| is_drawn_on(object, &page.id))
                 .map(|object| render_widget_from_object(object, &query_results_by_query_id))
                 .collect::<Vec<_>>();
             let page_count = widgets
@@ -273,7 +275,7 @@ pub(crate) fn derive_page_render_plan(
 
             let columns_per_row = widgets
                 .iter()
-                .find_map(|widget| match &widget.source {
+                .find_map(|widget| match &*widget.source {
                     PageObjectKindV1::QueryTable(table) => Some(
                         crate::ui::workspace::page_layout::common::query_table::paginate_query_table_columns_fit(
                             &table.table.columns,
@@ -530,7 +532,7 @@ pub fn page_render_widget_slice_context_for_widget(
 
     // For query-table widgets, resolve column and row slice indexes
     // Find the query result for this widget
-    let query_name = match &widget.source {
+    let query_name = match &*widget.source {
         PageObjectKindV1::QueryTable(qt) => qt.query_key(),
         _ => return Err(PageRenderError::new("Widget is not a query table")),
     };
@@ -542,7 +544,7 @@ pub fn page_render_widget_slice_context_for_widget(
     };
 
     // Get the table columns from the widget's source
-    let table_columns = match &widget.source {
+    let table_columns = match &*widget.source {
         PageObjectKindV1::QueryTable(qt) => &qt.table.columns,
         _ => return Err(PageRenderError::new("Widget is not a query table")),
     };
@@ -551,7 +553,7 @@ pub fn page_render_widget_slice_context_for_widget(
     let table_width = widget.bounds.width.value;
     let table_height = widget.bounds.height.value
         ;
-    let table_height = match &widget.source {
+    let table_height = match &*widget.source {
         PageObjectKindV1::QueryTable(qt) => {
             crate::ui::workspace::page_layout::common::query_table::ColumnFit::from_table(&qt.table)
                 .rows_height(table_height)
@@ -589,17 +591,7 @@ pub fn page_render_widget_slice_context_for_widget(
     let column_slice_index = widget.page_index % column_slice_count;
     let row_slice_index = widget.page_index / column_slice_count;
 
-    // Get the rows for this row slice
-    let row_slices =
-        crate::ui::workspace::page_layout::common::query_table::paginate_query_table_rows(
-            &query_result.rows,
-            table_height,
-        );
-    let row_slice_count = row_slices.len();
-
-    if row_slice_count == 0 {
-        return Err(PageRenderError::new("No row slices found for query table"));
-    }
+    let row_slice_count = query_table_row_slice_count(query_result.rows.len(), table_height);
 
     let target = PageRenderTargetV1::new(page.page_id.clone(), page.page_index, 0);
     Ok(PageRenderWidgetSliceContextV1::new(
@@ -621,31 +613,53 @@ fn fallback_page_label(report_title: &str, page_index: usize) -> String {
     }
 }
 
+/// How many pages an object of a page definition continues over. Only tables continue.
+fn object_page_count<'a>(object: &PageObjectV1, result_of: impl Fn(&str) -> Option<&'a QueryResult>) -> usize {
+    match &object.kind {
+        PageObjectKindV1::QueryTable(table) => query_table_total_page_count_fit(
+            &table.table.columns,
+            result_of(&table.query_key()).map(|result| result.rows.as_slice()).unwrap_or_default(),
+            length_to_points(object.top_left_rect().width),
+            length_to_points(object.top_left_rect().height),
+            ColumnFit::from_table(&table.table),
+        ),
+        _ => 1,
+    }
+}
+
+/// Whether an object is drawn on the pages of a page definition. A widget this build does not know is not drawn.
+fn is_drawn_on(object: &PageObjectV1, page_id: &str) -> bool {
+    object.page_id == page_id && object.visible && !object.kind.is_unknown()
+}
+
+/// How many pages a page definition makes, which is what [`derive_page_render_plan`] would make of it, without making
+/// them.
+pub(crate) fn page_count_of<'a>(
+    page_id: &str,
+    objects: &[PageObjectV1],
+    result_of: impl Fn(&str) -> Option<&'a QueryResult>,
+) -> usize {
+    objects
+        .iter()
+        .filter(|object| is_drawn_on(object, page_id))
+        .map(|object| object_page_count(object, &result_of).max(1))
+        .max()
+        .unwrap_or(1)
+}
+
 /// Builds one derived widget record from one saved page object.
 fn render_widget_from_object(
     object: &PageObjectV1,
     query_results_by_query_id: &HashMap<String, QueryResult>,
 ) -> PageRenderWidgetV1 {
-    let page_count = match &object.kind {
-        PageObjectKindV1::QueryTable(table) => crate::ui::workspace::page_layout::common::query_table::query_table_total_page_count_fit(
-            &table.table.columns,
-            query_results_by_query_id
-                .get(&table.query_key())
-                .map(|result| result.rows.as_slice())
-                .unwrap_or_default(),
-            length_to_points(object.top_left_rect().width),
-            length_to_points(object.top_left_rect().height),
-            crate::ui::workspace::page_layout::common::query_table::ColumnFit::from_table(&table.table),
-        ),
-        _ => 1,
-    };
+    let page_count = object_page_count(object, |key| query_results_by_query_id.get(key));
     PageRenderWidgetV1 {
         object_id: object.id.clone(),
         z_index: object.z_index,
         kind: widget_kind_from_object(object),
         bounds: object.top_left_rect(),
         editable: !object.locked,
-        source: object.kind.clone(),
+        source: Arc::new(object.kind.clone()),
         page_count,
         page_index: 0,
     }
@@ -1080,7 +1094,7 @@ page_set_name: String::new(),
                         LengthV1::points(50.0),
                     ),
                     editable: true,
-                    source: PageObjectKindV1::TextFrame(TextFrameObjectV1::default()),
+                    source: PageObjectKindV1::TextFrame(TextFrameObjectV1::default()).into(),
                     page_count: 1,
                     page_index: 0,
                 }],
@@ -1190,7 +1204,7 @@ page_set_name: String::new(),
             report_file_path: None,
             query_results_by_query_id: std::collections::HashMap::from([(
                 "2d0040ad-214e-54bf-88ef-80c9f0c84ebd".to_string(),
-                crate::state::QueryResult { columns: Vec::new(), rows: Vec::new(), row_count: 0 },
+                crate::state::QueryResult { columns: Vec::new(), rows: Vec::new().into(), row_count: 0 },
             )]),
             pages: vec![super::PageRenderPageV1 {
 number_label:  String::new(),
@@ -1215,7 +1229,7 @@ page_set_name: String::new(),
                     source: PageObjectKindV1::QueryTable(crate::state::QueryTableFrameObjectV1 {
                         query_id: "2d0040ad-214e-54bf-88ef-80c9f0c84ebd".to_string(),
                         table: crate::state::QueryTableObjectV1::new(),
-                    }),
+                    }).into(),
                     page_count: 2,
                     page_index: 5, // Out of range
                 }],

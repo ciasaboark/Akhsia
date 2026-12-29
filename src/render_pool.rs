@@ -35,7 +35,10 @@ pub(crate) enum OutputTarget {
 /// while a long export is under way.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Priority {
+    /// Something the user is looking at.
     Interactive,
+    /// Something the user is likely to look at next.
+    Nearby,
     Background,
 }
 
@@ -180,6 +183,23 @@ impl<T: Send + 'static, O: Send + 'static> RenderPool<T, O> {
         state.workers.insert(target, running);
         drop(state);
         self.shared.ready.notify_all();
+    }
+
+    /// Looks over the tasks that have not started yet: `priority_of` says how soon each should run now, or that it is no
+    /// longer wanted. The unwanted ones are taken out of the queue and returned; their results never come.
+    pub(crate) fn revise(&self, mut priority_of: impl FnMut(&T, Priority) -> Option<Priority>) -> Vec<T> {
+        let mut state = lock(&self.shared);
+        let mut dropped = Vec::new();
+        for mut queued in std::mem::take(&mut state.queue) {
+            match priority_of(&queued.submission.task, queued.submission.priority) {
+                Some(priority) => {
+                    queued.submission.priority = priority;
+                    state.queue.push_back(queued);
+                }
+                None => dropped.push(queued.submission.task),
+            }
+        }
+        dropped
     }
 
     /// Sets how many workers stay running for each output target when nothing is waiting. Owners that need
@@ -384,5 +404,40 @@ mod tests {
         thread::sleep(Duration::from_millis(200));
         assert_eq!(pool.live_workers(), 1);
         assert_eq!(pool.outstanding(), 0);
+    }
+
+    #[test]
+    fn what_is_no_longer_wanted_leaves_the_queue_and_the_rest_is_reordered() {
+        let (entered, first_runs) = mpsc::channel();
+        let (release, held) = mpsc::channel::<()>();
+        let held = Arc::new(Mutex::new(held));
+        let mut pool: RenderPool<u32, u32> = RenderPool::with_processors(
+            move |_| {
+                let (entered, held) = (entered.clone(), held.clone());
+                Box::new(move |task| {
+                    if task == 0 {
+                        let _ = entered.send(());
+                        let _ = held.lock().map(|held| held.recv());
+                    }
+                    task
+                })
+            },
+            2,
+        );
+        // One worker, kept busy by the first task while the others wait.
+        for task in 0..6 {
+            pool.submit(submission(task, Priority::Interactive));
+        }
+        first_runs.recv_timeout(Duration::from_secs(5)).expect("the first task runs");
+        let dropped = pool.revise(|task, _| match task {
+            1 | 2 => None,
+            5 => Some(Priority::Interactive),
+            _ => Some(Priority::Nearby),
+        });
+        assert_eq!(dropped, [1, 2], "the task that is running is not in the queue any more");
+        release.send(()).expect("the worker waits");
+        let results: Vec<u32> = (0..4).filter_map(|_| pool.wait_result(Duration::from_secs(5))).collect();
+        assert_eq!(results, [0, 5, 3, 4]);
+        assert!(pool.wait_result(Duration::from_millis(50)).is_none(), "nothing comes of the dropped ones");
     }
 }

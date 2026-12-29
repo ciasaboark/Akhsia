@@ -618,6 +618,50 @@ pub(crate) fn app_formats() -> FormatSettings {
     APP_FORMATS.read().ok().and_then(|current| current.clone()).unwrap_or_default()
 }
 
+/// How much of a moment is told in [`clock_text`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ClockText {
+    /// The time of day.
+    Time,
+    /// The date and time of a moment in the current year.
+    DateThisYear,
+    /// The date and time of a moment in another year.
+    Date,
+    /// The date and time to the second.
+    Full,
+}
+
+/// Writes a moment for the app's own messages, in the format the user chose for times, or for dates with times. Where
+/// none was chosen it follows the locale, as briefly as `style` allows.
+pub(crate) fn clock_text(at: &chrono::DateTime<chrono::Local>, style: ClockText) -> String {
+    use chrono::{Datelike, Timelike};
+    let formats = app_formats();
+    let (format, brief) = match style {
+        ClockText::Time => (formats.times, "LT"),
+        ClockText::DateThisYear => (formats.date_times, "MMM D, LT"),
+        ClockText::Date => (formats.date_times, "MMM D, YYYY, LT"),
+        ClockText::Full => (formats.date_times, TemporalKind::DateTime.system_pattern()),
+    };
+    let parts = DateTimeParts {
+        year: at.year(),
+        month: at.month(),
+        day: at.day(),
+        hour: at.hour(),
+        minute: at.minute(),
+        second: at.second(),
+        millis: at.timestamp_subsec_millis(),
+        offset_minutes: Some(at.offset().local_minus_utc() / 60),
+        zone_name: None,
+        has_date: true,
+        has_time: true,
+    };
+    let chosen = match &format {
+        TemporalFormat::System => None,
+        TemporalFormat::Preset { pattern } | TemporalFormat::Custom { pattern } => MomentPattern::parse(pattern).ok(),
+    };
+    chosen.or_else(|| MomentPattern::parse(brief).ok()).and_then(|pattern| pattern.format(&parts)).unwrap_or_default()
+}
+
 /// Everything needed to format the cells of one column, resolved once and reused for every cell.
 #[derive(Clone, Debug)]
 pub(crate) struct ColumnFormatter {

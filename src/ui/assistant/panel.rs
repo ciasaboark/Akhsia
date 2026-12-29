@@ -1,6 +1,7 @@
 //! The chat sidebar: the conversation, what the assistant is doing, and where the user writes.
 
 use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -9,8 +10,11 @@ use akhsia_ai::model::ReasoningLevel;
 use relm4::gtk;
 use relm4::gtk::{gdk, gio, glib, pango};
 
+use super::chat_view::ChatView;
+use super::copied::CopiedNote;
 use super::completion;
-use super::items::{Actions, ItemView};
+use super::items::{Actions, ItemView, Kept};
+use super::times::{self, Showing};
 use super::approval_card::Extra;
 use super::gate_strip::GateStrip;
 use crate::assistant::chat_images::{self, ChatImage};
@@ -156,7 +160,7 @@ struct Widgets {
     attach: gtk::Button,
     /// The images attached to the message being written, above the text.
     staged: gtk::Box,
-    items: gtk::Box,
+    items: ChatView,
     scrolled: gtk::ScrolledWindow,
     /// The control at the bottom of the conversation, shown while messages the user has not seen are below the view.
     jump: gtk::Revealer,
@@ -166,6 +170,8 @@ struct Widgets {
     progress: gtk::Box,
     dots: gtk::Box,
     status: gtk::Label,
+    /// How long the running turn has taken, beside what it is doing.
+    elapsed: gtk::Label,
     connection: gtk::DropDown,
     model: gtk::DropDown,
     reasoning: gtk::DropDown,
@@ -191,10 +197,37 @@ struct Widgets {
     queued_text: gtk::Label,
 }
 
+/// The tokens a connection has used today and this month, and its limits.
+fn usage_text(stored: &StoredConnection, used: akhsia_ai::limits::TokenTotals) -> String {
+    let limits = stored.connection.limits;
+    let line = |period: &str, used: u64, limit: Option<u64>| match limit {
+        Some(limit) => format!("{period}: {} of {} tokens", grouped(used), grouped(limit)),
+        None => format!("{period}: {} tokens", grouped(used)),
+    };
+    format!(
+        "Tokens used by {}\n{}\n{}",
+        stored.connection.title(),
+        line("Today", used.today, limits.daily),
+        line("This month", used.this_month, limits.monthly)
+    )
+}
+
 struct Panel {
     session: ChatSession,
     widgets: Widgets,
-    views: RefCell<Vec<ItemView>>,
+    /// The items near the view, which are the only ones with widgets.
+    views: RefCell<BTreeMap<usize, ItemView>>,
+    /// What the user did to each item, which outlasts its widgets.
+    kept: RefCell<Vec<Kept>>,
+    /// The items whose text has grown since it was last shown, and what shows it.
+    grown: RefCell<BTreeSet<usize>>,
+    grown_due: RefCell<Option<glib::SourceId>>,
+    /// Which times the user wants to see.
+    showing: Cell<Showing>,
+    /// Runs when a time shown in the chat reads differently next. Only while the chat is on screen.
+    times_due: RefCell<Option<glib::SourceId>>,
+    /// Counts the seconds of the running turn. Only while the chat is on screen.
+    counting: RefCell<Option<glib::SourceId>>,
     actions: RefCell<Option<Rc<Actions>>>,
     choices: RefCell<Choices>,
     refreshing: Cell<bool>,
@@ -216,6 +249,85 @@ struct Panel {
 }
 
 impl Panel {
+    /// Brings the times of one item up to date.
+    fn show_item_times(&self, index: usize) {
+        let (showing, now) = (self.showing.get(), self.session.now());
+        let item = self.session.times(index).and_then(|item| times::item(&item, showing, now));
+        let turn = self.session.turn_ended_at(index).filter(|_| showing.durations).map(times::turn);
+        if let Some(view) = self.views.borrow().get(&index) {
+            view.show_times(item.as_ref(), turn.as_deref());
+        }
+        // A response shows its own time beside its button, on a line that is always there.
+        let own = item.is_some() && !self.session.is_response(index);
+        self.widgets.items.set_lines(index, i32::from(own) + i32::from(turn.is_some()));
+    }
+
+    /// Brings every time in the chat up to date, and keeps them so while the chat is on screen.
+    fn show_times(self: &Rc<Self>) {
+        for index in 0..self.session.item_count() {
+            self.show_item_times(index);
+        }
+        self.time_next_change();
+        self.count();
+    }
+
+    /// Waits for the moment at which a time in the chat reads differently.
+    fn time_next_change(self: &Rc<Self>) {
+        if let Some(due) = self.times_due.borrow_mut().take() {
+            due.remove();
+        }
+        if !self.showing.get().timestamps || !self.widgets.scrolled.is_mapped() {
+            return;
+        }
+        let items = (0..self.session.item_count()).filter_map(|index| self.session.times(index));
+        let Some(wait) = times::next_change(items, self.session.now()) else { return };
+        let panel = Rc::downgrade(self);
+        // A little late rather than early, when nothing would have changed yet.
+        let due = glib::timeout_add_local_once(wait + std::time::Duration::from_millis(50), move || {
+            if let Some(panel) = panel.upgrade() {
+                panel.times_due.borrow_mut().take();
+                panel.show_times();
+            }
+        });
+        *self.times_due.borrow_mut() = Some(due);
+    }
+
+    /// Shows how long the running turn has taken, and counts on every second.
+    fn count(self: &Rc<Self>) {
+        let took = self.session.turn_running().filter(|_| self.showing.get().durations);
+        self.widgets.elapsed.set_visible(took.is_some());
+        if let Some(took) = took {
+            self.widgets.elapsed.set_text(&times::running(took));
+        }
+        if took.is_none() || !self.widgets.scrolled.is_mapped() {
+            if let Some(counting) = self.counting.borrow_mut().take() {
+                counting.remove();
+            }
+            return;
+        }
+        if self.counting.borrow().is_some() {
+            return;
+        }
+        let panel = Rc::downgrade(self);
+        let counting = glib::timeout_add_local(std::time::Duration::from_secs(1), move || {
+            let Some(panel) = panel.upgrade() else { return glib::ControlFlow::Break };
+            if let Some(took) = panel.session.turn_running() {
+                panel.widgets.elapsed.set_text(&times::running(took));
+            }
+            glib::ControlFlow::Continue
+        });
+        *self.counting.borrow_mut() = Some(counting);
+    }
+
+    /// Takes over which times the user wants to see.
+    fn show_chosen_times(self: &Rc<Self>) {
+        let preferences = self.session.service().preferences();
+        let showing = Showing { timestamps: preferences.show_timestamps, durations: preferences.show_durations };
+        if self.showing.replace(showing) != showing {
+            self.show_times();
+        }
+    }
+
     fn scroll_to_end(&self) {
         let adjustment = self.widgets.scrolled.vadjustment();
         adjustment.set_value(adjustment.upper() - adjustment.page_size());
@@ -229,6 +341,7 @@ impl Panel {
     /// Records whether the view is at the end. Being at the end has seen everything, so the control goes.
     fn set_following(&self, following: bool) {
         self.follow.set(following);
+        self.widgets.items.stay_at_end(following);
         if following {
             self.unseen.set(None);
             self.widgets.jump.set_reveal_child(false);
@@ -251,25 +364,80 @@ impl Panel {
         self.widgets.jump.set_reveal_child(true);
     }
 
+    /// Shows text that has grown a little later, together with what arrives until then. Text comes in many small
+    /// pieces, and each time it is shown all of it is read and laid out again.
+    fn show_grown_soon(self: &Rc<Self>, index: usize) {
+        self.grown.borrow_mut().insert(index);
+        if self.grown_due.borrow().is_some() {
+            return;
+        }
+        let panel = Rc::downgrade(self);
+        let due = glib::timeout_add_local_once(GROWN_EVERY, move || {
+            if let Some(panel) = panel.upgrade() {
+                panel.grown_due.borrow_mut().take();
+                panel.show_grown();
+            }
+        });
+        *self.grown_due.borrow_mut() = Some(due);
+    }
+
+    fn show_grown(self: &Rc<Self>) {
+        if let Some(due) = self.grown_due.borrow_mut().take() {
+            due.remove();
+        }
+        for index in std::mem::take(&mut *self.grown.borrow_mut()) {
+            self.show_item(crate::assistant::transcript::Change::Updated(index));
+            self.show_item_times(index);
+        }
+    }
+
     fn update(self: &Rc<Self>, update: &Update) {
         match update {
-            Update::Transcript(change) => self.show_item(*change),
+            Update::Transcript(change) => {
+                use crate::assistant::transcript::Change;
+                if let Change::Updated(index) = *change
+                    && self.session.grows(index)
+                {
+                    self.show_grown_soon(index);
+                    return;
+                }
+                self.show_grown();
+                self.show_item(*change);
+                match *change {
+                    Change::Updated(index) => self.show_item_times(index),
+                    Change::Added(index) => {
+                        // What came before it may have ended with it.
+                        if let Some(before) = index.checked_sub(1) {
+                            self.show_item_times(before);
+                        }
+                        self.show_item_times(index);
+                        self.time_next_change();
+                    }
+                }
+            }
             Update::Cleared => {
                 self.staged.borrow_mut().clear();
                 self.empty_staged_row();
+                self.grown.borrow_mut().clear();
+                self.show_grown();
+                self.widgets.items.clear();
                 self.views.borrow_mut().clear();
-                while let Some(child) = self.widgets.items.first_child() {
-                    self.widgets.items.remove(&child);
-                }
+                self.kept.borrow_mut().clear();
                 self.set_following(true);
                 self.show_empty();
+                self.show_times();
             }
-            Update::Activity => self.show_activity(),
+            Update::Activity => {
+                // Among others when a turn ends, which must not leave the end of its text waiting.
+                self.show_grown();
+                self.show_activity();
+                self.show_times();
+            }
             Update::Steering => {
                 self.show_queued();
                 self.update_send();
             }
-            Update::Unsent(text) => self.put_back(text),
+            Update::Unsent { words, images } => self.put_back(words, images),
             Update::Selection => self.show_choices(),
             Update::Gates => self.widgets.gates.show(&self.session.open_gates()),
         }
@@ -277,7 +445,6 @@ impl Panel {
 
     fn show_item(self: &Rc<Self>, change: crate::assistant::transcript::Change) {
         use crate::assistant::transcript::Change;
-        let Some(actions) = self.actions.borrow().clone() else { return };
         match change {
             Change::Added(index) => {
                 let Some(item) = self.session.item(index) else { return };
@@ -288,35 +455,41 @@ impl Panel {
                     // Something new arrived below what the user is reading.
                     self.show_jump(unseen_of(&item));
                 }
-                let view = ItemView::new(&item, &actions);
-                self.widgets.items.append(&view.widget);
-                self.views.borrow_mut().push(view);
-                // A new item that is posted while the view is at the end is brought into view once it has been laid out.
-                if self.follow.get() {
-                    let panel = Rc::downgrade(self);
-                    glib::idle_add_local_once(move || {
-                        if let Some(panel) = panel.upgrade()
-                            && panel.follow.get()
-                        {
-                            panel.scroll_to_end();
-                        }
-                    });
-                }
+                self.kept.borrow_mut().push(Kept::default());
+                self.widgets.items.add();
                 self.show_empty();
             }
             Change::Updated(index) => {
-                let Some(item) = self.session.item(index) else { return };
-                if let Some(view) = self.views.borrow_mut().get_mut(index) {
+                // One that is not loaded is built from the item's newest form when it is.
+                self.widgets.items.adopt(index);
+                if let Some(view) = self.views.borrow_mut().get_mut(&index)
+                    && let (Some(item), Some(actions)) = (self.session.item(index), self.actions.borrow().clone())
+                {
                     view.update(&item, &actions);
                 }
             }
         }
     }
 
+    /// Builds the widget of an item that comes near the view.
+    fn build_item(&self, index: usize) -> gtk::Widget {
+        let (item, kept, actions) = (self.session.item(index), self.kept.borrow().get(index).cloned(), self.actions.borrow().clone());
+        let (Some(item), Some(kept), Some(actions)) = (item, kept, actions) else {
+            return gtk::Box::new(gtk::Orientation::Vertical, 0).upcast();
+        };
+        let view = ItemView::new(&item, &kept, &actions);
+        let widget = view.widget.clone().upcast();
+        let (showing, now) = (self.showing.get(), self.session.now());
+        let item = self.session.times(index).and_then(|item| times::item(&item, showing, now));
+        let turn = self.session.turn_ended_at(index).filter(|_| showing.durations).map(times::turn);
+        view.show_times(item.as_ref(), turn.as_deref());
+        self.views.borrow_mut().insert(index, view);
+        widget
+    }
+
     fn show_empty(&self) {
         let empty = self.session.item_count() == 0;
         self.widgets.empty.set_visible(empty);
-        self.widgets.items.set_visible(!empty);
         self.widgets.set_up.set_visible(self.choices.borrow().connections.is_empty());
     }
 
@@ -342,15 +515,23 @@ impl Panel {
         self.widgets.queued_text.set_text(queued.as_deref().unwrap_or_default());
     }
 
-    /// Puts a message that was not sent back in front of what is being written.
-    fn put_back(&self, text: &str) {
+    /// Puts a message that was not sent back in front of what is being written, with its images.
+    fn put_back(self: &Rc<Self>, text: &str, images: &[ChatImage]) {
         let buffer = self.widgets.input.buffer();
         let written = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
         if written.trim().is_empty() {
             buffer.set_text(text);
-        } else {
+        } else if !text.is_empty() {
             buffer.set_text(&format!("{text}\n\n{written}"));
         }
+        let back = images.iter().filter_map(|image| {
+            let png = self.session.service().images().png(&image.id).ok()?;
+            let picture = gdk::Texture::from_bytes(&glib::Bytes::from(&png)).ok()?;
+            Some(Staged { image: image.clone(), thumbnail: card_thumbnail(&picture, &png), picture })
+        });
+        self.staged.borrow_mut().splice(..0, back);
+        self.show_staged();
+        self.update_send();
     }
 
     fn update_send(&self) {
@@ -589,6 +770,23 @@ impl Panel {
         self.widgets.staged.set_visible(!staged.is_empty());
     }
 
+    /// An item, or a part of it, as Markdown that says what it is.
+    fn formatted(&self, index: usize, part: super::formatted::Part) -> Option<String> {
+        let times = self.session.times(index).and_then(|times| times::copied(&times, self.showing.get()));
+        Some(super::formatted::item(&self.session.item(index)?, self.kept.borrow().get(index)?, part, times.as_deref()))
+    }
+
+    /// Copies what is selected in the message being written when the keyboard is there, and else in the chat. The chat's
+    /// selection can be copied from the message too, as long as nothing is selected in it.
+    fn copy(&self, formatted: bool) {
+        let input = &self.widgets.input;
+        if input.has_focus() && input.buffer().has_selection() {
+            input.emit_copy_clipboard();
+        } else {
+            self.widgets.items.copy(formatted);
+        }
+    }
+
     /// Pastes from the clipboard into the message. A picture is attached, files, or paths to files, are added, and
     /// anything else is pasted as text. Returns whether the paste was taken over, so the composer does not paste it too.
     fn paste_from_clipboard(self: &Rc<Self>) -> bool {
@@ -651,7 +849,7 @@ impl Panel {
             "/connection" => self.open_picker(self.connection_picker(), "There are no connections. Set one up first."),
             "/reasoning" => self.open_picker(self.reasoning_picker(), "This model has no reasoning levels to choose from."),
             "/thinking" => self.open_picker(completion::thinking_picker(session.selection().show_thinking), ""),
-            "/usage" => session.information(self.usage_text()),
+            "/usage" => self.tell_usage(),
             "/revoke" => {
                 if session.open_gates().is_empty() {
                     session.information("No approvals are remembered.");
@@ -664,6 +862,7 @@ impl Panel {
                 Some(text) => {
                     if let Some(display) = gdk::Display::default() {
                         display.clipboard().set_text(&text);
+                        super::selecting::tell_copied(&self.widgets.items, &text);
                     }
                 }
                 None => session.information("There is no reply to copy yet."),
@@ -722,25 +921,19 @@ impl Panel {
         completion::reasoning_picker(DEFAULT_REASONING, &self.choices.borrow().levels, self.session.selection().reasoning)
     }
 
-    /// The tokens the current connection has used today and this month, and its limits.
-    fn usage_text(&self) -> String {
+    /// Says how many tokens the current connection has used today and this month, and its limits.
+    fn tell_usage(&self) {
         let selection = self.session.selection();
-        let service = self.session.service();
-        let Some(stored) = selection.connection.as_deref().and_then(|id| service.connection(id)) else {
-            return "There is no connection, so no tokens have been used.".to_owned();
+        let session = self.session.clone();
+        let Some(stored) = selection.connection.as_deref().and_then(|id| session.service().connection(id)) else {
+            return session.information("There is no connection, so no tokens have been used.");
         };
-        let used = service.usage(&stored.connection.id);
-        let limits = stored.connection.limits;
-        let line = |period: &str, used: u64, limit: Option<u64>| match limit {
-            Some(limit) => format!("{period}: {} of {} tokens", grouped(used), grouped(limit)),
-            None => format!("{period}: {} tokens", grouped(used)),
-        };
-        format!(
-            "Tokens used by {}\n{}\n{}",
-            stored.connection.title(),
-            line("Today", used.today, limits.daily),
-            line("This month", used.this_month, limits.monthly)
-        )
+        glib::spawn_future_local(async move {
+            session.information(match session.service().usage(&stored.connection.id).await {
+                Ok(used) => usage_text(&stored, used),
+                Err(_) => String::from("The tokens used could not be read. Try again."),
+            });
+        });
     }
 
     /// Takes a choice of a picker: it changes the chat's selection the same way the choosers do.
@@ -1078,6 +1271,9 @@ fn jump_to_latest() -> (gtk::Revealer, gtk::Button) {
 /// How far from the end the view can be and still count as being at the end, in pixels.
 const AT_END_PX: f64 = 4.0;
 
+/// How often text that is arriving is shown.
+const GROWN_EVERY: std::time::Duration = std::time::Duration::from_millis(50);
+
 /// How tall the fade behind the control is. It starts clear a little above the control and is strongest at the bottom.
 const JUMP_FADE_HEIGHT: i32 = 72;
 
@@ -1304,19 +1500,15 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
     let set_up = gtk::Button::builder().label("Add a Provider").halign(gtk::Align::Center).css_classes(["suggested-action", "pill"]).build();
     empty.append(&set_up);
 
-    let items = gtk::Box::new(gtk::Orientation::Vertical, 12);
     let dots = typing_dots();
     let status = gtk::Label::builder().ellipsize(pango::EllipsizeMode::End).css_classes(["ai-pill"]).build();
     let progress = gtk::Box::builder().spacing(8).visible(false).build();
     progress.append(&dots);
     progress.append(&status);
-    let conversation = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).margin_top(12).margin_bottom(12).margin_start(12).margin_end(12).build();
-    conversation.append(&empty);
-    conversation.append(&items);
-    conversation.append(&progress);
-    // Clicking into a long text to select some of it must not move the chat.
-    let viewport = gtk::Viewport::builder().child(&conversation).scroll_to_focus(false).build();
-    let scrolled = gtk::ScrolledWindow::builder().child(&viewport).vexpand(true).hscrollbar_policy(gtk::PolicyType::Never).build();
+    let elapsed = gtk::Label::builder().visible(false).ellipsize(pango::EllipsizeMode::End).css_classes(["dim-label", "caption", "numeric", "ai-time"]).build();
+    progress.append(&elapsed);
+    let items = ChatView::new(&empty, &progress);
+    let scrolled = gtk::ScrolledWindow::builder().child(&items).vexpand(true).hscrollbar_policy(gtk::PolicyType::Never).build();
 
     let ChooserRow { row: choosers, attach, connection, model, reasoning, overflow, all, without_reasoning } = chooser_row();
 
@@ -1400,6 +1592,8 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
     let layers = gtk::Overlay::new();
     layers.set_child(Some(&scrolled));
     layers.add_overlay(&jump);
+    let copied = CopiedNote::new();
+    layers.add_overlay(&copied.widget);
     column.append(&layers);
     column.append(&queued);
     column.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
@@ -1421,12 +1615,28 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
         }
     });
     actions_group.add_action(&changes_action);
+    let copied_action = gio::SimpleAction::new("copied", Some(glib::VariantTy::UINT64));
+    copied_action.connect_activate({
+        let (jump, jump_button) = (jump.clone(), jump_button.clone());
+        move |_, characters| {
+            // Over the control at the bottom rather than on it.
+            let above = if jump.reveals_child() { jump_button.height() + jump_button.margin_bottom() } else { 0 };
+            copied.show(characters.and_then(glib::Variant::get).unwrap_or_default(), above);
+        }
+    });
+    actions_group.add_action(&copied_action);
     column.insert_action_group("chat", Some(&actions_group));
 
     let panel = Rc::new(Panel {
         session: session.clone(),
-        widgets: Widgets { gates, attach: attach.clone(), staged: staged.clone(), items, scrolled: scrolled.clone(), jump: jump.clone(), jump_button: jump_button.clone(), empty, set_up: set_up.clone(), progress, dots, status, connection, model: model.clone(), reasoning: reasoning.clone(), overflow, input: input.clone(), choice_box: choice_box.clone(), choice_list: choice_list.clone(), choice_scroll: choice_scroll.clone(), choice_layer: choice_layer.clone(), composer: writing.clone(), send: send.clone(), send_shown, stop_shown, hint, hint_shown, focus: focus.clone(), queued, queued_heading, queued_text },
+        widgets: Widgets { gates, attach: attach.clone(), staged: staged.clone(), items, scrolled: scrolled.clone(), jump: jump.clone(), jump_button: jump_button.clone(), empty, set_up: set_up.clone(), progress, dots, status, elapsed, connection, model: model.clone(), reasoning: reasoning.clone(), overflow, input: input.clone(), choice_box: choice_box.clone(), choice_list: choice_list.clone(), choice_scroll: choice_scroll.clone(), choice_layer: choice_layer.clone(), composer: writing.clone(), send: send.clone(), send_shown, stop_shown, hint, hint_shown, focus: focus.clone(), queued, queued_heading, queued_text },
         views: RefCell::default(),
+        kept: RefCell::default(),
+        grown: RefCell::default(),
+        grown_due: RefCell::default(),
+        showing: Cell::default(),
+        times_due: RefCell::default(),
+        counting: RefCell::default(),
         completion: RefCell::new(None),
         completion_dismissed: Cell::new(false),
         reports: RefCell::default(),
@@ -1465,6 +1675,44 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
         },
     }));
 
+    panel.widgets.items.set_items(
+        {
+            let panel = Rc::downgrade(&panel);
+            move |index| match panel.upgrade() {
+                Some(panel) => panel.build_item(index),
+                None => gtk::Box::new(gtk::Orientation::Vertical, 0).upcast(),
+            }
+        },
+        {
+            let panel = Rc::downgrade(&panel);
+            move |index| {
+                if let Some(panel) = panel.upgrade() {
+                    panel.views.borrow_mut().remove(&index);
+                }
+            }
+        },
+    );
+    panel.widgets.items.set_texts({
+        let panel = Rc::downgrade(&panel);
+        move |index| panel.upgrade().and_then(|panel| Some(super::items::pieces(&panel.session.item(index)?, panel.kept.borrow().get(index)?))).unwrap_or_default()
+    });
+    panel.widgets.items.set_formatted({
+        let panel = Rc::downgrade(&panel);
+        move |index, part| panel.upgrade().and_then(|panel| panel.formatted(index, part)).unwrap_or_default()
+    });
+    // For the app's own shortcuts for copying, which are different ones from those of the chat's widgets.
+    for (name, formatted) in [("copy", false), ("copy-formatted", true)] {
+        let action = gio::SimpleAction::new(name, None);
+        action.connect_activate({
+            let panel = Rc::downgrade(&panel);
+            move |_, _| {
+                if let Some(panel) = panel.upgrade() {
+                    panel.copy(formatted);
+                }
+            }
+        });
+        actions_group.add_action(&action);
+    }
     let adjustment = scrolled.vadjustment();
     adjustment.connect_value_changed({
         let panel = Rc::downgrade(&panel);
@@ -1474,26 +1722,6 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
             }
         }
     });
-    adjustment.connect_changed({
-        let panel = Rc::downgrade(&panel);
-        move |_| {
-            // Any change of size while the view is at the end keeps it there, including a request for approval that is
-            // waiting: that request is what the user has to see. The view is moved once the size has been laid out.
-            if let Some(panel) = panel.upgrade()
-                && panel.follow.get()
-            {
-                let panel = Rc::downgrade(&panel);
-                glib::idle_add_local_once(move || {
-                    if let Some(panel) = panel.upgrade()
-                        && panel.follow.get()
-                    {
-                        panel.scroll_to_end();
-                    }
-                });
-            }
-        }
-    });
-
     jump_button.connect_clicked({
         let panel = Rc::downgrade(&panel);
         move |_| {
@@ -1575,6 +1803,13 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
                 && let Some(panel) = panel.upgrade()
                 && panel.paste_from_clipboard()
             {
+                return glib::Propagation::Stop;
+            }
+            if key.to_lower() == gdk::Key::c
+                && modifiers.contains(gdk::ModifierType::CONTROL_MASK)
+                && let Some(panel) = panel.upgrade()
+            {
+                panel.copy(modifiers.contains(gdk::ModifierType::SHIFT_MASK));
                 return glib::Propagation::Stop;
             }
             // Enter sends; with Shift it starts a new line.
@@ -1798,10 +2033,15 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
         move |update| panel.update(update)
     });
     let listener: Rc<dyn Fn()> = {
-        let session = session.clone();
+        let (session, panel) = (session.clone(), Rc::downgrade(&panel));
         Rc::new(move || {
-            let session = session.clone();
-            glib::idle_add_local_once(move || session.connections_changed());
+            let (session, panel) = (session.clone(), panel.clone());
+            glib::idle_add_local_once(move || {
+                session.connections_changed();
+                if let Some(panel) = panel.upgrade() {
+                    panel.show_chosen_times();
+                }
+            });
         })
     };
     session.service().listen(&listener);
@@ -1810,6 +2050,17 @@ pub(super) fn build(session: ChatSession, close: Rc<dyn Fn()>, open_settings: Rc
     });
     panel.show_choices();
     panel.show_activity();
+    panel.show_chosen_times();
+    // Out of sight nothing is counted, and what was missed is made up for on return.
+    for signal in ["map", "unmap"] {
+        let panel = Rc::downgrade(&panel);
+        scrolled.connect_local(signal, true, move |_| {
+            if let Some(panel) = panel.upgrade() {
+                panel.show_times();
+            }
+            None
+        });
+    }
 
     choice_layer.set_child(Some(&column));
     let bin = adw::BreakpointBin::builder().child(&choice_layer).width_request(MIN_WIDTH).height_request(240).build();
@@ -2045,6 +2296,98 @@ mod tests {
         let control = first_where::<gtk::Button>(&panel, &|button| button.has_css_class("ai-jump")).unwrap();
         let reveal = control.ancestor(gtk::Revealer::static_type()).and_downcast::<gtk::Revealer>().unwrap();
         (fixture, panel, window, control, reveal)
+    }
+
+    #[gtk::test]
+    fn copying_from_the_chat_is_told_in_a_note_that_goes_again() {
+        adw::init().unwrap();
+        let fixture = Fixture::scripted(glib::MainContext::default(), vec![Step::text("One **two**.\n\n- three")]);
+        let panel = build(fixture.session.clone(), Rc::new(|| {}), Rc::new(|| {}), crate::ui::assistant::dock::AttachFolder::none(), &super::Chrome::new());
+        let window = gtk::Window::new();
+        window.set_child(Some(&panel));
+        window.set_default_size(super::super::dock::OPEN_WIDTH, 500);
+        window.present();
+        assert!(fixture.session.send("Count"));
+        fixture.rest();
+        settle();
+        let note = first_where::<gtk::Label>(&panel, &|label| label.has_css_class("ai-copied")).unwrap();
+        let reveal = note.ancestor(gtk::Revealer::static_type()).and_downcast::<gtk::Revealer>().unwrap();
+        let copied = || {
+            let got = Rc::new(RefCell::new(String::new()));
+            let into = got.clone();
+            panel.clipboard().read_text_async(gio::Cancellable::NONE, move |text| {
+                into.replace(text.ok().flatten().map(|text| text.to_string()).unwrap_or_default());
+            });
+            settle();
+            got.take()
+        };
+        // From the message box there is nothing to copy yet, and nothing is said.
+        let input = first_where::<gtk::TextView>(&panel, &|_| true).unwrap();
+        input.grab_focus();
+        input.activate_action("chat.copy", None).unwrap();
+        assert!(!reveal.reveals_child());
+
+        let chat = first_where::<ChatView>(&panel, &|_| true).unwrap();
+        chat.activate_action("text.select-all", None).unwrap();
+        chat.activate_action("chat.copy", None).unwrap();
+        assert!(reveal.reveals_child() && !reveal.can_target());
+        assert_eq!(note.text(), "Copied 24 characters to clipboard");
+        assert_eq!(copied(), "Count\n\nOne two.\n\n• three");
+
+        chat.activate_action("chat.copy-formatted", None).unwrap();
+        assert_eq!(copied(), "## User\n\nCount\n\n## Assistant\n\nOne **two**.\n\n- three");
+
+        // Text selected in the message comes before the chat's, and the button of a response copies its Markdown.
+        input.buffer().set_text("Written");
+        input.grab_focus();
+        input.buffer().select_range(&input.buffer().start_iter(), &input.buffer().end_iter());
+        input.activate_action("chat.copy", None).unwrap();
+        assert_eq!(copied(), "Written");
+        first_where::<gtk::Button>(&panel, &|button| button.tooltip_text().is_some_and(|text| text == "Copy response")).unwrap().emit_clicked();
+        assert_eq!(note.text(), "Copied 21 characters to clipboard");
+        for _ in 0..4 {
+            settle();
+        }
+        assert!(!reveal.reveals_child(), "it goes by itself");
+        window.close();
+    }
+
+    #[gtk::test]
+    fn a_call_that_was_opened_is_still_open_after_scrolling_away_and_back() {
+        adw::init().unwrap();
+        let long = "A reply long enough to take up several lines of the conversation, so that there is something to scroll past. ".repeat(6);
+        let mut steps = vec![Step::calls(&[("list_connections", serde_json::json!({}))])];
+        steps.extend((0..12).map(|_| Step::text(&long)));
+        let fixture = Fixture::scripted(glib::MainContext::default(), steps);
+        fixture.session.service().update_preferences(|preferences| preferences.show_durations = true).unwrap();
+        let panel = build(fixture.session.clone(), Rc::new(|| {}), Rc::new(|| {}), crate::ui::assistant::dock::AttachFolder::none(), &super::Chrome::new());
+        let window = gtk::Window::new();
+        window.set_child(Some(&panel));
+        window.set_default_size(super::super::dock::OPEN_WIDTH, 500);
+        window.present();
+        let card = || first_where::<gtk::Box>(&panel, &|found| found.has_css_class("ai-tool-card"));
+        assert!(fixture.session.send("What is open?"));
+        fixture.rest();
+        settle();
+        first_where::<gtk::Button>(&panel, &|button| button.has_css_class("ai-tool-pill")).expect("the call").emit_clicked();
+        settle();
+        assert!(card().is_some_and(|card| card.is_visible()));
+        for number in 2..=12 {
+            assert!(fixture.session.send(&format!("Message {number}")));
+            fixture.rest();
+        }
+        settle();
+        assert!(card().is_none(), "its widgets are gone while it is far from the view");
+        let adjustment = first_where::<gtk::ScrolledWindow>(&panel, &|_| true).unwrap().vadjustment();
+        adjustment.set_value(0.0);
+        settle();
+        assert!(card().is_some_and(|card| card.is_visible()), "it is open as it was left");
+        assert!(shown::<gtk::Label>(&panel).iter().any(|label| label.text() == "What is open?"));
+        // A new conversation leaves nothing of it.
+        fixture.session.new_conversation();
+        settle();
+        assert!(card().is_none() && shown::<gtk::Label>(&panel).iter().any(|label| label.text() == "How can I help?"));
+        window.close();
     }
 
     #[gtk::test]
@@ -2844,6 +3187,32 @@ mod tests {
     }
 
     #[gtk::test]
+    fn a_message_taken_back_brings_its_images_with_it() {
+        use crate::assistant::session::gate_tests::{Fixture, retitle};
+        adw::init().unwrap();
+        crate::icons::register();
+        let fixture = Fixture::on(glib::MainContext::default(), vec![retitle(1, "A")]);
+        let panel = build(fixture.session.clone(), Rc::new(|| {}), Rc::new(|| {}), crate::ui::assistant::dock::AttachFolder::none(), &super::Chrome::new());
+        let window = gtk::Window::new();
+        window.set_child(Some(&panel));
+        window.present();
+        settle();
+        let texture = gdk::MemoryTexture::new(2, 2, gdk::MemoryFormat::R8g8b8a8, &glib::Bytes::from_owned(vec![255u8; 16]), 8);
+        let image = fixture.session.add_image("logo.png", "source", &texture.save_to_png_bytes(), 2, 2).unwrap();
+        assert!(fixture.session.send("Go"));
+        assert!(fixture.session.steer_with("look at this", std::slice::from_ref(&image)));
+        // Before the turn has had any chance to take it.
+        fixture.session.take_back();
+        settle();
+        let input = shown::<gtk::TextView>(&panel).into_iter().find(|view| view.is_editable()).unwrap();
+        let buffer = input.buffer();
+        assert_eq!(buffer.text(&buffer.start_iter(), &buffer.end_iter(), false), "look at this", "without the id");
+        assert_eq!(shown::<gtk::Picture>(&panel).len(), 1, "the image is on the message again");
+        fixture.session.stop();
+        window.destroy();
+    }
+
+    #[gtk::test]
     fn files_dropped_on_the_chat_are_added_up_to_the_most_images() {
         use crate::assistant::session::gate_tests::{Fixture, retitle};
         adw::init().unwrap();
@@ -3018,6 +3387,59 @@ mod tests {
         assert!(!fixture.session.is_running());
         assert!(!revealed(stop.upcast_ref()) && revealed(send.upcast_ref()));
         assert_eq!(fixture.title(1), "Sales");
+        window.close();
+    }
+
+    #[gtk::test]
+    fn the_chat_shows_the_times_that_are_switched_on() {
+        use crate::assistant::session::gate_tests::{Fixture, retitle};
+        adw::init().unwrap();
+        crate::icons::register();
+        let fixture = Fixture::on(glib::MainContext::default(), vec![retitle(1, "A")]);
+        let panel = build(fixture.session.clone(), Rc::new(|| {}), Rc::new(|| {}), crate::ui::assistant::dock::AttachFolder::none(), &super::Chrome::new());
+        let window = gtk::Window::new();
+        window.set_child(Some(&panel));
+        window.set_default_size(super::super::dock::OPEN_WIDTH, 760);
+        window.present();
+        settle();
+        let times = || -> Vec<String> {
+            let labels = shown::<gtk::Label>(&panel).into_iter().filter(|label| label.has_css_class("ai-time") && label.is_visible() && label.is_mapped());
+            labels.map(|label| label.text().to_string()).collect()
+        };
+        let choose = |timestamps, durations| {
+            let service = fixture.session.service();
+            service.update_preferences(|preferences| (preferences.show_timestamps, preferences.show_durations) = (timestamps, durations)).unwrap();
+            settle();
+        };
+        shown::<gtk::TextView>(&panel).pop().unwrap().buffer().set_text("Rename it");
+        shown::<gtk::Button>(&panel).into_iter().find(|button| button.tooltip_text().is_some_and(|text| text == "Send")).unwrap().emit_clicked();
+        fixture.rest();
+        settle();
+        assert_eq!(times(), Vec::<String>::new(), "off to begin with");
+        fixture.pass(65);
+
+        // Both switches cover what is in the chat already, and the running turn counts.
+        choose(true, true);
+        assert_eq!(times(), ["1 minute ago", "1 minute ago", "1 minute ago", "1m 5s · 1m 5s waiting for you"]);
+        fixture.pass(1);
+        // The count goes on by itself.
+        settle();
+        settle();
+        assert_eq!(times().last().unwrap(), "1m 6s · 1m 6s waiting for you");
+
+        click(&panel, "Allow Report Edit");
+        settle();
+        fixture.rest();
+        settle();
+        let ended = times();
+        assert_eq!(ended.last().unwrap(), "Turn took 1m 6s · 1m 6s waiting for you", "{ended:?}");
+        assert!(ended.iter().any(|text| text == "just now"), "{ended:?}");
+        choose(false, true);
+        assert_eq!(times(), ["Turn took 1m 6s · 1m 6s waiting for you"], "a time still, but next to nothing for the rest");
+        choose(true, false);
+        assert!(times().iter().all(|text| text.ends_with("ago") || text == "just now"), "{:?}", times());
+        choose(false, false);
+        assert_eq!(times(), Vec::<String>::new());
         window.close();
     }
 

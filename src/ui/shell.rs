@@ -2,7 +2,7 @@ use relm4::gtk;
 use relm4::gtk::prelude::*;
 use relm4::prelude::*;
 
-use crate::state::{AppState, PageLayoutV1, ReportPreview, ReportSelection};
+use crate::state::{AppState, PageLayoutV1, ReportSelection};
 
 use super::{
     MainToolbarComponent, MainToolbarInput, MenuBarComponent, MenuBarInput, MenuBarOutput,
@@ -49,11 +49,6 @@ pub(crate) enum ShellOutput {
     SetTableMinimapVisible(bool),
     /// Reports a shell command invocation.
     Command(ShellCommand),
-    /// Publishes one captured report preview back to the app model.
-    PreviewCaptured {
-        report_id: u64,
-        preview: ReportPreview,
-    },
     /// Reports the current table-view report element selection.
     ReportSelectionChanged(Vec<ReportSelection>),
     /// Reports that a table-layout query tab was selected.
@@ -256,11 +251,6 @@ impl SimpleComponent for ShellComponent {
                 WorkspaceOutput::ManageConnections => {
                     sender
                         .output(ShellOutput::Command(ShellCommand::ManageConnections))
-                        .expect("app component should stay alive for shell lifetime");
-                }
-                WorkspaceOutput::PreviewCaptured { report_id, preview } => {
-                    sender
-                        .output(ShellOutput::PreviewCaptured { report_id, preview })
                         .expect("app component should stay alive for shell lifetime");
                 }
                 WorkspaceOutput::ReportSelectionChanged(selection) => {

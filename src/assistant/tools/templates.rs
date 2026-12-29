@@ -7,7 +7,8 @@ use serde_json::{Value, json};
 
 use super::widget_reference::check_chart_style;
 use super::page_edits::{MAX_WIDGETS, changed_widget, describe_widget, keep_links, page_setup, read_widget, shown, sized, unused_id};
-use super::{AppAccess, Context, Edit, Plan, Target, Tool, change_list, hide_folders, name, object, preview, report_property, text};
+use super::stored::Need;
+use super::{AppAccess, Context, Edit, Plan, Target, Tool, change_list, hide_folders, name, named, object, preview, report_property, text};
 use crate::state::default_page_report::build_default_page_layout_for_query_with_uuid;
 use crate::state::template::{
     AktFileV1, TEMPLATE_FORMAT_VERSION, TEMPLATE_KIND, TemplateCreatedWith, TemplateExportOptions, TemplateInfoV1, build_template,
@@ -25,16 +26,29 @@ pub(super) fn value_of(file: &AktFileV1) -> Result<Value, String> {
 
 /// The template a call is about.
 fn editable(context: &Context<'_>, id: &str) -> Result<AktFileV1, String> {
-    let Some(facts) = context.app.templates().into_iter().find(|template| template.id == id) else {
+    let Some(file) = context.found.template(id)? else {
         return Err(format!("This tool call was automatically rejected because there is no template with id {id}. It may have been deleted. Use list_templates."));
     };
-    if facts.open_in_editor {
+    if is_open(context.app, id) {
         return Err(format!(
             "This tool call was automatically rejected because the template \"{}\" is open in the template editor, where the user is working on it. Ask them to close it first.",
-            facts.title
+            file.template.title
         ));
     }
-    context.app.template_file(id)?.ok_or_else(|| format!("The template with id {id} cannot be read."))
+    Ok(file.clone())
+}
+
+/// Whether a template is open in the template editor.
+pub(super) fn is_open(app: &dyn AppAccess, id: &str) -> bool {
+    app.open_templates().iter().any(|(open, _)| open == id)
+}
+
+/// Why a change of a template cannot be taken back at the moment.
+pub(crate) fn not_now(app: &dyn AppAccess, target: &Target) -> Result<(), String> {
+    match target {
+        Target::Template { template_id } if is_open(app, template_id) => Err(String::from("The template is open in the template editor. Close it and try again.")),
+        _ => Ok(()),
+    }
 }
 
 fn free_title(context: &Context<'_>, wanted: &str, except: Option<&str>) -> Result<String, String> {
@@ -42,7 +56,7 @@ fn free_title(context: &Context<'_>, wanted: &str, except: Option<&str>) -> Resu
     if wanted.is_empty() {
         return Err(String::from("A template needs a title."));
     }
-    if context.app.templates().iter().any(|template| template.title == wanted && Some(template.id.as_str()) != except) {
+    if context.found.templates()?.iter().any(|template| template.title == wanted && Some(template.id.as_str()) != except) {
         return Err(format!("There already is a template titled \"{wanted}\"."));
     }
     Ok(wanted)
@@ -259,15 +273,13 @@ fn delete(context: &mut Context<'_>, input: Delete) -> Result<Plan, String> {
     })
 }
 
-/// Writes the template with `id`, a new one when the id is empty, or deletes it. Returns its id.
-pub(super) fn write(app: &mut dyn AppAccess, id: &str, value: Option<&Value>) -> Result<String, String> {
-    if app.templates().iter().any(|template| template.id == id && template.open_in_editor) {
-        return Err(String::from("The template is open in the template editor. Close it and try again."));
+/// The template a call is about, and the list, for whether a new title is free.
+fn one_and_the_list(input: &Value) -> Vec<Need> {
+    let mut needs = named("template_id", Need::Template)(input);
+    if input["title"].is_string() {
+        needs.push(Need::Templates);
     }
-    let file = value
-        .map(|value| serde_json::from_value::<AktFileV1>(value.clone()).map_err(|_| String::from("The recorded value cannot be read.")))
-        .transpose()?;
-    app.write_template(id, file)
+    needs
 }
 
 pub(super) fn tools() -> Vec<Tool> {
@@ -286,7 +298,8 @@ pub(super) fn tools() -> Vec<Tool> {
                 object(json!({ "title": { "type": "string" }, "description": { "type": "string" }, "from_page_set": source, "page_setup": setup(), "widgets": widgets() }), &["title"]),
             ),
             create,
-        ),
+        )
+        .needing(|_| vec![Need::Templates]),
         Tool::edit(
             ToolSpec::action(
                 "edit_template",
@@ -297,10 +310,12 @@ pub(super) fn tools() -> Vec<Tool> {
                 object(json!({ "template_id": template(), "title": { "type": "string" }, "description": { "type": "string" }, "page_setup": setup(), "add_widgets": widgets(), "edit_widgets": widgets(), "delete_widgets": { "type": "array", "items": { "type": "string" } } }), &["template_id"]),
             ),
             edit,
-        ),
+        )
+        .needing(one_and_the_list),
         Tool::edit(
             ToolSpec::action("delete_template", Area::Templates, Access::Delete, "Delete a saved template.", "Deletes a template that is not open in the editor.", object(json!({ "template_id": template() }), &["template_id"])),
             delete,
-        ),
+        )
+        .needing(named("template_id", Need::Template)),
     ]
 }

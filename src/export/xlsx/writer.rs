@@ -179,7 +179,7 @@ mod tests {
                         ResultCell::value(String::from("bravo")),
                     ],
                 },
-            ],
+            ].into(),
             row_count: 2,
         }
     }

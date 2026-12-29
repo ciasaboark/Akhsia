@@ -42,12 +42,17 @@ mod redaction;
 mod report_storage;
 mod scheduler;
 mod sql_completion;
+mod sql_dialects;
+mod sql_format;
+mod sql_names;
 mod state;
 mod system_tray;
 mod template_catalog;
 mod template_storage;
 #[cfg(test)]
 mod uat_data;
+#[cfg(test)]
+mod showcase_data;
 mod ui;
 mod session_end;
 mod single_instance;

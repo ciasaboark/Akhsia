@@ -67,7 +67,8 @@ A report **uses a schema** when one of its queries contains the `??schema??` mar
 schema. Then:
 
 - The **status bar** shows a **schema selector**, a drop-down beside the connection's name, listing the enabled schemas, with a
-  check mark beside the one in use. Choose another to run the report against that schema. The report counts as changed, and is refreshed at once.
+  check mark beside the one in use. Choose another to run the report against that schema. The report counts as changed, and
+  the queries that use the marker run again at once.
 - If a connection has no schemas, or no query uses the marker, the selector is not shown.
 - The [Table Layout](../table-layout/index.md), the page layouts and the exports show the data of the selected schema.
 - Where Akhsia shows the database of a query, such as in the [Database Name](../page-set-editor/widgets/database-name.md) [widget](../page-set-editor/widgets/index.md),

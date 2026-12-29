@@ -137,8 +137,9 @@ fn unknown_level(value: &str, source: &str) -> String {
 }
 
 /// Libraries whose lines carry what the log must not: relm4 writes every message a component is sent, whole, at `info`,
-/// and those messages hold query results, report contents and connection settings. Only their warnings are kept.
-const QUIETED: [&str; 1] = ["relm4"];
+/// and those messages hold query results, report contents and connection settings. sqlparser writes about a thousand
+/// lines at `debug` for each query it parses. Only their warnings are kept.
+const QUIETED: [&str; 2] = ["relm4", "sqlparser"];
 
 /// What is asked of the log: `level` for everything, except the libraries that are kept to their warnings.
 fn specification(level: LevelFilter) -> LogSpecification {
@@ -230,8 +231,10 @@ mod tests {
     fn libraries_that_write_whole_messages_are_kept_to_their_warnings() {
         for level in [LevelFilter::Trace, LevelFilter::Info, LevelFilter::Warn, LevelFilter::Error] {
             let specification = specification(level);
-            let relm4 = specification.module_filters().iter().find(|filter| filter.module_name.as_deref() == Some("relm4")).expect("relm4 has its own level");
-            assert_eq!(relm4.level_filter, level.min(LevelFilter::Warn));
+            for library in ["relm4", "sqlparser"] {
+                let own = specification.module_filters().iter().find(|filter| filter.module_name.as_deref() == Some(library)).expect("it has its own level");
+                assert_eq!(own.level_filter, level.min(LevelFilter::Warn), "{library}");
+            }
             let default = specification.module_filters().iter().find(|filter| filter.module_name.is_none()).expect("a default level");
             assert_eq!(default.level_filter, level);
         }

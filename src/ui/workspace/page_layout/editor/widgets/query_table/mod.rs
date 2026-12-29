@@ -27,7 +27,7 @@ use crate::ui::workspace::page_layout::common::text_layout::{
 fn query_table_visible_rows<'a>(
     query_result: Option<&'a QueryResult>,
     table_height: f64,
-) -> Vec<&'a ResultRow> {
+) -> &'a [ResultRow] {
     query_result
         .map(|result| query_table_rows_for_page_slice(&result.rows, table_height, 0))
         .unwrap_or_default()
@@ -230,7 +230,7 @@ mod tests {
                 ResultRow {
                     values: vec![ResultCell::value("row-3".to_string())],
                 },
-            ],
+            ].into(),
             row_count: 3,
         };
 
@@ -374,7 +374,7 @@ mod tests {
     fn query_table_body_rows_keep_no_result_placeholder_behavior() {
         let result = QueryResult {
             columns: vec![ResultColumn::new("first".to_string(), None)],
-            rows: vec![],
+            rows: vec![].into(),
             row_count: 0,
         };
 

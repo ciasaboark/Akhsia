@@ -69,6 +69,14 @@ fn model_info(model: &Value) -> Option<ModelInfo> {
     })
 }
 
+fn picture(png: &[u8]) -> Value {
+    json!({"type": "image", "source": {
+        "type": "base64",
+        "media_type": "image/png",
+        "data": base64::engine::general_purpose::STANDARD.encode(png),
+    }})
+}
+
 fn content(message: &Message, origin: &str) -> Vec<Value> {
     // A response of this model goes back exactly as it came.
     if let Some(data) = message.blocks.iter().find_map(|block| match block {
@@ -82,18 +90,13 @@ fn content(message: &Message, origin: &str) -> Vec<Value> {
         .iter()
         .filter_map(|block| match block {
             Block::Text { text } if !text.is_empty() => Some(json!({"type": "text", "text": text})),
+            Block::Picture(attached) => Some(picture(&attached.png)),
             Block::ToolCall(call) => {
                 Some(json!({"type": "tool_use", "id": call.id, "name": call.name, "input": call.input}))
             }
             Block::ToolResult(result) => {
                 let mut parts = vec![json!({"type": "text", "text": result.content})];
-                parts.extend(result.images.iter().map(|image| {
-                    json!({"type": "image", "source": {
-                        "type": "base64",
-                        "media_type": "image/png",
-                        "data": base64::engine::general_purpose::STANDARD.encode(image),
-                    }})
-                }));
+                parts.extend(result.images.iter().map(|image| picture(image)));
                 Some(json!({"type": "tool_result", "tool_use_id": result.call_id, "content": parts, "is_error": result.is_error}))
             }
             Block::Text { .. } | Block::Thinking { .. } | Block::Opaque { .. } => None,
@@ -307,6 +310,12 @@ mod tests {
     use super::*;
     use crate::provider::ToolDefinition;
     use crate::providers::fake_server::{Answer, FakeServer};
+
+    #[test]
+    fn a_picture_the_user_attached_follows_the_text_of_the_message() {
+        let message = Message::user_with("what is this?", vec![crate::model::Picture { id: "p1".into(), png: vec![1, 2, 3] }]);
+        assert_eq!(content(&message, "x"), [json!({"type": "text", "text": "what is this?"}), json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AQID"}})]);
+    }
 
     #[tokio::test]
     async fn a_response_with_thinking_text_and_a_tool_call() {

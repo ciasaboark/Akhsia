@@ -146,19 +146,25 @@ pub(super) fn connect_classified(
 /// Opens an isolated test session with a native login timeout, then verifies
 /// driver/database metadata. No report SQL or write probe is ever executed.
 pub(super) fn test_connection(profile: &ConnectionProfile, timeout: std::time::Duration) -> Result<(), String> {
+    let connection = open_within(profile, timeout)?.map_err(connection_test_error)?;
+    connection.database_management_system_name().map(|_| ()).map_err(connection_test_error)
+}
+
+/// Opens a session of its own, with a native login timeout. The outer error is one of the profile's settings, and the
+/// inner one is the driver's.
+pub(super) fn open_within(profile: &ConnectionProfile, timeout: std::time::Duration) -> Result<Result<odbc_api::Connection<'static>, OdbcError>, String> {
     let connection_string = build_connection_string(profile)?;
     let environment = odbc_environment()?;
     // Safety: Only the standard integer-valued access-mode attribute is applied,
     // exactly as in the regular connection path; no borrowed attribute memory.
-    let connection = unsafe {
+    Ok(unsafe {
         environment.connect_with_connection_string_and_driver_specific_options(
             &connection_string,
             ConnectionOptions { login_timeout_sec: Some(timeout.as_secs().clamp(1, u32::MAX as u64) as u32),
                 ..ConnectionOptions::default() },
             AccessModeOptions { allow_writes: profile.allow_writes },
         )
-    }.map_err(connection_test_error)?;
-    connection.database_management_system_name().map(|_| ()).map_err(connection_test_error)
+    })
 }
 
 /// Gives useful failure categories without displaying raw driver diagnostics,

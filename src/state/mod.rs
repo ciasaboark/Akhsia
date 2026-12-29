@@ -14,7 +14,6 @@ pub(crate) mod query_table_column_matching;
 mod report_definition;
 mod report_layout;
 pub(crate) mod report_layout_validation;
-mod report_preview;
 mod report_prompt;
 mod report_selection;
 pub(crate) mod template;
@@ -36,7 +35,7 @@ pub(crate) use edit_history::{
     DEFAULT_EDIT_HISTORY_LIMIT, EDIT_MERGE_WINDOW, EditHistory, PageLayoutEdit, ReportEdit,
 };
 pub(crate) use execution_state::{ExecutionErrorAction, ExecutionState, FailureKind};
-pub(crate) use open_report_state::{DataLoadStage, OpenReportState};
+pub(crate) use open_report_state::{DataLoadStage, OpenReportState, QueryRunInputs};
 pub(crate) use query_result::{QueryResult, ResultCell, ResultColumn, ResultRow};
 pub(crate) use query_table_column_matching::{
     ColumnValueTypeV1, CurrentQueryColumnV1, reconcile_query_table_columns,
@@ -58,7 +57,6 @@ pub(crate) use report_layout::{
     WatermarkObjectV1, WatermarkPresetV1, length_to_points, DEFAULT_WATERMARK_COLOR,
 };
 pub(crate) use widget_config::{UnknownWidgetV1, WidgetLoadInfoV1};
-pub(crate) use report_preview::ReportPreview;
 pub(crate) use report_prompt::{
     PromptDataType, PromptDateConfig, PromptDateDefaultKind, PromptDateTimeConfig,
     PromptNumberConfig, PromptPredefinedValuesConfig, PromptStringConfig, PromptTimeConfig,

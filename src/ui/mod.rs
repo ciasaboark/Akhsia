@@ -38,6 +38,10 @@ mod report_editor;
 mod scheduler_editor;
 pub(crate) mod scheduler_window;
 mod shell;
+pub(crate) mod sql_check_memo;
+mod sql_argument_hint;
+mod sql_names_hint;
+mod sql_suggestions;
 mod status_bar;
 pub(crate) mod tab_strip;
 pub(crate) mod column_layout;
@@ -63,7 +67,7 @@ pub(crate) use menu_bar::{MenuBarComponent, MenuBarInput, MenuBarOutput, MenuBar
 pub(crate) use new_report_dialog::compute_report_editor_query_diff;
 pub(crate) use new_report_dialog::{
     EditReportDraft, NewReportDraft, ReportDialogInitialTab, ReportEditorQueryDiffV2,
-    SqlCompletionMetadataProvider, apply_editor_style_scheme, query_parts_from_rendered_text, show_edit_query_dialog_at_tab,
+    apply_editor_style_scheme, query_parts_from_rendered_text, show_edit_query_dialog_at_tab,
     show_imported_report_dialog, show_new_report_dialog, sql_execution_review_reasons,
     unsafe_sql_statement_names,
 };

@@ -8,64 +8,59 @@ use std::sync::Arc;
 
 use crate::render_pool::OutputTarget;
 use crate::ui::workspace::page_layout::renderer::cairo_draw::{
-    PageBitmapV1, render_page_bitmap, render_page_rect, render_page_thumbnail,
+    PageBitmapV1, render_page_rect, render_page_thumbnail, render_page_with_overview,
 };
 use crate::ui::workspace::page_layout::renderer::pdf::page_size_points;
 use crate::ui::workspace::page_layout::renderer::render_plan::PageRenderPlanV1;
 
-/// A render asked for by the page set viewer. The generation says which page set view asked for it.
+/// A render asked for by the page set viewer.
 pub(crate) enum RasterTask {
-    /// A whole page, `width_px` pixels wide.
-    Page { generation: u64, plan: Arc<PageRenderPlanV1>, page_index: usize, width_px: u32 },
+    /// A whole page, `width_px` pixels wide, and a copy of it `overview_px` wide for the minimap.
+    Page { plan: Arc<PageRenderPlanV1>, page_index: usize, width_px: u32, overview_px: Option<u32> },
     /// A rectangle of a big page, in pixels of the page `width_px` wide.
     Detail {
-        generation: u64,
         plan: Arc<PageRenderPlanV1>,
         page_index: usize,
         width_px: u32,
         rect: (i32, i32, i32, i32),
     },
     /// A small overview of a page for the minimap.
-    Thumbnail { generation: u64, plan: Arc<PageRenderPlanV1>, page_index: usize, width_px: u32 },
+    Thumbnail { plan: Arc<PageRenderPlanV1>, page_index: usize, width_px: u32 },
 }
 
 /// What a render produced. A render that failed has no bitmap.
 pub(crate) enum RasterOutput {
-    Page { generation: u64, page_index: usize, width_px: u32, bitmap: Option<PageBitmapV1> },
+    Page { page_index: usize, width_px: u32, bitmap: Option<PageBitmapV1>, overview: Option<PageBitmapV1> },
     Detail {
-        generation: u64,
         page_index: usize,
         width_px: u32,
         rect: (i32, i32, i32, i32),
         bitmap: Option<PageBitmapV1>,
     },
-    Thumbnail { generation: u64, page_index: usize, width_px: u32, bitmap: Option<PageBitmapV1> },
+    Thumbnail { page_index: usize, width_px: u32, bitmap: Option<PageBitmapV1> },
 }
 
 fn run(task: RasterTask) -> RasterOutput {
     match task {
-        RasterTask::Page { generation, plan, page_index, width_px } => RasterOutput::Page {
-            generation,
-            page_index,
-            width_px,
-            bitmap: render_page_bitmap(&plan, page_index, f64::from(width_px)).ok(),
-        },
-        RasterTask::Detail { generation, plan, page_index, width_px, rect } => {
+        RasterTask::Page { plan, page_index, width_px, overview_px } => {
+            let (bitmap, overview) = render_page_with_overview(&plan, page_index, f64::from(width_px), overview_px)
+                .map_or((None, None), |(bitmap, overview)| (Some(bitmap), overview));
+            RasterOutput::Page { page_index, width_px, bitmap, overview }
+        }
+        RasterTask::Detail { plan, page_index, width_px, rect } => {
             let page_width = plan
                 .pages
                 .get(page_index)
                 .map_or(612.0, |page| page_size_points(&page.page_setup).0);
             let scale = f64::from(width_px) / page_width;
             RasterOutput::Detail {
-                generation,
-                page_index,
+                    page_index,
                 width_px,
                 rect,
                 bitmap: render_page_rect(&plan, page_index, scale, rect).ok(),
             }
         }
-        RasterTask::Thumbnail { generation, plan, page_index, width_px } => RasterOutput::Thumbnail {
-            generation,
+        RasterTask::Thumbnail { plan, page_index, width_px } => RasterOutput::Thumbnail {
             page_index,
             width_px,
             bitmap: render_page_thumbnail(&plan, page_index, f64::from(width_px)).ok(),

@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::TryRecvError;
 use std::thread;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use directories::BaseDirs;
 use relm4::gtk;
@@ -42,11 +42,11 @@ use crate::query_execution::{
 use crate::report_storage::{
     PersistedReportPreview, import_report_with_version, normalize_report_path, save_report,
 };
-use crate::sql_completion::SqlMetadataCache;
+use crate::sql_names::{NamesRequest, SqlNames};
 use crate::state::{
-    AppState, ConnectionProfile, ConnectionRuntimeState, ConnectionType, ExecutionErrorAction,
-    ExecutionState, OpenReportState, QueryPart, QueryResult, ReportAssetsV1, ReportAttachmentsV1,
-    ReportDefinition, ReportLayout, ReportPreview, ReportPrompt, ReportQuery, ReportSelection,
+    AppState, ConnectionProfile, ConnectionRuntimeState, ExecutionErrorAction,
+    ExecutionState, OpenReportState, QueryPart, QueryResult, QueryRunInputs, ReportAssetsV1, ReportAttachmentsV1,
+    ReportDefinition, ReportLayout, ReportPrompt, ReportQuery, ReportSelection,
     CopyKind, next_select_all_target, selection_to_clipboard_text,
 };
 use crate::ui::reconcile_query_page_sets;
@@ -56,7 +56,7 @@ use crate::ui::workspace::page_layout::common::runtime::PageLayoutQueryRuntime;
 use crate::ui::workspace::page_layout::renderer::report_preview;
 use crate::ui::{
     EditReportDraft, NewReportDraft, ReportDialogInitialTab, ReportEditorQueryDiffV2, ShellCommand,
-    ShellComponent, ShellInput, ShellOutput, SqlCompletionMetadataProvider, action_state_for_state,
+    ShellComponent, ShellInput, ShellOutput, action_state_for_state,
     blueprint::error_dialog::AkhErrorDialog, show_about_window, show_desktop_integration_prompt,
     show_edit_connection_window, show_edit_query_dialog_at_tab, show_imported_report_dialog,
     show_manage_connections_window, show_new_report_dialog, show_preferences_window,
@@ -67,10 +67,11 @@ use crate::ui::{
 const MAX_EXECUTION_EVENTS_PER_POLL: usize = 8;
 /// Poll interval used to pull background execution updates into GTK.
 const EXECUTION_POLL_INTERVAL_MS: u64 = 16;
+/// How long the progress of running queries is gathered before it is shown. A large result arrives in many pieces, and
+/// showing each of them would keep the window too busy to answer clicks.
+const PROGRESS_SHOWN_EVERY_MS: u64 = 100;
 /// Short delay that lets GTK paint the refresh overlay before query work begins.
 const EXECUTION_START_DELAY_MS: u64 = 250;
-/// Duration that database metadata remains fresh for SQL completion.
-const SQL_METADATA_CACHE_TTL: Duration = Duration::from_secs(2 * 60 * 60);
 /// Amount of effective scroll movement needed before Ctrl-wheel changes zoom.
 
 /// Returns a stable path used when deciding whether a report file is already open.
@@ -269,6 +270,34 @@ fn enabled_schema_names(profile: &ConnectionProfile) -> Vec<String> {
     names
 }
 
+/// Which queries a run is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RunScope {
+    /// Every query, for fresh data: a refresh, or a report that was just opened or created.
+    All,
+    /// Only the queries without a result for what they are now: after an edit, new prompt answers or another schema.
+    Needed,
+}
+
+/// Returns the prompt answers that still fit after the report's prompts were edited. An answer goes when its prompt is
+/// gone or now asks for something else; a new message or help text does not change what was answered.
+fn prompt_answers_after_edit(
+    answers: &HashMap<String, String>,
+    old: &[ReportPrompt],
+    new: &[ReportPrompt],
+) -> HashMap<String, String> {
+    answers
+        .iter()
+        .filter(|(name, _)| {
+            let kind = |prompts: &[ReportPrompt]| {
+                prompts.iter().find(|prompt| prompt.variable_name == **name).map(|prompt| prompt.data_type.clone())
+            };
+            kind(new).is_some_and(|new| Some(new) == kind(old))
+        })
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect()
+}
+
 /// Returns prompt definitions used by the query, preserving prompt-manager order.
 pub(crate) fn used_prompts(report: &ReportDefinition) -> Vec<ReportPrompt> {
     let used_names = used_prompt_names(report)
@@ -296,11 +325,16 @@ pub(crate) struct AppModel {
     preference_store: PreferenceStore,
     /// Follows the size and state of the main window, to remember them.
     window_tracker: Rc<crate::window_state::Tracker>,
-    sql_metadata_cache: Rc<RefCell<SqlMetadataCache>>,
+    /// The names of tables and columns that SQL editors suggest.
+    sql_names: SqlNames,
+    /// Connections that an open SQL editor asked for, whether or not a report uses them.
+    editor_connections: HashSet<String>,
     next_connection_id: Rc<Cell<u64>>,
     next_report_id: u64,
     next_execution_token: u64,
     inflight_results: HashMap<(u64, u64, usize), QueryResult>,
+    /// Whether progress of running queries is waiting to be shown.
+    run_progress_waiting: bool,
     inflight_query_indices: HashMap<(u64, u64), usize>,
     pending_execution_batches: HashMap<(u64, u64, String), VecDeque<usize>>,
     /// Immutable approved payloads, removed when each query is dispatched or cancelled.
@@ -385,6 +419,7 @@ pub(crate) enum AppInput {
     /// Continues one run only if its queries and execution inputs still match the review.
     RunReportAfterUnsafeReview {
         report_id: u64,
+        scope: RunScope,
         consent: ExecutionConsent,
     },
     /// Starts the dirty-close flow for the whole application.
@@ -417,9 +452,12 @@ pub(crate) enum AppInput {
     ConnectionProfilesUpdated(Vec<ConnectionProfile>),
     /// Applies one background query execution update to the active report state.
     ExecutionUpdate(ReportExecutionEvent),
+    /// Shows the progress of running queries that was gathered since it was last shown.
+    ShowRunProgress,
     /// Applies runtime prompt values and continues report execution.
     PromptValuesSubmitted {
         report_id: u64,
+        scope: RunScope,
         values: HashMap<String, String>,
     },
     /// The prompt dialog was closed without running the report.
@@ -429,12 +467,17 @@ pub(crate) enum AppInput {
         connection_name: String,
         result: Result<(), String>,
     },
+    /// An SQL editor needs a connection, or none any more, to suggest names.
+    EditorNames(NamesRequest),
     /// Reports that a Save As dialog was dismissed without choosing a path.
     SaveReportAsCanceled,
     /// Clears the active report table selection.
     ClearReportSelection,
     /// Selects every data cell in the active table-view report.
-    SelectAllReportData,
+    SelectAllReportData {
+        /// Always with the headers. Otherwise they are added when all the data is selected already.
+        with_headers: bool,
+    },
     /// Applies one Ctrl-mouse-wheel zoom movement from the main window.
     /// Applies one preference change from the Preferences window.
     PreferenceChanged { key: String, value: PreferenceValue },
@@ -742,7 +785,7 @@ mod tests {
         let definition =
             report_with_queries(vec![report_query("Write", "UPDATE entries SET value = ?")]);
         let report = OpenReportState::new(1, definition, None, None, None, false, HashMap::new());
-        let mut review = super::UnsafeExecutionReview::for_report(&report);
+        let mut review = super::UnsafeExecutionReview::for_report(&report, &[0]);
         let query = ExecutableQuery {
             sql: String::from("UPDATE entries SET value = ?"),
             params: vec![QueryParameter::Number(String::from("2"))],
@@ -784,9 +827,9 @@ mod tests {
             OpenReportState::new(1, definition, None, None, None, false, HashMap::new());
         let mut profile = test_connection_profile("Audit");
         report.active_connection_name = Some(profile.name.clone());
-        let first = super::UnsafeExecutionReview::for_execution(&report, &[profile.clone()]);
+        let first = super::UnsafeExecutionReview::for_execution(&report, &[profile.clone()], &[0]);
         profile.allow_writes = !profile.allow_writes;
-        let changed = super::UnsafeExecutionReview::for_execution(&report, &[profile.clone()]);
+        let changed = super::UnsafeExecutionReview::for_execution(&report, &[profile.clone()], &[0]);
         assert_ne!(
             first, changed,
             "A changed access mode requires fresh consent."
@@ -794,7 +837,7 @@ mod tests {
         profile.connection_type = crate::state::ConnectionType::Odbc;
         profile.driver_name = String::from("Unrecognized Audit Driver");
         assert!(
-            super::execution_context_review_reason(&report, &[profile]).is_some(),
+            super::execution_context_review_reason(&report, &[profile], &[0]).is_some(),
             "Unknown execution dialects must require acknowledgment."
         );
     }
@@ -814,7 +857,7 @@ mod tests {
          */
         report.report.queries[0] = report_query("Main", "UPDATE entries SET value = 2");
         assert!(super::execution_needs_unsafe_review(&report, None));
-        let review = super::UnsafeExecutionReview::for_report(&report);
+        let review = super::UnsafeExecutionReview::for_report(&report, &[0]);
         assert!(!super::execution_needs_unsafe_review(
             &report,
             Some(&review)
@@ -827,10 +870,10 @@ mod tests {
         // A delayed confirmation must not authorize different SQL or different runtime inputs.
         report.report.queries[0] = report_query("Main", "DELETE FROM entries");
         assert!(super::execution_needs_unsafe_review(&report, Some(&review)));
-        let review = super::UnsafeExecutionReview::for_report(&report);
+        let review = super::UnsafeExecutionReview::for_report(&report, &[0]);
         report.active_connection_name = Some(String::from("Other database"));
         assert!(super::execution_needs_unsafe_review(&report, Some(&review)));
-        let review = super::UnsafeExecutionReview::for_report(&report);
+        let review = super::UnsafeExecutionReview::for_report(&report, &[0]);
         report
             .prompt_values
             .insert(String::from("filter"), String::from("changed"));
@@ -844,7 +887,7 @@ mod tests {
         // Legacy single-query reports have no stored query UUID. Their adapter
         // must not generate a different approval identity on every comparison.
         report.report.queries.clear();
-        let review = super::UnsafeExecutionReview::for_report(&report);
+        let review = super::UnsafeExecutionReview::for_report(&report, &[0]);
         assert!(!super::execution_needs_unsafe_review(
             &report,
             Some(&review)
@@ -1057,7 +1100,7 @@ mod tests {
                     ResultCell::value(String::from("1")),
                     ResultCell::value(String::from("alpha")),
                 ],
-            }],
+            }].into(),
             row_count: 1,
         }
     }
@@ -1325,6 +1368,31 @@ mod tests {
         );
     }
 
+    /// The page set being viewed is saved with its own report, and choosing one is not an unsaved change.
+    #[test]
+    fn report_definition_for_save_takes_the_page_set_viewed_in_that_report() {
+        use crate::state::{PageDefinitionV1, PageLayoutV1};
+        use crate::ui::workspace::page_layout::common::layout_adapter::set_shown_page_set;
+        let ids = || vec![String::from("page-1"), String::from("page-2"), String::from("page-3")];
+        let open = |id: u64| {
+            let mut definition = report_with_queries(vec![connected_report_query("Query 1", "select 1", "Local")]);
+            definition.page_layout = Some(PageLayoutV1 {
+                page_definitions: ids().into_iter().map(|id| PageDefinitionV1::new_default(id.clone(), id)).collect(),
+                last_page_set_id: Some(String::from("page-3")),
+                ..PageLayoutV1::default()
+            });
+            OpenReportState::new(id, definition, Some(String::from("Local")), None, None, false, HashMap::new())
+        };
+        let (first, second, untouched) = (open(8101), open(8102), open(8103));
+        set_shown_page_set(8101, "page-1", ids());
+        set_shown_page_set(8102, "page-2", ids());
+        let saved = |report: &OpenReportState| report_definition_for_save(report).page_layout.unwrap().last_page_set_id;
+        assert_eq!(saved(&first).as_deref(), Some("page-1"));
+        assert_eq!(saved(&second).as_deref(), Some("page-2"));
+        assert_eq!(saved(&untouched).as_deref(), Some("page-3"), "not viewed since it was opened");
+        assert!(!first.dirty);
+    }
+
     #[test]
     fn report_definition_for_save_preserves_attachments() {
         /*
@@ -1525,6 +1593,133 @@ mod tests {
         assert!(diff.added_query_names.is_empty());
         assert!(diff.removed_query_names.is_empty());
         assert!(diff.edited_query_names.is_empty());
+    }
+
+    /// Builds an open report with three queries on one connection, each with a result for what it is now.
+    fn report_with_results(profile: &ConnectionProfile) -> OpenReportState {
+        let mut definition = report_with_queries(vec![
+            connected_report_query("Alpha", "select 1", &profile.name),
+            connected_report_query("Beta", "select ??region??", &profile.name),
+            connected_report_query("Gamma", "select 3 from ??schema??.t", &profile.name),
+        ]);
+        definition.queries[1].query_parts = vec![
+            QueryPart::Text { value: String::from("select ") },
+            QueryPart::Prompt { variable_name: String::from("region") },
+        ];
+        definition.queries[2].query_parts = vec![
+            QueryPart::Text { value: String::from("select 3 from ") },
+            QueryPart::SelectedSchema,
+            QueryPart::Text { value: String::from(".t") },
+        ];
+        let mut report = OpenReportState::new(1, definition, None, Some(String::from("east")), None, false, HashMap::new());
+        report.prompt_values.insert(String::from("region"), String::from("North"));
+        run_all(&mut report, profile);
+        report
+    }
+
+    /// Stands in for a run of every query that succeeds.
+    fn run_all(report: &mut OpenReportState, profile: &ConnectionProfile) {
+        let inputs = super::query_run_inputs(report, std::slice::from_ref(profile));
+        for (index, inputs) in inputs.into_iter().enumerate() {
+            report.query_states[index].begin_run(inputs);
+            report.query_states[index].finish_run(std::sync::Arc::new(crate::state::QueryResult {
+                columns: Vec::new(),
+                rows: Vec::new().into(),
+                row_count: index,
+            }));
+        }
+    }
+
+    /// Checks which queries run again after each kind of change to a report whose results are all current.
+    #[test]
+    fn only_queries_whose_data_can_differ_need_a_run() {
+        type Change = fn(&mut OpenReportState, &mut ConnectionProfile);
+        let cases: Vec<(&str, Change, Vec<usize>)> = vec![
+            ("nothing", |_, _| {}, vec![]),
+            ("title", |report, _| report.report.title = String::from("Other"), vec![]),
+            ("query name", |report, _| report.report.queries[0].name = String::from("Other"), vec![]),
+            ("order", |report, _| report.report.queries.reverse(), vec![]),
+            ("removed query", |report, _| drop(report.report.queries.remove(0)), vec![]),
+            ("added query", |report, _| report.report.queries.insert(0, connected_report_query("New", "select 9", "Main")), vec![0]),
+            ("SQL", |report, _| report.report.queries[0].query_parts = QueryPart::from_query_text(String::from("select 2")), vec![0]),
+            ("SQL and order", |report, _| {
+                report.report.queries[0].query_parts = QueryPart::from_query_text(String::from("select 2"));
+                report.report.queries.reverse();
+            }, vec![2]),
+            ("dialect", |report, _| report.report.queries[0].sql_variant = String::from("MySQL"), vec![0]),
+            ("prompt answer", |report, _| drop(report.prompt_values.insert(String::from("region"), String::from("South"))), vec![1]),
+            ("no prompt answer", |report, _| report.prompt_values.clear(), vec![1]),
+            ("schema", |report, _| report.active_schema_name = Some(String::from("west")), vec![2]),
+            ("database file", |_, profile| profile.driver_name = String::from("Other"), vec![0, 1, 2]),
+            ("connection description", |_, profile| profile.description = Some(String::from("Other")), vec![]),
+            ("connection removed", |_, profile| profile.name = String::from("Gone"), vec![0, 1, 2]),
+        ];
+        for (name, change, expected) in cases {
+            let mut profile = test_connection_profile("Main");
+            let mut report = report_with_results(&profile);
+            change(&mut report, &mut profile);
+            report.sync_query_states_to_report();
+            assert_eq!(super::queries_needing_run(&report, &[profile]), expected, "after a change of: {name}");
+        }
+    }
+
+    /// Checks that a query whose run did not end well still needs one, although it has an older result.
+    #[test]
+    fn a_query_that_did_not_finish_still_needs_a_run() {
+        let profile = test_connection_profile("Main");
+        let mut report = report_with_results(&profile);
+        let inputs = super::query_run_inputs(&report, std::slice::from_ref(&profile));
+        report.query_states[1].begin_run(inputs[1].clone());
+        assert_eq!(super::queries_needing_run(&report, std::slice::from_ref(&profile)), vec![1]);
+
+        run_all(&mut report, &profile);
+        report.query_states[2].current_result = None;
+        assert_eq!(super::queries_needing_run(&report, &[profile]), vec![2]);
+    }
+
+    /// Checks that an unsafe query is reviewed when it is to run, and only then.
+    #[test]
+    fn the_unsafe_review_covers_the_queries_that_run() {
+        let profile = test_connection_profile("Main");
+        let definition = report_with_queries(vec![
+            connected_report_query("Read", "SELECT 1", "Main"),
+            connected_report_query("Write", "DELETE FROM entries", "Main"),
+        ]);
+        let mut report = OpenReportState::new(1, definition, None, None, None, false, HashMap::new());
+        let profiles = [profile];
+        let reason = |report: &OpenReportState, selected: &[usize]| super::execution_context_review_reason(report, &profiles, selected);
+        assert!(reason(&report, &[0]).is_none());
+        assert!(reason(&report, &[1]).is_some());
+        assert!(reason(&report, &[0, 1]).is_some());
+        let review = super::UnsafeExecutionReview::for_execution(&report, &profiles, &[1]);
+        assert_eq!(review.executable_queries.len(), 1, "Consent must not cover a query that was not shown.");
+        assert_eq!(review.executable_queries[0].sql, "DELETE FROM entries");
+        assert_ne!(review, super::UnsafeExecutionReview::for_execution(&report, &profiles, &[0, 1]));
+
+        report.report.safe_mode = false;
+        assert!(reason(&report, &[0]).is_some(), "Without Safe Mode every run is reviewed.");
+    }
+
+    /// Checks that prompt answers survive an edit unless their prompt asks for something else now.
+    #[test]
+    fn prompt_answers_survive_edits_that_do_not_concern_them() {
+        let prompt = |name: &str, max: Option<usize>| {
+            let mut config = crate::state::PromptStringConfig::default();
+            config.max_length = max.map(|max| max.try_into().unwrap());
+            crate::state::ReportPrompt {
+                variable_name: name.to_string(),
+                prompt_message: String::from("Which?"),
+                help_text: None,
+                data_type: crate::state::PromptDataType::String(config),
+            }
+        };
+        let answers = HashMap::from(["kept", "changed", "removed"].map(|name| (name.to_string(), String::from("x"))));
+        let old = [prompt("kept", None), prompt("changed", None), prompt("removed", None)];
+        let mut reworded = prompt("kept", None);
+        reworded.prompt_message = String::from("Which one?");
+        let new = [reworded, prompt("changed", Some(3)), prompt("added", None)];
+        let left = super::prompt_answers_after_edit(&answers, &old, &new);
+        assert_eq!(left, HashMap::from([(String::from("kept"), String::from("x"))]));
     }
 
     /// Regression test: Verify report execution partitions queries by connection before dispatch.
@@ -2000,23 +2195,29 @@ impl SimpleComponent for AppModel {
         let state_window_at_start = state.settings.window.main;
         let state_assistant_placement = state.settings.window.assistant_panel;
         let state_assistant_attach_dir = state.settings.files.last_assistant_attach_dir.clone();
+        let connection_profiles = Rc::new(RefCell::new(loaded_connection_profiles));
+        let connection_manager = ConnectionManager::default();
+        let sql_names = SqlNames::new(connection_profiles.clone(), connection_manager.clone(), {
+            let input_sender = sender.input_sender().clone();
+            move |request| input_sender.emit(AppInput::EditorNames(request))
+        });
         let mut model = AppModel {
             services,
             scheduler_exit_pending: false,
             state,
             shell,
             accelerators,
-            connection_profiles: Rc::new(RefCell::new(loaded_connection_profiles)),
-            connection_manager: ConnectionManager::default(),
+            connection_profiles,
+            connection_manager,
             window_tracker: Rc::new(crate::window_state::Tracker::new(state_window_at_start)),
             preference_store,
-            sql_metadata_cache: Rc::new(RefCell::new(SqlMetadataCache::new(
-                SQL_METADATA_CACHE_TTL,
-            ))),
+            sql_names,
+            editor_connections: HashSet::new(),
             next_connection_id: Rc::new(Cell::new(next_connection_id)),
             next_report_id: 1,
             next_execution_token: 1,
             inflight_results: HashMap::new(),
+            run_progress_waiting: false,
             inflight_query_indices: HashMap::new(),
             pending_execution_batches: HashMap::new(),
             approved_execution_queries: HashMap::new(),
@@ -2083,7 +2284,7 @@ impl SimpleComponent for AppModel {
                 };
                 root.set_child(Some(&crate::ui::assistant::dock::attach(
                     &assistant,
-                    Rc::new(assistant_access::toolbox(sender.input_sender().clone())),
+                    Rc::new(assistant_access::toolbox(&assistant, sender.input_sender().clone())),
                     &root,
                     &header,
                     &window_overlay,
@@ -2142,13 +2343,9 @@ impl SimpleComponent for AppModel {
                     self.set_table_minimap_visible(is_visible);
                 }
                 ShellOutput::Command(command) => self.handle_command(command, &sender),
-                ShellOutput::PreviewCaptured { report_id, preview } => {
-                    self.update_report_preview(report_id, preview);
-                }
                 ShellOutput::ReportSelectionChanged(selection) => {
                     self.apply_active_report_selection(selection);
                     self.sync_shell_state();
-                    self.sync_accelerators();
                 }
                 ShellOutput::QueryTabSelected {
                     report_id,
@@ -2166,7 +2363,7 @@ impl SimpleComponent for AppModel {
                         .iter_mut()
                         .find(|report| report.id == report_id)
                     {
-                        report.report.page_layout = Some(page_layout);
+                        report.set_page_layout_from_view(page_layout);
                         self.sync_shell_state();
                     }
                 }
@@ -2265,8 +2462,8 @@ impl SimpleComponent for AppModel {
             } => {
                 self.finish_open_report(path, report_definition, &sender);
             }
-            AppInput::RunReportAfterUnsafeReview { report_id, consent } => {
-                self.start_report_execution_after_review(report_id, Some(consent), &sender);
+            AppInput::RunReportAfterUnsafeReview { report_id, scope, consent } => {
+                self.start_report_execution_after_review(report_id, scope, Some(consent), &sender);
             }
             AppInput::MainWindowChanged(main) => {
                 if let Err(error) = self.preference_store.set_main_window(main) {
@@ -2348,11 +2545,15 @@ impl SimpleComponent for AppModel {
                     eprintln!("{error}");
                 }
             }
+            AppInput::ShowRunProgress => {
+                self.run_progress_waiting = false;
+                self.sync_shell_state();
+            }
             AppInput::ExecutionUpdate(event) => {
                 self.apply_execution_update(event, &sender);
             }
-            AppInput::PromptValuesSubmitted { report_id, values } => {
-                self.apply_prompt_values_and_run(report_id, values, &sender);
+            AppInput::PromptValuesSubmitted { report_id, scope, values } => {
+                self.apply_prompt_values_and_run(report_id, scope, values, &sender);
             }
             AppInput::PromptDismissed { report_id } => {
                 // Backing out of the prompt with no data to show is when the "no data" card is due.
@@ -2374,6 +2575,7 @@ impl SimpleComponent for AppModel {
             } => {
                 self.apply_manual_connection_result(connection_name, result);
             }
+            AppInput::EditorNames(request) => self.handle_editor_names(request, &sender),
             AppInput::SaveReportAsCanceled => {
                 self.pending_save_flow = None;
             }
@@ -2404,17 +2606,18 @@ impl SimpleComponent for AppModel {
                     self.apply_active_report_selection(Vec::new());
                     self.force_active_report_view_rebind();
                     self.sync_shell_state();
-                    self.sync_accelerators();
                 }
             }
-            AppInput::SelectAllReportData => {
+            AppInput::SelectAllReportData { with_headers } => {
                 if self.active_table_data_can_select_all() {
-                    let selection =
-                        vec![next_select_all_target(&self.state.selected_report_elements)];
+                    let selection = vec![if with_headers {
+                        ReportSelection::AllWithHeaders
+                    } else {
+                        next_select_all_target(&self.state.selected_report_elements)
+                    }];
                     self.apply_active_report_selection(selection);
                     self.force_active_report_view_rebind();
                     self.sync_shell_state();
-                    self.sync_accelerators();
                 }
             }
             AppInput::PreferenceChanged { key, value } => {
@@ -2497,9 +2700,8 @@ impl AppModel {
         for profile in reconnect_profiles {
             self.connect_profile(profile, sender);
         }
-        self.sql_metadata_cache.borrow_mut().invalidate_all();
+        self.sql_names.forget();
         self.sync_shell_state();
-        self.sync_accelerators();
         saved
     }
 
@@ -2597,7 +2799,7 @@ impl AppModel {
     /// closes or changes connection. Inactive reports and all query-level targets
     /// still count; footer selection alone never owns a database session.
     fn sync_report_connection_usage(&mut self) {
-        let names = open_report_connection_names(&self.state.loaded_reports);
+        let names = self.connection_names_in_use();
         let ids = self
             .state
             .connection_profiles
@@ -2611,35 +2813,33 @@ impl AppModel {
             .retain(|name, _| names.contains(name));
     }
 
-    /// Builds the metadata provider used by SQL editor completion dialogs.
-    fn sql_completion_metadata_provider(&self) -> SqlCompletionMetadataProvider {
-        let connection_profiles = self.connection_profiles.clone();
-        let metadata_cache = self.sql_metadata_cache.clone();
+    /// The connections that may be open: those of open reports, and those that an open SQL editor asked for.
+    fn connection_names_in_use(&self) -> HashSet<String> {
+        let mut names = open_report_connection_names(&self.state.loaded_reports);
+        names.extend(self.editor_connections.iter().cloned());
+        names
+    }
 
-        Rc::new(move |connection_name| {
-            let connection_name = connection_name.filter(|value| !value.trim().is_empty())?;
-            let profile = connection_profiles
-                .borrow()
-                .iter()
-                .find(|profile| profile.name == connection_name)
-                .cloned()?;
-
-            if profile.connection_type != ConnectionType::Sqlite {
-                return None;
+    /// Does what an SQL editor needs to suggest names.
+    fn handle_editor_names(&mut self, request: NamesRequest, sender: &ComponentSender<Self>) {
+        match request {
+            NamesRequest::Connect(name) => {
+                let Some(profile) = self.state.connection_profile_by_name(&name).cloned() else { return };
+                self.editor_connections.insert(name);
+                self.connect_profile(profile, sender);
             }
-
-            match metadata_cache
-                .borrow_mut()
-                .metadata_for_connection(profile.id, || {
-                    crate::query_execution::sqlite::inspect_metadata(&profile)
-                }) {
-                Ok(metadata) => Some(metadata),
-                Err(error) => {
-                    eprintln!("{error}");
-                    None
+            NamesRequest::Lost(name) => {
+                if let Some(state) = self.state.connection_runtime_states.get_mut(&name).filter(|state| state.is_connected()) {
+                    *state = ConnectionRuntimeState::Disconnected;
                 }
+                self.sync_shell_state();
             }
-        })
+            NamesRequest::Closed => {
+                self.editor_connections.clear();
+                self.sync_report_connection_usage();
+                self.sync_shell_state();
+            }
+        }
     }
 
     /// Returns why a report should be treated as unsafe before execution.
@@ -2655,8 +2855,9 @@ impl AppModel {
         }
     }
 
-    /// Pushes the latest application state into the running shell component.
+    /// Pushes the latest application state into the running shell component and the keyboard shortcuts.
     fn sync_shell_state(&self) {
+        self.sql_names.connections_changed(&self.state.connection_runtime_states);
         /*
          * The shell is treated as a pure view over application state. Sending a
          * complete snapshot keeps child components consistent even when several
@@ -2666,6 +2867,7 @@ impl AppModel {
             .sender()
             .send(ShellInput::SyncState(self.state.clone()))
             .expect("shell component should stay alive for the app lifetime");
+        self.sync_accelerators();
     }
 
     /// Synchronizes accelerator enablement with the current application state.
@@ -2850,7 +3052,7 @@ impl AppModel {
                 show_new_report_dialog(
                     &self.shell_root_window(),
                     &connection_profiles,
-                    self.sql_completion_metadata_provider(),
+                    self.sql_names.clone(),
                     format!("Report{}", self.next_report_id),
                     move |draft| {
                         input_sender.emit(AppInput::CreateReport(draft));
@@ -2940,7 +3142,7 @@ impl AppModel {
             }
             ShellCommand::ShowPrompt => {
                 if let Some(report_id) = self.state.active_report_id {
-                    self.show_report_prompt_window(report_id, sender);
+                    self.show_report_prompt_window(report_id, RunScope::Needed, sender);
                 }
             }
             ShellCommand::Save => {
@@ -3087,7 +3289,6 @@ impl AppModel {
                 if let Some(active_report) = self.state.active_report_mut() {
                     if active_report.active_schema_name == schema_name {
                         self.sync_shell_state();
-                        self.sync_accelerators();
                         return;
                     }
                     active_report.active_schema_name = schema_name;
@@ -3097,7 +3298,8 @@ impl AppModel {
                 }
                 self.sync_shell_state();
                 if let Some(report_id) = changed_report_id {
-                    self.request_report_refresh(report_id, sender);
+                    // Every query that names the schema has other SQL now, so those are the ones that run.
+                    self.start_report_execution(report_id, RunScope::Needed, sender);
                 }
             }
             ShellCommand::Copy => {
@@ -3192,7 +3394,7 @@ impl AppModel {
         show_edit_query_dialog_at_tab(
             &self.shell_root_window(),
             &connection_profiles,
-            self.sql_completion_metadata_provider(),
+            self.sql_names.clone(),
             EditReportDraft {
                 title: active_report.report.title.clone(),
                 description: active_report.report.description.clone(),
@@ -3257,9 +3459,7 @@ impl AppModel {
         sender: &ComponentSender<Self>,
     ) {
         self.sync_report_connection_usage();
-        if !open_report_connection_names(&self.state.loaded_reports)
-            .contains(&connection_profile.name)
-        {
+        if !self.connection_names_in_use().contains(&connection_profile.name) {
             return;
         }
         let connection_name = connection_profile.name.clone();
@@ -3301,11 +3501,10 @@ impl AppModel {
         connection_name: String,
         result: Result<(), String>,
     ) {
-        if !open_report_connection_names(&self.state.loaded_reports).contains(&connection_name) {
+        if !self.connection_names_in_use().contains(&connection_name) {
             // A connect response can arrive after its last report has closed.
             self.sync_report_connection_usage();
             self.sync_shell_state();
-            self.sync_accelerators();
             return;
         }
         let runtime_state = match result {
@@ -3316,7 +3515,6 @@ impl AppModel {
             .connection_runtime_states
             .insert(connection_name, runtime_state);
         self.sync_shell_state();
-        self.sync_accelerators();
     }
 
     /// Resolves a saved schema name against the currently available connection schemas.
@@ -3432,7 +3630,6 @@ impl AppModel {
             .map(|query_state| query_state.selection.clone())
             .unwrap_or_default();
         self.sync_shell_state();
-        self.sync_accelerators();
     }
 
     /// Creates a new in-memory report and makes it the active workspace window.
@@ -3488,8 +3685,7 @@ impl AppModel {
         self.state.selected_report_elements.clear();
         self.sync_report_connection_usage();
         self.sync_shell_state();
-        self.sync_accelerators();
-        self.start_report_execution(report_id, sender);
+        self.start_report_execution(report_id, RunScope::All, sender);
     }
 
     /// Opens the query editor pre-filled from a confirmed Cognos import.
@@ -3513,7 +3709,7 @@ impl AppModel {
         show_imported_report_dialog(
             &self.shell_root_window(),
             &connection_profiles,
-            self.sql_completion_metadata_provider(),
+            self.sql_names.clone(),
             title,
             pending_import.draft.description,
             pending_import.draft.sql,
@@ -3524,9 +3720,9 @@ impl AppModel {
         );
     }
 
-    /// Requests a refresh through the same safety gate used by all report runs.
+    /// Requests fresh data for every query, through the same safety gate used by all report runs.
     fn request_report_refresh(&mut self, report_id: u64, sender: &ComponentSender<Self>) {
-        self.start_report_execution(report_id, sender);
+        self.start_report_execution(report_id, RunScope::All, sender);
     }
 
     /// Applies one accepted query-editor draft to an existing in-memory report.
@@ -3552,7 +3748,8 @@ impl AppModel {
         /*
          * Editing the query is still only an in-memory document change, so the
          * saved file remains untouched until the user explicitly saves. The
-         * fetched data, however, should immediately reflect the edited query.
+         * fetched data, however, should immediately reflect the edited query,
+         * while queries that still ask for the same data keep their results.
          */
         let reconciliation_inputs = {
             let old_queries = report.report.queries.clone();
@@ -3570,21 +3767,13 @@ impl AppModel {
                 draft.queries
             };
             report.report.sync_legacy_query_fields_from_first_query();
+            report.prompt_values =
+                prompt_answers_after_edit(&report.prompt_values, &report.report.prompts, &draft.prompts);
             report.report.prompts = draft.prompts;
-            let prompt_names = report
-                .report
-                .prompts
-                .iter()
-                .map(|prompt| prompt.variable_name.clone())
-                .collect::<HashSet<_>>();
-            report
-                .prompt_values
-                .retain(|name, _| prompt_names.contains(name));
             report.report.safe_mode = draft.safe_mode;
             report.active_connection_name = report.report.connection_name.clone();
             report.active_schema_name = active_schema_name.clone();
             report.report.selected_schema = active_schema_name;
-            report.prompt_values.clear();
             report.prompt_validation = validate_report_prompts(&report.report).prompts;
             report.sync_query_states_to_report();
             report.mark_model_dirty();
@@ -3627,8 +3816,7 @@ impl AppModel {
         }
 
         self.sync_shell_state();
-        self.sync_accelerators();
-        self.start_report_execution(report_id, sender);
+        self.start_report_execution(report_id, RunScope::Needed, sender);
     }
 
     /// Reconciles page sets with report queries after editor changes.
@@ -3709,28 +3897,6 @@ impl AppModel {
         self.sync_shell_state();
     }
 
-    /// Stores one freshly captured runtime preview for an open report.
-    fn update_report_preview(&mut self, report_id: u64, preview: ReportPreview) {
-        let Some(report) = self
-            .state
-            .loaded_reports
-            .iter_mut()
-            .find(|report| report.id == report_id)
-        else {
-            return;
-        };
-
-        /*
-         * Runtime previews are intentionally ephemeral UI state. Updating them
-         * should not mark the report dirty, but the shell still needs the new
-         * texture so future preview-driven navigation can stay current.
-         */
-        // The thumbnail of the file follows the picture that is saved with it, which is drawn when the report is
-        // saved; this one is the window as it looks, which is not what the file is shown as.
-        report.preview = Some(preview);
-        self.sync_shell_state();
-    }
-
     /// Cancels one in-flight execution logically so later worker updates are ignored.
     fn cancel_report_execution(&mut self, report_id: u64) {
         revoke_report_query_approvals(&mut self.query_cancellations, report_id);
@@ -3786,7 +3952,6 @@ impl AppModel {
         }
 
         self.sync_shell_state();
-        self.sync_accelerators();
     }
 
     /// Opens one persisted report file and loads it into application state.
@@ -3829,7 +3994,6 @@ impl AppModel {
         self.state.show_report(report_id);
         self.state.selected_report_elements.clear();
         self.sync_shell_state();
-        self.sync_accelerators();
         true
     }
 
@@ -3900,9 +4064,7 @@ impl AppModel {
         self.sync_shell_state();
 
         if should_run_initial_query {
-            self.start_report_execution(report_id, sender);
-        } else {
-            self.sync_accelerators();
+            self.start_report_execution(report_id, RunScope::All, sender);
         }
     }
 
@@ -4297,7 +4459,6 @@ impl AppModel {
         self.state.selected_report_elements.clear();
         self.sync_report_connection_usage();
         self.sync_shell_state();
-        self.sync_accelerators();
     }
 
     /// Stores undo/redo availability reported by the active report view.
@@ -4323,7 +4484,6 @@ impl AppModel {
             report.set_view_history_dirty(is_dirty);
         }
         self.sync_shell_state();
-        self.sync_accelerators();
     }
 
     /// Activates the next open report in window order for the Ctrl+Tab shortcut.
@@ -4391,7 +4551,6 @@ impl AppModel {
 
         self.remember_file_dialog_parent("files.last_save_report_dir", &remembered_path);
         self.sync_shell_state();
-        self.sync_accelerators();
         Ok(())
     }
 
@@ -4433,7 +4592,8 @@ impl AppModel {
 
     /// Starts a background query execution for the supplied report id when a
     /// known saved connection is available.
-    fn start_report_execution(&mut self, report_id: u64, sender: &ComponentSender<Self>) {
+    /// Starts a run of the queries in `scope`. A run still going on is cancelled; its unfinished queries count as needed.
+    fn start_report_execution(&mut self, report_id: u64, scope: RunScope, sender: &ComponentSender<Self>) {
         self.sync_report_connection_usage();
         // A superseded batch must not enqueue edited SQL while the new run is
         // waiting for consent. Already-dispatched work keeps its original SQL;
@@ -4446,13 +4606,14 @@ impl AppModel {
         {
             self.cancel_report_execution(report_id);
         }
-        self.start_report_execution_after_review(report_id, None, sender);
+        self.start_report_execution_after_review(report_id, scope, None, sender);
     }
 
     /// Validates execution inputs and consumes an optional approval for this run only.
     fn start_report_execution_after_review(
         &mut self,
         report_id: u64,
+        scope: RunScope,
         mut consent: Option<ExecutionConsent>,
         sender: &ComponentSender<Self>,
     ) {
@@ -4465,6 +4626,25 @@ impl AppModel {
             return;
         };
 
+        let selected = {
+            let report = &self.state.loaded_reports[report_index];
+            match scope {
+                RunScope::All => all_query_indices(report),
+                RunScope::Needed => queries_needing_run(report, &self.state.connection_profiles),
+            }
+        };
+        if selected.is_empty() {
+            // Every result is still the right one, so an error or progress card from before has nothing to say.
+            let report = &mut self.state.loaded_reports[report_index];
+            report.data_load_stage = crate::state::DataLoadStage::Fetching;
+            report.execution_state = ExecutionState::Succeeded {
+                row_count: report.active_query_result().map_or(0, |result| result.row_count),
+                duration_ms: 0,
+            };
+            self.sync_shell_state();
+            return;
+        }
+
         // Whatever the report was waiting on, it is being checked again now.
         self.state.loaded_reports[report_index].data_load_stage =
             crate::state::DataLoadStage::Checking;
@@ -4472,14 +4652,12 @@ impl AppModel {
         if let Some(blocker) = self.prompt_execution_blocker(report_index) {
             self.show_prompt_execution_error(report_index, blocker);
             self.sync_shell_state();
-            self.sync_accelerators();
             return;
         }
 
         if let Some(query_name) = self.schema_execution_blocker(report_index) {
             self.show_schema_execution_error(report_index, &query_name);
             self.sync_shell_state();
-            self.sync_accelerators();
             return;
         }
 
@@ -4488,7 +4666,7 @@ impl AppModel {
                 crate::state::DataLoadStage::PromptShowing;
             // A card from an earlier back-out goes away while the prompt is up.
             self.sync_shell_state();
-            self.show_report_prompt_window(report_id, sender);
+            self.show_report_prompt_window(report_id, scope, sender);
             return;
         }
 
@@ -4496,14 +4674,15 @@ impl AppModel {
         // consent or force the user to approve the same run twice. No token or
         // database work is created until this exact execution has been approved.
         let report = &self.state.loaded_reports[report_index];
-        let review = UnsafeExecutionReview::for_execution(report, &self.state.connection_profiles);
-        let reason = execution_context_review_reason(report, &self.state.connection_profiles);
+        let review = UnsafeExecutionReview::for_execution(report, &self.state.connection_profiles, &selected);
+        let reason = execution_context_review_reason(report, &self.state.connection_profiles, &selected);
         if reason.is_some() && consent.as_ref().map(|consent| &consent.review) != Some(&review) {
             show_unsafe_report_execution_dialog(
                 &self.shell_root_window(),
                 report,
                 reason.expect("Unsafe execution needs a reason"),
                 review,
+                scope,
                 sender.input_sender().clone(),
             );
             return;
@@ -4522,16 +4701,23 @@ impl AppModel {
         // SQL from mutable report state after a review has been accepted.
         let report = &self.state.loaded_reports[report_index];
         let queries = report_queries_for_review(&report.report);
-        let payloads = prepared_queries_for_review(report);
-        let mut approved = Vec::with_capacity(payloads.len());
-        for (definition, payload) in queries.iter().zip(payloads) {
+        let run_inputs = query_run_inputs(report, &self.state.connection_profiles);
+        for &index in &selected {
+            if let Some(query_state) = self.state.loaded_reports[report_index].query_states.get_mut(index) {
+                query_state.begin_run(run_inputs[index].clone());
+            }
+        }
+        let mut approved = Vec::with_capacity(selected.len());
+        for &index in &selected {
+            let definition = &queries[index];
+            let payload = run_inputs[index].query.clone();
             let result = if let Some(consent) = consent.as_mut() {
                 crate::query_execution::ApprovedQuery::after_review(payload, consent)
             } else {
                 crate::query_execution::ApprovedQuery::read_only(payload, &definition.sql_variant)
             };
             match result {
-                Ok(query) => approved.push(query),
+                Ok(query) => approved.push((index, query)),
                 Err(message) => {
                     // Fail closed if inputs diverge from the review; no request
                     // from this run has reached a worker at this point.
@@ -4550,7 +4736,7 @@ impl AppModel {
         revoke_report_query_approvals(&mut self.query_cancellations, report_id);
         self.approved_execution_queries
             .retain(|(id, _, _), _| *id != report_id);
-        for (index, query) in approved.into_iter().enumerate() {
+        for (index, query) in approved {
             self.query_cancellations
                 .entry(report_id)
                 .or_default()
@@ -4574,6 +4760,7 @@ impl AppModel {
         } else {
             initial_query_execution_order(query_count)
         };
+        let execution_order: Vec<usize> = execution_order.into_iter().filter(|index| selected.contains(index)).collect();
 
         let (connection_order, connection_batches, batch_view_model) = {
             let report = &self.state.loaded_reports[report_index];
@@ -4610,7 +4797,6 @@ impl AppModel {
         self.state.loaded_reports[report_index].query_execution_batch_state =
             Some(batch_view_model);
         self.sync_shell_state();
-        self.sync_accelerators();
 
         self.enqueue_next_report_query_execution(report_id, execution_token, sender);
     }
@@ -4688,7 +4874,6 @@ impl AppModel {
                 String::from("The selected connection no longer exists."),
             );
             self.sync_shell_state();
-            self.sync_accelerators();
             return false;
         };
 
@@ -4725,7 +4910,6 @@ impl AppModel {
             ConnectionRuntimeState::Connecting,
         );
         self.sync_shell_state();
-        self.sync_accelerators();
 
         let input_sender = sender.input_sender().clone();
         let connection_manager = self.connection_manager.clone();
@@ -4872,7 +5056,8 @@ impl AppModel {
     }
 
     /// Opens the runtime prompt window for the supplied report.
-    fn show_report_prompt_window(&self, report_id: u64, sender: &ComponentSender<Self>) {
+    /// The queries in `scope` run once it has been answered.
+    fn show_report_prompt_window(&self, report_id: u64, scope: RunScope, sender: &ComponentSender<Self>) {
         let Some(report) = self
             .state
             .loaded_reports
@@ -4895,7 +5080,7 @@ impl AppModel {
             {
                 let input_sender = input_sender.clone();
                 move |values| {
-                    input_sender.emit(AppInput::PromptValuesSubmitted { report_id, values });
+                    input_sender.emit(AppInput::PromptValuesSubmitted { report_id, scope, values });
                 }
             },
             move || input_sender.emit(AppInput::PromptDismissed { report_id }),
@@ -4906,6 +5091,7 @@ impl AppModel {
     fn apply_prompt_values_and_run(
         &mut self,
         report_id: u64,
+        scope: RunScope,
         values: HashMap<String, String>,
         sender: &ComponentSender<Self>,
     ) {
@@ -4923,7 +5109,7 @@ impl AppModel {
          * dirty or be persisted to disk.
          */
         report.prompt_values = values;
-        self.start_report_execution(report_id, sender);
+        self.start_report_execution(report_id, scope, sender);
     }
 
     /// Applies one background execution update to the matching open report.
@@ -4962,6 +5148,7 @@ impl AppModel {
         let query_name = report_query_name(report, query_index);
         let report_title = report.report.title.clone();
         let mut enqueue_next_query = false;
+        let only_progress = event.update.is_only_progress();
         match event.update {
             ReportExecutionUpdate::Connecting { host } => {
                 update_batch_progress_status(
@@ -5018,7 +5205,7 @@ impl AppModel {
                     .remove(&result_key)
                     .unwrap_or(QueryResult {
                         columns: Vec::new(),
-                        rows: Vec::new(),
+                        rows: Vec::new().into(),
                         row_count,
                     });
                 // The column types are settled once, here, with the whole result in hand.
@@ -5041,7 +5228,7 @@ impl AppModel {
                     }),
                 );
                 if let Some(query_state) = report.query_states.get_mut(query_index) {
-                    query_state.current_result = Some(result.clone());
+                    query_state.finish_run(result);
                     query_state.execution_state = ExecutionState::Succeeded {
                         row_count,
                         duration_ms,
@@ -5052,7 +5239,6 @@ impl AppModel {
                     &event.connection_name,
                     &query_name,
                 );
-                report.last_refreshed_at = Some(SystemTime::now());
                 self.inflight_query_indices.remove(&event_key);
                 if self.pending_execution_batches.iter().any(
                     |((existing_report_id, existing_token, _), pending)| {
@@ -5214,8 +5400,22 @@ impl AppModel {
                 sender,
             );
         }
+        if only_progress {
+            self.show_run_progress_soon(sender);
+            return;
+        }
         self.sync_shell_state();
-        self.sync_accelerators();
+    }
+
+    /// Shows how far the running queries are, together with whatever else arrives shortly after.
+    fn show_run_progress_soon(&mut self, sender: &ComponentSender<Self>) {
+        if std::mem::replace(&mut self.run_progress_waiting, true) {
+            return;
+        }
+        let input_sender = sender.input_sender().clone();
+        glib::timeout_add_local_once(std::time::Duration::from_millis(PROGRESS_SHOWN_EVERY_MS), move || {
+            input_sender.emit(AppInput::ShowRunProgress);
+        });
     }
 }
 
@@ -5267,6 +5467,59 @@ fn open_report_connection_names(reports: &[OpenReportState]) -> HashSet<String> 
                 .filter_map(move |index| execution_connection_name(report, index))
                 .filter(|name| !name.trim().is_empty())
         })
+        .collect()
+}
+
+/// Returns the position of every query, counting the single query of a report from an old file.
+fn all_query_indices(report: &OpenReportState) -> Vec<usize> {
+    (0..report.report.queries.len().max(1)).collect()
+}
+
+/// Returns what each query of the report would run with now, in report order.
+fn query_run_inputs(report: &OpenReportState, profiles: &[ConnectionProfile]) -> Vec<QueryRunInputs> {
+    report_queries_for_review(&report.report)
+        .into_iter()
+        .zip(prepared_queries_for_review(report))
+        .enumerate()
+        .map(|(index, (definition, query))| QueryRunInputs {
+            query,
+            sql_variant: definition.sql_variant,
+            target: execution_connection_name(report, index)
+                .and_then(|name| profiles.iter().find(|profile| profile.name == name))
+                .map(database_fingerprint),
+        })
+        .collect()
+}
+
+/// Identifies the database a connection leads to. Its name, description and schema list can change without the data
+/// being any other. The credentials are only in it as part of the hash.
+fn database_fingerprint(profile: &ConnectionProfile) -> String {
+    let profile = ConnectionProfile {
+        name: String::new(),
+        description: None,
+        supports_schemas: false,
+        schemas: Vec::new(),
+        schemas_fetched: false,
+        ..profile.clone()
+    };
+    let serialized = serde_json::to_vec(&profile).expect("Connection profiles serialize");
+    blake3::hash(&serialized).to_hex().to_string()
+}
+
+/// Returns the queries that have no result for what they are now: never run, changed, failed or cancelled, or waiting for
+/// a prompt to be answered.
+fn queries_needing_run(report: &OpenReportState, profiles: &[ConnectionProfile]) -> Vec<usize> {
+    let queries = report_queries_for_review(&report.report);
+    query_run_inputs(report, profiles)
+        .iter()
+        .enumerate()
+        .filter(|(index, inputs)| {
+            let unanswered = queries[*index].query_parts.iter().any(
+                |part| matches!(part, QueryPart::Prompt { variable_name } if !report.prompt_values.contains_key(variable_name)),
+            );
+            unanswered || report.query_states.get(*index).is_none_or(|state| state.needs_run(inputs))
+        })
+        .map(|(index, _)| index)
         .collect()
 }
 
@@ -5549,9 +5802,16 @@ fn report_has_known_initial_connection(
         .is_some_and(|connection_name| connection_name_exists(connection_profiles, connection_name))
 }
 
-/// Applies the runtime connection override to report fields before saving.
+/// Applies the runtime connection override, and the page set being viewed, to report fields before saving.
 fn report_definition_for_save(report: &OpenReportState) -> ReportDefinition {
     let mut report_definition = report.report.clone();
+    // Remember which page set was showing, so that reopening the report starts on it.
+    if let Some(page_layout) = report_definition.page_layout.as_mut() {
+        let page_set_ids: Vec<&str> = page_layout.page_definitions.iter().map(|page| page.id.as_str()).collect();
+        if let Some(shown) = layout_adapter::shown_page_set(report.id, &page_set_ids) {
+            page_layout.last_page_set_id = Some(shown);
+        }
+    }
     if report_has_multiple_query_connections(&report.report) {
         report_definition.connection_name = None;
     } else if let Some(active_connection_name) = report.active_connection_name.clone() {
@@ -5923,16 +6183,20 @@ fn install_main_window_keyboard_handler(
     let key_controller = gtk::EventControllerKey::new();
     key_controller.set_propagation_phase(gtk::PropagationPhase::Capture);
     key_controller.connect_key_pressed(move |controller, key, _, modifiers| {
-        if key == gdk::Key::Escape && !controller.widget().is_some_and(|widget| focused_widget_takes_escape(&widget)) {
+        if key == gdk::Key::Escape
+            && !controller
+                .widget()
+                .is_some_and(|widget| focused_widget_takes_escape(&widget) || crate::ui::assistant::chat_takes_escape(&widget))
+        {
             input_sender.emit(AppInput::ClearReportSelection);
             glib::Propagation::Stop
         } else if modifiers.contains(crate::platform::primary_modifier())
             && matches!(key, gdk::Key::a | gdk::Key::A)
             && controller
                 .widget()
-                .is_some_and(|widget| !focused_widget_accepts_text(&widget))
+                .is_some_and(|widget| !focused_widget_accepts_text(&widget) && !crate::ui::assistant::has_keyboard_in_chat(&widget))
         {
-            input_sender.emit(AppInput::SelectAllReportData);
+            input_sender.emit(AppInput::SelectAllReportData { with_headers: modifiers.contains(gdk::ModifierType::SHIFT_MASK) });
             glib::Propagation::Stop
         } else {
             glib::Propagation::Proceed
@@ -6078,12 +6342,13 @@ fn show_unsafe_report_execution_dialog(
     report: &OpenReportState,
     reason: UnsafeReportReason,
     review: UnsafeExecutionReview,
+    scope: RunScope,
     input_sender: relm4::Sender<AppInput>,
 ) {
     // Show the same resolved SQL that the sealed requests will execute, rather
     // than the saved text before schema substitution or prompt preparation.
     let mut displayed_definition = report.report.clone();
-    displayed_definition.queries = report_queries_for_review(&report.report);
+    displayed_definition.queries = selected_queries_for_review(&report.report, &review.selected);
     for (definition, payload) in displayed_definition
         .queries
         .iter_mut()
@@ -6131,6 +6396,7 @@ fn show_unsafe_report_execution_dialog(
             window.close();
             input_sender.emit(AppInput::RunReportAfterUnsafeReview {
                 report_id,
+                scope,
                 consent: ExecutionConsent {
                     remaining_queries: review.executable_queries.clone(),
                     review: review.clone(),
@@ -6150,6 +6416,9 @@ pub(crate) struct UnsafeExecutionReview {
     /// different server, driver, access mode, or advanced-property configuration.
     execution_targets: Vec<Option<String>>,
     queries: Vec<ReportQuery>,
+    /// The positions of the queries this run is for. Only those are approved.
+    selected: Vec<usize>,
+    /// What the selected queries run, in the same order.
     executable_queries: Vec<crate::query_execution::ExecutableQuery>,
     safe_mode: bool,
     connection_name: Option<String>,
@@ -6160,7 +6429,7 @@ pub(crate) struct UnsafeExecutionReview {
 
 impl UnsafeExecutionReview {
     /// Snapshots the loaded report's current execution inputs, excluding display-only state.
-    fn for_report(report: &OpenReportState) -> Self {
+    fn for_report(report: &OpenReportState, selected: &[usize]) -> Self {
         let mut queries = report_queries_for_review(&report.report);
         if report.report.queries.is_empty() {
             // The legacy adapter creates a fresh UUID on every call. It is not
@@ -6170,7 +6439,8 @@ impl UnsafeExecutionReview {
         Self {
             execution_targets: Vec::new(),
             queries,
-            executable_queries: prepared_queries_for_review(report),
+            selected: selected.to_vec(),
+            executable_queries: selected_prepared_queries(report, selected),
             safe_mode: report.report.safe_mode,
             connection_name: report.active_connection_name.clone(),
             saved_connection_name: report.report.connection_name.clone(),
@@ -6180,8 +6450,8 @@ impl UnsafeExecutionReview {
     }
 
     /// Includes every resolved query target without storing credentials in the review.
-    fn for_execution(report: &OpenReportState, profiles: &[ConnectionProfile]) -> Self {
-        let mut review = Self::for_report(report);
+    fn for_execution(report: &OpenReportState, profiles: &[ConnectionProfile], selected: &[usize]) -> Self {
+        let mut review = Self::for_report(report, selected);
         review.execution_targets = review
             .queries
             .iter()
@@ -6201,15 +6471,17 @@ impl UnsafeExecutionReview {
 /// Determines review requirements using the actual target of each query as well
 /// as its saved SQL dialect. Unknown ODBC dialects cannot establish automatic
 /// safety; changing the editor's dialect must not weaken a backend's checks.
+/// Only the `selected` queries count, as the others do not run.
 fn execution_context_review_reason(
     report: &OpenReportState,
     profiles: &[ConnectionProfile],
+    selected: &[usize],
 ) -> Option<UnsafeReportReason> {
-    if let Some(reason) = unsafe_execution_reason(report) {
+    if let Some(reason) = unsafe_execution_reason(report, selected) {
         return Some(reason);
     }
     let mut reasons = Vec::new();
-    for (index, payload) in prepared_queries_for_review(report).iter().enumerate() {
+    for (&index, payload) in selected.iter().zip(&selected_prepared_queries(report, selected)) {
         let profile = execution_connection_name(report, index)
             .and_then(|name| profiles.iter().find(|profile| profile.name == name));
         let Some(profile) = profile else {
@@ -6284,14 +6556,34 @@ fn prepared_queries_for_review(
         .collect()
 }
 
-/// Checks both saved SQL and final SQL, including resolved schema substitutions.
-fn unsafe_execution_reason(report: &OpenReportState) -> Option<UnsafeReportReason> {
-    if let Some(reason) = AppModel::unsafe_report_reason(&report.report) {
+/// Returns the queries at the `selected` positions, as they are written.
+fn selected_queries_for_review(report: &ReportDefinition, selected: &[usize]) -> Vec<ReportQuery> {
+    let queries = report_queries_for_review(report);
+    selected.iter().filter_map(|index| queries.get(*index).cloned()).collect()
+}
+
+/// Returns the queries at the `selected` positions, as they would run.
+fn selected_prepared_queries(
+    report: &OpenReportState,
+    selected: &[usize],
+) -> Vec<crate::query_execution::ExecutableQuery> {
+    let queries = prepared_queries_for_review(report);
+    selected.iter().filter_map(|index| queries.get(*index).cloned()).collect()
+}
+
+/// Checks both saved SQL and final SQL, including resolved schema substitutions, of the queries that are to run.
+fn unsafe_execution_reason(report: &OpenReportState, selected: &[usize]) -> Option<UnsafeReportReason> {
+    let queries = selected_queries_for_review(&report.report, selected);
+    if queries.is_empty() {
+        return None;
+    }
+    let mut definition = report.report.clone();
+    definition.queries = queries.clone();
+    if let Some(reason) = AppModel::unsafe_report_reason(&definition) {
         return Some(reason);
     }
-    let queries = report_queries_for_review(&report.report);
     let mut statements = Vec::new();
-    for (definition, query) in queries.iter().zip(prepared_queries_for_review(report)) {
+    for (definition, query) in queries.iter().zip(selected_prepared_queries(report, selected)) {
         for name in crate::ui::sql_execution_review_reasons(&definition.sql_variant, &query.sql) {
             if !statements.contains(&name) {
                 statements.push(name);
@@ -6308,8 +6600,9 @@ fn execution_needs_unsafe_review(
     report: &OpenReportState,
     review: Option<&UnsafeExecutionReview>,
 ) -> bool {
-    unsafe_execution_reason(report).is_some()
-        && review != Some(&UnsafeExecutionReview::for_report(report))
+    let selected = all_query_indices(report);
+    unsafe_execution_reason(report, &selected).is_some()
+        && review != Some(&UnsafeExecutionReview::for_report(report, &selected))
 }
 
 /// Stores the widgets that callers need to wire after building a risk dialog.
@@ -7074,7 +7367,13 @@ fn install_accelerator_action(
     command: ShellCommand,
 ) -> gio::SimpleAction {
     let action = gio::SimpleAction::new(action_name, None);
+    let copies = matches!(command, ShellCommand::Copy | ShellCommand::CopyWithFormatting);
+    let formatted = matches!(command, ShellCommand::CopyWithFormatting);
     action.connect_activate(move |_, _| {
+        // The shortcut comes here before the widget with the keyboard hears of it, and would copy from the report.
+        if copies && crate::ui::assistant::copied_in_chat(formatted) {
+            return;
+        }
         input_sender.emit(AppInput::Command(command.clone()));
     });
     application.add_action(&action);

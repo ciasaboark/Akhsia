@@ -440,7 +440,7 @@ mod tests {
         let rows = [["north", "2025", "10", "1"], ["south", "2026", "32", "4"]]
             .map(|row| ResultRow { values: row.map(|value| ResultCell::value(value.into())).to_vec() })
             .to_vec();
-        let result = QueryResult { columns, rows, row_count: 2 };
+        let result = QueryResult { columns, rows: rows.into(), row_count: 2 };
         for chart in ChartTypeV1::all() {
             let mut sample = chart_sample(*chart);
             sample["id"] = json!("widget-1");

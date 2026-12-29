@@ -9,6 +9,8 @@ use relm4::gtk::{glib, pango};
 use crate::application_database::assistant::{AuditEntry, AuditFilter};
 use crate::assistant::service::{AssistantService, now_millis};
 
+use super::reading::Reading;
+
 /// The most records listed at once. Narrowing the filters shows older ones.
 const SHOWN: u32 = 300;
 
@@ -99,15 +101,14 @@ pub(super) fn show(parent: Option<&gtk::Window>, service: &AssistantService) {
     filters.append(&search);
 
     let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).show_separators(true).valign(gtk::Align::Start).build();
-    list.set_placeholder(Some(&gtk::Label::builder().label("No records match.").margin_top(24).css_classes(["dim-label"]).build()));
+    let reading = Reading::of(&list, "No records match.");
     let more = gtk::Label::builder().label(format!("Only the newest {SHOWN} matching records are listed.")).css_classes(["caption", "dim-label"]).margin_top(4).margin_bottom(4).build();
 
     let reload: Rc<dyn Fn()> = {
         let service = service.clone();
-        let (period, provider, event, search, list, more) =
-            (period.clone(), provider.clone(), event.clone(), search.clone(), list.downgrade(), more.clone());
+        let (period, provider, event, search, reading, more) =
+            (period.clone(), provider.clone(), event.clone(), search.clone(), reading.clone(), more.clone());
         Rc::new(move || {
-            let Some(list) = list.upgrade() else { return };
             let days = PERIODS.get(period.selected() as usize).and_then(|(_, days)| *days);
             let filter = AuditFilter {
                 since: days.map(|days| now_millis() - days * 86_400_000),
@@ -116,18 +117,29 @@ pub(super) fn show(parent: Option<&gtk::Window>, service: &AssistantService) {
                 search: search.text().trim().to_owned(),
                 limit: SHOWN,
             };
-            let database = service.database();
-            let entries = service.block(async { database.lock().await.ai_audit(&filter).await }).unwrap_or_else(|_| {
-                log::warn!("The assistant's records could not be read.");
-                Vec::new()
+            let read = service.queue().ask(|database| async move { database.lock().await.ai_audit(&filter).await });
+            let (reading, more, turn) = (reading.clone(), more.clone(), reading.begin());
+            glib::spawn_future_local(async move {
+                let entries = read.await;
+                if entries.is_err() {
+                    log::warn!("The assistant's records could not be read.");
+                }
+                let Some((list, entries)) = reading.end(turn, entries, "The records could not be read.") else { return };
+                more.set_visible(entries.len() == SHOWN as usize);
+                for entry in &entries {
+                    list.append(&row(entry));
+                }
             });
-            list.remove_all();
-            more.set_visible(entries.len() == SHOWN as usize);
-            for entry in &entries {
-                list.append(&row(entry));
-            }
         })
     };
+    reading.on_retry({
+        let reload = Rc::downgrade(&reload);
+        move || {
+            if let Some(reload) = reload.upgrade() {
+                reload();
+            }
+        }
+    });
     for drop in [&period, &provider, &event] {
         let reload = reload.clone();
         drop.connect_selected_notify(move |_| reload());
@@ -144,10 +156,7 @@ pub(super) fn show(parent: Option<&gtk::Window>, service: &AssistantService) {
         let (service, reload, window) = (service.clone(), reload.clone(), window.downgrade());
         move |_| {
             let (service, reload) = (service.clone(), reload.clone());
-            clear_after_asking(window.upgrade().map(|window| window.upcast()).as_ref(), &service, move || {
-                let reload = reload.clone();
-                glib::idle_add_local_once(move || reload());
-            });
+            clear_after_asking(window.upgrade().map(|window| window.upcast()).as_ref(), &service, move || reload());
         }
     });
 
@@ -167,6 +176,7 @@ pub(super) fn show(parent: Option<&gtk::Window>, service: &AssistantService) {
 /// Asks, then removes every record.
 pub(super) fn clear_after_asking(parent: Option<&gtk::Window>, service: &AssistantService, then: impl Fn() + 'static) {
     let service = service.clone();
+    let (owner, then) = (parent.map(|parent| parent.downgrade()), Rc::new(then));
     crate::ui::confirmation_dialog::build_confirmation(
         parent,
         "Clear the audit log?",
@@ -174,11 +184,16 @@ pub(super) fn clear_after_asking(parent: Option<&gtk::Window>, service: &Assista
         "Clear Log",
         true,
         move || {
-            let database = service.database();
-            if service.block(async { database.lock().await.clear_ai_audit().await }).is_err() {
-                log::warn!("The assistant's records could not be cleared.");
-            }
-            then();
+            let cleared = service.queue().ask(|database| async move { database.lock().await.clear_ai_audit().await });
+            let (owner, then) = (owner.clone(), then.clone());
+            glib::spawn_future_local(async move {
+                if let Err(error) = cleared.await {
+                    log::warn!("The assistant's records could not be cleared.");
+                    let owner = owner.and_then(|owner| owner.upgrade());
+                    crate::ui::template_editor_window::show_message(owner.as_ref(), "The Audit Log Was Not Cleared", &error);
+                }
+                then();
+            });
         },
         || {},
     )

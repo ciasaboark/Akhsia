@@ -44,8 +44,8 @@ layout.
 | **Close** ({{ key:close }}) | Closes the report. |
 | **Edit Report** ({{ key:edit-report }}) | Opens the report's title, queries and prompts for editing. |
 | **Manage Prompts** | Opens the report's prompts, so that you can change them. |
-| **Show Prompt** ({{ key:show-prompt }}) | Asks for the report's prompts again, and runs the report with the new answers. |
-| **Refresh** ({{ key:refresh }}) | Runs the queries again, so that the data is up to date. |
+| **Show Prompt** ({{ key:show-prompt }}) | Asks for the report's prompts again, and runs the queries that use an answer you changed. |
+| **Refresh** ({{ key:refresh }}) | Runs all of the report's queries again, so that the data is up to date. |
 | **Manage Templates** | Opens your [templates](../templates/index.md). |
 
 ## Connection

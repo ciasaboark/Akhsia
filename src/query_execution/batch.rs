@@ -12,7 +12,7 @@ pub(crate) enum QueryExecutionConnectionStatusV1 {
 }
 
 /// One connection status section in the multi-query execution popup.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct QueryExecutionConnectionSectionV1 {
     /// User-facing name of the connection.
     pub(crate) connection_name: String,
@@ -37,8 +37,15 @@ pub(crate) enum QueryExecutionQueryStatusV1 {
     Skipped,
 }
 
+impl QueryExecutionQueryStatusV1 {
+    /// Whether the query has yet to end. Its row shows a spinner until then.
+    pub(crate) fn is_unfinished(&self) -> bool {
+        matches!(self, Self::Queued | Self::Running)
+    }
+}
+
 /// One query row in the multi-query execution popup.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct QueryExecutionQueryRowV1 {
     /// Name of the connection that owns this row.
     pub(crate) connection_name: String,
@@ -52,7 +59,7 @@ pub(crate) struct QueryExecutionQueryRowV1 {
 pub(crate) const DEFAULT_MAX_CONCURRENT_QUERIES_PER_CONNECTION: usize = 3;
 
 /// The complete data needed to render the multi-query execution card.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct QueryExecutionBatchViewModelV1 {
     /// Stable execution token that identifies the in-flight batch.
     pub(crate) execution_token: u64,

@@ -39,7 +39,7 @@ fn light(indicator: Indicator) -> gtk::Box {
 fn connection_row(service: &AssistantService, stored: &StoredConnection) -> adw::ActionRow {
     let connection = &stored.connection;
     let status = service.status(&connection.id);
-    let used = service.usage(&connection.id);
+    let used = service.last_known_usage(&connection.id);
     let mut lines: Vec<String> = connection.account.iter().cloned().collect();
     lines.push(usage_summary(&connection.limits, used));
     let row = adw::ActionRow::builder().title(connection.title()).subtitle(lines.join("\n")).use_markup(false).build();
@@ -280,6 +280,32 @@ pub(crate) fn build(service: &AssistantService) -> adw::PreferencesPage {
     only_while_on(&enabled, &approvals);
     page.add(&approvals);
 
+    let chat = adw::PreferencesGroup::builder().title("Chat").build();
+    let timestamps = adw::SwitchRow::builder().title("Show timestamps").subtitle("When each message was written").active(preferences.show_timestamps).build();
+    timestamps.connect_active_notify({
+        let service = service.clone();
+        move |row| {
+            let on = row.is_active();
+            save(&service, move |preferences| preferences.show_timestamps = on);
+        }
+    });
+    let durations = adw::SwitchRow::builder()
+        .title("Show durations")
+        .subtitle("How long each response and tool took, and the turn as a whole")
+        .active(preferences.show_durations)
+        .build();
+    durations.connect_active_notify({
+        let service = service.clone();
+        move |row| {
+            let on = row.is_active();
+            save(&service, move |preferences| preferences.show_durations = on);
+        }
+    });
+    chat.add(&timestamps);
+    chat.add(&durations);
+    only_while_on(&enabled, &chat);
+    page.add(&chat);
+
     let limits = adw::PreferencesGroup::builder()
         .title("Limits")
         .description("At a limit the assistant stops and asks whether to continue.")
@@ -352,6 +378,7 @@ pub(crate) fn build(service: &AssistantService) -> adw::PreferencesPage {
     });
 
     refresh(service, &parts);
+    service.refresh_usage();
     // Rebuilt once after any number of changes, and only while the page exists.
     let pending = Rc::new(Cell::new(false));
     let listener: Rc<dyn Fn()> = {

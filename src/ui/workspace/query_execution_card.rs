@@ -2,21 +2,9 @@ use relm4::gtk;
 use relm4::gtk::prelude::*;
 
 use crate::query_execution::{
-    QueryExecutionBatchViewModelV1, QueryExecutionConnectionSectionV1, QueryExecutionQueryRowV1,
-    QueryExecutionQueryStatusV1, truncate_connection_and_query_label,
+    QueryExecutionConnectionSectionV1, QueryExecutionQueryRowV1, QueryExecutionQueryStatusV1,
+    truncate_connection_and_query_label,
 };
-use crate::ui::blueprint::workspace_overlay::AkhRunningQueryOverlayCard;
-
-/// Character budget reserved for one query row label before the status icon starts to collide.
-const QUERY_ROW_LABEL_CHARACTER_BUDGET: usize = 48;
-
-/// Builds the batch execution card shell used by the workspace overlay.
-pub(crate) fn build_query_execution_card<F: Fn() + 'static>(
-    batch: &QueryExecutionBatchViewModelV1,
-    on_cancel_clicked: F,
-) -> gtk::Widget {
-    AkhRunningQueryOverlayCard::new(batch, on_cancel_clicked).upcast()
-}
 
 /// Builds one connection status row for the batch execution card.
 pub(crate) fn build_query_execution_connection_row(
@@ -108,9 +96,12 @@ pub(crate) fn build_query_execution_query_status_widget(
 #[cfg(test)]
 mod tests {
     use super::{
-        QUERY_ROW_LABEL_CHARACTER_BUDGET, build_query_execution_card,
         build_query_execution_query_row, truncate_connection_and_query_label,
     };
+    use crate::ui::blueprint::workspace_overlay::AkhRunningQueryOverlayCard;
+
+    const QUERY_ROW_LABEL_CHARACTER_BUDGET: usize = 48;
+
     use crate::query_execution::{
         QueryExecutionBatchViewModelV1, QueryExecutionConnectionSectionV1,
         QueryExecutionConnectionStatusV1, QueryExecutionQueryRowV1, QueryExecutionQueryStatusV1,
@@ -188,7 +179,7 @@ mod tests {
             }],
         };
 
-        let widget = build_query_execution_card(&batch, || {});
+        let widget: gtk::Widget = AkhRunningQueryOverlayCard::new(&batch, || {}).upcast();
         let mut labels = Vec::new();
         collect_label_texts(&widget, &mut labels);
 

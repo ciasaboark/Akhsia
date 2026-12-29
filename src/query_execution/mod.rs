@@ -5,11 +5,13 @@ mod batch;
 mod connection_manager;
 pub(crate) mod connection_test;
 pub(crate) mod odbc;
+mod odbc_structure;
 mod odbc_text;
 mod parameters;
 mod schedule;
 pub(crate) mod select_sources;
 pub(crate) mod sqlite;
+pub(crate) mod structure;
 
 pub(crate) use approval::{ApprovedQuery, QueryCancellation};
 pub(crate) use batch::{
@@ -17,7 +19,7 @@ pub(crate) use batch::{
     QueryExecutionConnectionSectionV1, QueryExecutionConnectionStatusV1, QueryExecutionQueryRowV1,
     QueryExecutionQueryStatusV1, truncate_connection_and_query_label,
 };
-pub(crate) use connection_manager::ConnectionManager;
+pub(crate) use connection_manager::{ConnectionManager, NamesError};
 pub(crate) use connection_test::test_connection;
 pub(crate) use parameters::{
     ExecutableQuery, QueryParameter, build_executable_query, build_executable_query_for_query,
@@ -108,6 +110,13 @@ pub(crate) enum ReportExecutionUpdate {
     },
     /// Reports that the query was cancelled without treating it as a report error.
     QueryCancelled,
+}
+
+impl ReportExecutionUpdate {
+    /// Whether the query goes on after this update, so that nothing but its progress has changed.
+    pub(crate) fn is_only_progress(&self) -> bool {
+        matches!(self, Self::Connecting { .. } | Self::Started { .. } | Self::RowsChunk { .. })
+    }
 }
 
 /// Returns the user-facing host label shown in progress and error overlays.

@@ -1,9 +1,10 @@
 //! The new page set view (templates, then a blank page's size), shown inline or in a window.
 
 use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::rc::Rc;
 
-use relm4::gtk;
+use relm4::gtk::{self, glib};
 use relm4::gtk::prelude::*;
 
 use crate::state::{
@@ -11,7 +12,7 @@ use crate::state::{
 };
 use crate::state::template::AktFileV1;
 
-use crate::template_storage::page_size_name;
+use crate::template_storage::{TemplateSummary, page_size_name};
 use crate::ui::templates_window::{thumbnail_area, thumbnail_surface};
 use crate::ui::workspace::page_layout::common::page_templates::PageTemplateV1;
 
@@ -115,7 +116,7 @@ const USER_LIST_MAX_HEIGHT_PX: i32 = 385;
 
 /// Builds the card for one of the user's templates.
 fn user_template_card(
-    summary: &crate::template_storage::TemplateSummary,
+    summary: &TemplateSummary,
     on_pick: impl Fn(&gtk::Button) + 'static,
 ) -> gtk::Button {
     let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
@@ -157,6 +158,133 @@ fn section_header(text: &str, trailing: Option<&gtk::Widget>) -> gtk::Box {
         row.append(trailing);
     }
     row
+}
+
+/// How wide the starting view is, in pixels.
+const VIEW_WIDTH_PX: i32 = 640;
+
+/// Where the user's templates go in the starting view, and what a click on one does.
+struct UserTemplates {
+    place: gtk::Box,
+    search: gtk::SearchEntry,
+    choose: Rc<dyn Fn(Selection, &gtk::Button)>,
+    card_buttons: Rc<RefCell<Vec<gtk::Button>>>,
+    /// Whether the view is in a window of its own, which has to grow for the templates.
+    in_dialog: bool,
+}
+
+/// Reads the user's templates and shows them when they are there. When they cannot be read, that is
+/// said instead, with a way to try again.
+fn load_user_templates(view: UserTemplates) {
+    clear(&view.place);
+    view.place.append(&note("Reading your templates\u{2026}"));
+    glib::spawn_future_local(async move {
+        match crate::template_catalog::in_background(|catalog| catalog.list()).await {
+            Ok(entries) => {
+                clear(&view.place);
+                let templates: Vec<_> =
+                    entries.into_iter().filter_map(|entry| entry.summary.ok().map(|summary| (entry.path, summary))).collect();
+                show_user_templates_in(&view, &templates);
+            }
+            Err(_) => {
+                clear(&view.place);
+                let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+                let problem = note("Your templates could not be read.");
+                problem.remove_css_class("dim-label");
+                problem.add_css_class("error");
+                let retry = gtk::Button::with_label("Try Again");
+                row.append(&problem);
+                row.append(&retry);
+                let place = view.place.clone();
+                let view = RefCell::new(Some(view));
+                retry.connect_clicked(move |_| {
+                    if let Some(view) = view.borrow_mut().take() {
+                        load_user_templates(view);
+                    }
+                });
+                place.append(&row);
+            }
+        }
+    });
+}
+
+fn clear(place: &gtk::Box) {
+    while let Some(child) = place.first_child() {
+        place.remove(&child);
+    }
+}
+
+/// A quiet line of text in the starting view.
+fn note(text: &str) -> gtk::Label {
+    let label = gtk::Label::new(Some(text));
+    label.add_css_class("dim-label");
+    label.set_xalign(0.0);
+    label.set_margin_top(6);
+    label.set_margin_bottom(6);
+    label
+}
+
+/// Shows the user's templates as cards that the search filters, or that there are none.
+fn show_user_templates_in(view: &UserTemplates, user_templates: &[(PathBuf, TemplateSummary)]) {
+    let UserTemplates { place, search, choose, card_buttons, in_dialog } = view;
+    if user_templates.is_empty() {
+        place.append(&note("Templates you save from a page set appear here."));
+        return;
+    }
+    search.set_visible(true);
+    let flow = gtk::FlowBox::new();
+    flow.set_selection_mode(gtk::SelectionMode::None);
+    flow.set_homogeneous(true);
+    flow.set_min_children_per_line(2);
+    flow.set_max_children_per_line(4);
+    flow.set_row_spacing(10);
+    flow.set_column_spacing(10);
+    flow.set_valign(gtk::Align::Start);
+    for (path, summary) in user_templates {
+        let (choose, path) = (choose.clone(), path.clone());
+        let card = user_template_card(summary, move |picked| choose(Selection::User(path.clone()), picked));
+        card_buttons.borrow_mut().push(card.clone());
+        flow.append(&card);
+    }
+    // Typing filters the cards by title and description.
+    let haystacks: Rc<Vec<String>> = Rc::new(
+        user_templates
+            .iter()
+            .map(|(_, summary)| format!("{}\n{}", summary.title, summary.description).to_lowercase())
+            .collect(),
+    );
+    let no_match = gtk::Label::new(Some("No templates match the search."));
+    no_match.add_css_class("dim-label");
+    no_match.set_xalign(0.0);
+    no_match.set_visible(false);
+    {
+        let (search, haystacks) = (search.clone(), haystacks.clone());
+        flow.set_filter_func(move |child| {
+            let query = search.text().trim().to_lowercase();
+            query.is_empty()
+                || usize::try_from(child.index()).ok().and_then(|index| haystacks.get(index)).is_some_and(|text| text.contains(&query))
+        });
+    }
+    {
+        let (flow, no_match, haystacks) = (flow.clone(), no_match.clone(), haystacks.clone());
+        search.connect_search_changed(move |search| {
+            flow.invalidate_filter();
+            let query = search.text().trim().to_lowercase();
+            no_match.set_visible(!query.is_empty() && !haystacks.iter().any(|text| text.contains(&query)));
+        });
+    }
+    place.append(&no_match);
+    let user_scroller = gtk::ScrolledWindow::new();
+    user_scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+    user_scroller.set_propagate_natural_height(true);
+    user_scroller.set_max_content_height(USER_LIST_MAX_HEIGHT_PX);
+    user_scroller.set_child(Some(&flow));
+    place.append(&user_scroller);
+    if *in_dialog {
+        // The window was made before the templates were there, and only grows for what must fit.
+        let (_, wanted, _, _) = flow.measure(gtk::Orientation::Vertical, VIEW_WIDTH_PX);
+        user_scroller.set_min_content_height(wanted.min(USER_LIST_MAX_HEIGHT_PX));
+    }
 }
 
 /// Sizes offered per unit system, ending with Custom.
@@ -229,6 +357,8 @@ pub(crate) struct NewPageSetViewConfig {
     pub(crate) add_label: String,
     /// Whether the user's own templates are offered beside the standard ones.
     pub(crate) show_user_templates: bool,
+    /// Whether the view is in a window of its own.
+    pub(crate) in_dialog: bool,
 }
 
 /// Builds the two-page new page set view.
@@ -237,14 +367,14 @@ pub(crate) struct NewPageSetViewConfig {
 /// the blank page's size (with a Custom option), units and orientation, with a way back.
 /// Returns the view and its "Add Page Set" button, which the caller places (window bar or inline).
 pub(crate) fn build_new_page_set_view(config: NewPageSetViewConfig) -> (gtk::Widget, gtk::Button) {
-    let NewPageSetViewConfig { default_name, on_create, add_label, show_user_templates } = config;
+    let NewPageSetViewConfig { default_name, on_create, add_label, show_user_templates, in_dialog } = config;
     let selection = Rc::new(RefCell::new(Selection::None));
     let previous_template = Rc::new(RefCell::new(Selection::None));
     let add_button = gtk::Button::with_label(&add_label);
     add_button.add_css_class("suggested-action");
     add_button.set_sensitive(false);
     let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    root.set_width_request(640);
+    root.set_width_request(VIEW_WIDTH_PX);
     let stack = gtk::Stack::new();
     stack.set_transition_type(gtk::StackTransitionType::SlideLeftRight);
     stack.set_vhomogeneous(false);
@@ -311,81 +441,16 @@ pub(crate) fn build_new_page_set_view(config: NewPageSetViewConfig) -> (gtk::Wid
     standard_scroller.set_child(Some(&cards));
     templates_page.append(&standard_scroller);
 
-    let user_templates: Vec<_> = if show_user_templates {
-        crate::template_catalog::current()
-            .map(|catalog| catalog.list())
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|entry| entry.summary.ok().map(|summary| (entry.path, summary)))
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let search = gtk::SearchEntry::new();
-    search.set_placeholder_text(Some("Search"));
-    search.set_width_chars(18);
-    let search_widget = (!user_templates.is_empty()).then(|| search.clone().upcast::<gtk::Widget>());
     if show_user_templates {
-        templates_page.append(&section_header("User templates", search_widget.as_ref()));
-    }
-    if user_templates.is_empty() {
-        let none = gtk::Label::new(Some("Templates you save from a page set appear here."));
-        none.add_css_class("dim-label");
-        none.set_xalign(0.0);
-        none.set_margin_top(6);
-        none.set_margin_bottom(6);
-        if show_user_templates {
-            templates_page.append(&none);
-        }
-    } else {
-        let flow = gtk::FlowBox::new();
-        flow.set_selection_mode(gtk::SelectionMode::None);
-        flow.set_homogeneous(true);
-        flow.set_min_children_per_line(2);
-        flow.set_max_children_per_line(4);
-        flow.set_row_spacing(10);
-        flow.set_column_spacing(10);
-        flow.set_valign(gtk::Align::Start);
-        for (path, summary) in &user_templates {
-            let (choose, path) = (choose.clone(), path.clone());
-            let card = user_template_card(summary, move |picked| choose(Selection::User(path.clone()), picked));
-            card_buttons.borrow_mut().push(card.clone());
-            flow.append(&card);
-        }
-        // Typing filters the cards by title and description.
-        let haystacks: Rc<Vec<String>> = Rc::new(
-            user_templates
-                .iter()
-                .map(|(_, summary)| format!("{}\n{}", summary.title, summary.description).to_lowercase())
-                .collect(),
-        );
-        let no_match = gtk::Label::new(Some("No templates match the search."));
-        no_match.add_css_class("dim-label");
-        no_match.set_xalign(0.0);
-        no_match.set_visible(false);
-        {
-            let (search, haystacks) = (search.clone(), haystacks.clone());
-            flow.set_filter_func(move |child| {
-                let query = search.text().trim().to_lowercase();
-                query.is_empty()
-                    || usize::try_from(child.index()).ok().and_then(|index| haystacks.get(index)).is_some_and(|text| text.contains(&query))
-            });
-        }
-        {
-            let (flow, no_match, haystacks) = (flow.clone(), no_match.clone(), haystacks.clone());
-            search.connect_search_changed(move |search| {
-                flow.invalidate_filter();
-                let query = search.text().trim().to_lowercase();
-                no_match.set_visible(!query.is_empty() && !haystacks.iter().any(|text| text.contains(&query)));
-            });
-        }
-        templates_page.append(&no_match);
-        let user_scroller = gtk::ScrolledWindow::new();
-        user_scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
-        user_scroller.set_propagate_natural_height(true);
-        user_scroller.set_max_content_height(USER_LIST_MAX_HEIGHT_PX);
-        user_scroller.set_child(Some(&flow));
-        templates_page.append(&user_scroller);
+        // The search is there once there is something to search.
+        let search = gtk::SearchEntry::new();
+        search.set_placeholder_text(Some("Search"));
+        search.set_width_chars(18);
+        search.set_visible(false);
+        templates_page.append(&section_header("User templates", Some(search.upcast_ref())));
+        let place = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        templates_page.append(&place);
+        load_user_templates(UserTemplates { place, search, choose: choose.clone(), card_buttons: card_buttons.clone(), in_dialog });
     }
     templates_page.append(&error_label);
     stack.add_named(&templates_page, Some("templates"));
@@ -497,6 +562,8 @@ pub(crate) fn build_new_page_set_view(config: NewPageSetViewConfig) -> (gtk::Wid
     }
     refresh(true);
 
+    // Set while the chosen template is being read, so it is not added twice.
+    let opening = Rc::new(Cell::new(false));
     let valid: Rc<dyn Fn() -> bool> = {
         let (size_drop, units_drop, width_spin, height_spin) =
             (size_drop.clone(), units_drop.clone(), width_spin.clone(), height_spin.clone());
@@ -514,8 +581,8 @@ pub(crate) fn build_new_page_set_view(config: NewPageSetViewConfig) -> (gtk::Wid
         })
     };
     {
-        let (valid, add_button) = (valid.clone(), add_button.clone());
-        *update_cell.borrow_mut() = Rc::new(move || add_button.set_sensitive(valid()));
+        let (valid, add_button, opening) = (valid.clone(), add_button.clone(), opening.clone());
+        *update_cell.borrow_mut() = Rc::new(move || add_button.set_sensitive(!opening.get() && valid()));
     }
     for spin in [&width_spin, &height_spin] {
         let update_cell = update_cell.clone();
@@ -550,7 +617,7 @@ pub(crate) fn build_new_page_set_view(config: NewPageSetViewConfig) -> (gtk::Wid
             update();
         });
     }
-    add_button.connect_clicked(move |_| {
+    add_button.connect_clicked(move |add_button| {
         let chosen = selection.borrow().clone();
         match chosen {
             Selection::Template(template) => {
@@ -564,31 +631,48 @@ pub(crate) fn build_new_page_set_view(config: NewPageSetViewConfig) -> (gtk::Wid
                 return;
             }
             Selection::User(path) => {
-                let opened = crate::template_catalog::current().and_then(|catalog| {
-                    let id = catalog.id_of(&path)?;
-                    catalog.open(&id).map(|opened| opened.file)
-                });
-                match opened {
-                    Ok(file) => {
-                        let layout = &file.page_layout;
-                        let setup = layout
-                            .page_definitions
-                            .first()
-                            .and_then(|page| page.setup.clone())
-                            .unwrap_or_else(|| layout.page_setup.clone());
-                        on_create(NewPageSetChoice {
-                            name: file.template.title.clone(),
-                            setup,
-                            with_template_content: true,
-                            query_index: 0,
-                            user_template: Some(Rc::new(file)),
-                        });
-                    }
-                    Err(message) => {
-                        error_label.set_text(&message);
-                        error_label.set_visible(true);
-                    }
+                if opening.replace(true) {
+                    return;
                 }
+                let update = update_cell.borrow().clone();
+                update();
+                error_label.set_visible(false);
+                let (opening, on_create, error_label, add_button) =
+                    (opening.clone(), on_create.clone(), error_label.clone(), add_button.clone());
+                glib::spawn_future_local(async move {
+                    let opened = crate::template_catalog::in_background(move |catalog| {
+                        let id = catalog.id_of(&path)?;
+                        catalog.open(&id).map(|opened| opened.file)
+                    })
+                    .await;
+                    opening.set(false);
+                    update();
+                    // The view may have been closed or left while the template was read.
+                    if !add_button.root().is_some_and(|root| root.is_visible()) {
+                        return;
+                    }
+                    match opened {
+                        Ok(file) => {
+                            let layout = &file.page_layout;
+                            let setup = layout
+                                .page_definitions
+                                .first()
+                                .and_then(|page| page.setup.clone())
+                                .unwrap_or_else(|| layout.page_setup.clone());
+                            on_create(NewPageSetChoice {
+                                name: file.template.title.clone(),
+                                setup,
+                                with_template_content: true,
+                                query_index: 0,
+                                user_template: Some(Rc::new(file)),
+                            });
+                        }
+                        Err(message) => {
+                            error_label.set_text(&message);
+                            error_label.set_visible(true);
+                        }
+                    }
+                });
                 return;
             }
             Selection::None | Selection::Blank => {}
@@ -646,6 +730,7 @@ pub(crate) fn build_empty_view_with(
         on_create,
         add_label: add_label.to_string(),
         show_user_templates,
+        in_dialog: false,
     });
     inner.append(&view);
     add_button.set_halign(gtk::Align::End);
@@ -682,6 +767,7 @@ pub(crate) fn show_new_page_set_dialog(
         on_create: create_and_close,
         add_label: "Add Page Set".to_string(),
         show_user_templates: true,
+        in_dialog: true,
     });
     content.append(&view);
     // Cancel at the left and the action at the right.
@@ -743,6 +829,89 @@ mod tests {
         assert!(!editor.iter().any(|text| text == "Add Page Set"));
         assert!(!editor.iter().any(|text| text == "User templates"));
         assert!(editor.iter().any(|text| text == "Standard templates"));
+    }
+
+    fn find_button(widget: &gtk::Widget, label: &str) -> Option<gtk::Button> {
+        if let Some(button) = widget.downcast_ref::<gtk::Button>().filter(|button| button.label().as_deref() == Some(label)) {
+            return Some(button.clone());
+        }
+        let mut child = widget.first_child();
+        while let Some(current) = child {
+            if let Some(found) = find_button(&current, label) {
+                return Some(found);
+            }
+            child = current.next_sibling();
+        }
+        None
+    }
+
+    /// The user's templates arrive while the view is up. When they cannot be read the view says so,
+    /// and Try Again reads them.
+    #[gtk::test]
+    fn the_users_templates_arrive_later_and_a_failure_can_be_tried_again() {
+        use crate::template_catalog::tests::{break_catalog, mend_catalog, wait_until};
+        let (catalog, dir) = crate::template_catalog::tests::catalog("picker");
+        crate::template_catalog::install(catalog.clone());
+        catalog.save(None, &crate::template_storage::tests::template("Invoice", 0, 0), false).unwrap();
+        let shows = |view: &gtk::Widget, wanted: &str| {
+            let mut found = Vec::new();
+            labels(view, &mut found);
+            found.iter().any(|text| text == wanted)
+        };
+        let nothing: std::rc::Rc<dyn Fn(super::NewPageSetChoice)> = std::rc::Rc::new(|_| {});
+
+        break_catalog(&catalog);
+        let view = super::build_empty_view(nothing);
+        assert!(shows(&view, "Reading your templates\u{2026}"), "the view is there before the templates are");
+        wait_until(|| shows(&view, "Your templates could not be read."));
+
+        mend_catalog(&catalog);
+        find_button(&view, "Try Again").expect("a way to try again").emit_clicked();
+        wait_until(|| shows(&view, "Invoice"));
+        assert!(!shows(&view, "Your templates could not be read."));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The New Page Set window is made before the templates have been read, and grows to show them.
+    #[gtk::test]
+    fn the_new_page_set_window_has_room_for_the_users_templates() {
+        use crate::template_catalog::tests::{hold_database, wait_until};
+        let (catalog, dir) = crate::template_catalog::tests::catalog("picker-room");
+        crate::template_catalog::install(catalog.clone());
+        catalog.save(None, &crate::template_storage::tests::template("Invoice", 0, 0), false).unwrap();
+        for wait in [false, true] {
+            let busy = wait.then(|| hold_database(&catalog));
+            super::show_new_page_set_dialog(None, String::from("Page Set 1"), std::rc::Rc::new(|_| {}));
+            let window = gtk::Window::list_toplevels()
+                .into_iter()
+                .filter_map(|window| window.downcast::<gtk::Window>().ok())
+                .find(|window| window.is_visible() && window.title().as_deref() == Some("New Page Set"))
+                .expect("the window");
+            if wait {
+                wait_until(|| window.height() > 0);
+            }
+            drop(busy);
+            wait_until(|| find_flow(window.upcast_ref()).is_some_and(|flow| flow.height() > 0));
+            let flow = find_flow(window.upcast_ref()).unwrap();
+            let scroller = flow.ancestor(gtk::ScrolledWindow::static_type()).unwrap();
+            wait_until(|| scroller.height() >= flow.height());
+            window.close();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn find_flow(widget: &gtk::Widget) -> Option<gtk::FlowBox> {
+        if let Some(flow) = widget.downcast_ref::<gtk::FlowBox>() {
+            return Some(flow.clone());
+        }
+        let mut child = widget.first_child();
+        while let Some(current) = child {
+            if let Some(found) = find_flow(&current) {
+                return Some(found);
+            }
+            child = current.next_sibling();
+        }
+        None
     }
 
     use crate::state::{PageUnitSystemV1, PaperSizeV1, length_to_points};

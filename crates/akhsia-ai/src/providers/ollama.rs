@@ -62,6 +62,10 @@ impl Ollama {
     }
 }
 
+fn encoded(png: &[u8]) -> Value {
+    Value::String(base64::engine::general_purpose::STANDARD.encode(png))
+}
+
 fn messages(request: &Request) -> Vec<Value> {
     let mut messages = vec![json!({"role": "system", "content": request.system})];
     for message in &request.messages {
@@ -69,11 +73,7 @@ fn messages(request: &Request) -> Vec<Value> {
             if let Block::ToolResult(result) = block {
                 let mut entry = json!({"role": "tool", "tool_name": result.name, "content": result.content});
                 if !result.images.is_empty() {
-                    entry["images"] = result
-                        .images
-                        .iter()
-                        .map(|image| Value::String(base64::engine::general_purpose::STANDARD.encode(image)))
-                        .collect();
+                    entry["images"] = result.images.iter().map(|image| encoded(image)).collect();
                 }
                 messages.push(entry);
             }
@@ -83,13 +83,17 @@ fn messages(request: &Request) -> Vec<Value> {
             .tool_calls()
             .map(|call| json!({"function": {"name": call.name, "arguments": call.input}}))
             .collect();
-        if text.is_empty() && calls.is_empty() {
+        let pictures: Vec<Value> = message.pictures().map(|picture| encoded(&picture.png)).collect();
+        if text.is_empty() && calls.is_empty() && pictures.is_empty() {
             continue;
         }
         let role = if message.role == Role::User { "user" } else { "assistant" };
         let mut entry = json!({"role": role, "content": text});
         if !calls.is_empty() {
             entry["tool_calls"] = Value::Array(calls);
+        }
+        if !pictures.is_empty() {
+            entry["images"] = Value::Array(pictures);
         }
         messages.push(entry);
     }
@@ -197,6 +201,13 @@ mod tests {
     use super::*;
     use crate::model::{Message, ToolResult};
     use crate::providers::fake_server::{Answer, FakeServer};
+
+    #[test]
+    fn a_picture_the_user_attached_follows_the_text_of_the_message() {
+        let message = Message::user_with("what is this?", vec![crate::model::Picture { id: "p1".into(), png: vec![1, 2, 3] }]);
+        let request = Request { model: "m".into(), system: String::new(), messages: vec![message], tools: Vec::new(), reasoning: None, show_thinking: false, model_info: None };
+        assert_eq!(messages(&request)[1], json!({"role": "user", "content": "what is this?", "images": ["AQID"]}));
+    }
 
     #[tokio::test]
     async fn models_are_listed_with_what_they_can_do() {

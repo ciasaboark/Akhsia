@@ -68,6 +68,11 @@ fn is_chat_model(id: &str) -> bool {
     known && !NOT_CHAT.iter().any(|part| id.contains(part))
 }
 
+fn picture(png: &[u8]) -> Value {
+    let data = base64::engine::general_purpose::STANDARD.encode(png);
+    json!({"type": "input_image", "image_url": format!("data:image/png;base64,{data}")})
+}
+
 pub(super) fn input(messages: &[Message], origin: &str, auth: Auth) -> Vec<Value> {
     let mut input = Vec::new();
     for message in messages {
@@ -79,8 +84,13 @@ pub(super) fn input(messages: &[Message], origin: &str, auth: Auth) -> Vec<Value
             input.extend(items.iter().cloned());
             continue;
         }
+        // Pictures go in one message with the text they follow.
+        let mut parts = Vec::new();
+        let with_pictures = message.pictures().next().is_some();
         for block in &message.blocks {
             match block {
+                Block::Text { text } if with_pictures && !text.is_empty() => parts.push(json!({"type": "input_text", "text": text})),
+                Block::Picture(attached) => parts.push(picture(&attached.png)),
                 Block::Text { text } if !text.is_empty() => {
                     let role = if message.role == Role::User { "user" } else { "assistant" };
                     input.push(json!({"role": role, "content": text}));
@@ -97,16 +107,16 @@ pub(super) fn input(messages: &[Message], origin: &str, auth: Auth) -> Vec<Value
                         Value::String(result.content.clone())
                     } else {
                         let mut parts = vec![json!({"type": "input_text", "text": result.content})];
-                        parts.extend(result.images.iter().map(|image| {
-                            let data = base64::engine::general_purpose::STANDARD.encode(image);
-                            json!({"type": "input_image", "image_url": format!("data:image/png;base64,{data}")})
-                        }));
+                        parts.extend(result.images.iter().map(|image| picture(image)));
                         Value::Array(parts)
                     };
                     input.push(json!({"type": "function_call_output", "call_id": result.call_id, "output": output}));
                 }
                 Block::Text { .. } | Block::Thinking { .. } | Block::Opaque { .. } => {}
             }
+        }
+        if !parts.is_empty() {
+            input.push(json!({"role": "user", "content": parts}));
         }
     }
     input
@@ -296,6 +306,13 @@ mod tests {
     use super::*;
     use crate::provider::ToolDefinition;
     use crate::providers::fake_server::{Answer, FakeServer};
+
+    #[test]
+    fn a_picture_the_user_attached_follows_the_text_of_the_message() {
+        let message = Message::user_with("what is this?", vec![crate::model::Picture { id: "p1".into(), png: vec![1, 2, 3] }]);
+        let sent = input(&[message], "x", Auth::ApiKey);
+        assert_eq!(sent, [json!({"role": "user", "content": [{"type": "input_text", "text": "what is this?"}, {"type": "input_image", "image_url": "data:image/png;base64,AQID"}]})]);
+    }
 
     fn request() -> Request {
         Request {

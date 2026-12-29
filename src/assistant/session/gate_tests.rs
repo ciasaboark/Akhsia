@@ -45,7 +45,9 @@ fn app() -> FakeApp {
     let mut app = FakeApp { view: ("page set view", None), ..FakeApp::default() };
     app.state.connection_profiles.push(connection(1, "Warehouse"));
     app.state.connection_profiles.push(connection(2, "Other"));
-    app.open(1, report("Sales", vec![query("Orders", "select 1")]), Some("/tmp/sales.akh"));
+    let mut orders = query("Orders", "select 1");
+    orders.query_uuid = uuid::Uuid::from_u128(1);
+    app.open(1, report("Sales", vec![orders]), Some("/tmp/sales.akh"));
     app.open(2, report("Stock", vec![query("Items", "select 2")]), Some("/tmp/stock.akh"));
     app
 }
@@ -57,6 +59,22 @@ pub(crate) fn retitle(report: u64, title: &str) -> (&'static str, Value) {
 fn run(report: u64) -> (&'static str, Value) {
     ("run_report", json!({"report_id": report}))
 }
+
+/// Edits the query "Orders".
+fn edit_orders(sql: &str) -> (&'static str, Value) {
+    ("edit_query", json!({"report_id": 1, "query_id": uuid::Uuid::from_u128(1).to_string(), "sql": sql}))
+}
+
+fn add_query(name: &str) -> (&'static str, Value) {
+    ("create_query", json!({"report_id": 1, "name": name, "sql": format!("select '{name}'")}))
+}
+
+fn set_sql(app: &mut FakeApp, sql: &str) {
+    app.state.loaded_reports[0].report.queries[0].query_parts = QueryPart::from_query_text(sql.into());
+}
+
+/// What the user does in the app.
+type UserChange = Box<dyn FnOnce(&mut FakeApp)>;
 
 /// What became of the one call of a message.
 #[derive(Debug, PartialEq)]
@@ -73,6 +91,8 @@ pub(crate) struct Fixture {
     pub(crate) session: ChatSession,
     app: Rc<RefCell<FakeApp>>,
     passed: Rc<Cell<u64>>,
+    /// What the user does right after the assistant next adds or changes a query, before anything else hears of it.
+    after_edit: Rc<RefCell<Option<UserChange>>>,
 }
 
 impl Fixture {
@@ -92,14 +112,27 @@ impl Fixture {
         let provider = Arc::new(ScriptedProvider::new(steps));
         let factory: ProviderFactory = Arc::new(move |_, _| Box::new(Shared(provider.clone())));
         let service = AssistantService::for_test(&directory, factory);
-        service.save_connection(&Connection::new("a", ConnectionKind::Ollama, "Test"), None).unwrap();
+        service.block(service.save_connection(&Connection::new("a", ConnectionKind::Ollama, "Test"), None)).unwrap();
         service
             .update_preferences(|preferences| (preferences.enabled, preferences.remember_approvals) = (true, true))
             .unwrap();
         let app = Rc::new(RefCell::new(app()));
+        let after_edit: Rc<RefCell<Option<UserChange>>> = Rc::default();
         let tools = {
-            let app = app.clone();
-            WindowTools::new(Box::new(move |errand: Errand| errand(&mut *app.borrow_mut())))
+            let stored = app.borrow().stored.clone();
+            let (app, after_edit) = (app.clone(), after_edit.clone());
+            let post = Box::new(move |errand: Errand| {
+                let app = &mut *app.borrow_mut();
+                let queries = |app: &FakeApp| format!("{:?}", app.state.loaded_reports.iter().map(|open| &open.report.queries).collect::<Vec<_>>());
+                let before = queries(app);
+                errand(app);
+                if queries(app) != before
+                    && let Some(change) = after_edit.borrow_mut().take()
+                {
+                    change(app);
+                }
+            });
+            WindowTools::new(post, stored)
         };
         let session = ChatSession::new(service, Rc::new(tools));
         session.set_shown(true);
@@ -112,7 +145,7 @@ impl Fixture {
                 Moment { steady: start.steady + passed, wall: start.wall + passed }
             }
         });
-        Self { directory, context, session, app, passed }
+        Self { directory, context, session, app, passed, after_edit }
     }
 
     fn within<T>(&self, work: impl FnOnce(&ChatSession) -> T) -> T {
@@ -131,6 +164,11 @@ impl Fixture {
         });
     }
 
+    /// Lets time pass for the conversation.
+    pub(crate) fn pass(&self, seconds: u64) {
+        self.passed.set(self.passed.get() + seconds);
+    }
+
     /// Runs until the turn asks for something or is over.
     pub(crate) fn rest(&self) {
         self.wait_until(|session| Self::waiting(session).is_some() || !session.is_running());
@@ -138,6 +176,20 @@ impl Fixture {
 
     fn items(&self) -> Vec<Item> {
         (0..self.session.item_count()).filter_map(|index| self.session.item(index)).collect()
+    }
+
+    /// Has the open permissions compared with the app as it is.
+    fn revalidate(&self) {
+        self.context.block_on(self.session.revalidate());
+    }
+
+    /// What the chat said about permissions that ended early.
+    fn ended(&self) -> Vec<String> {
+        let notices = self.items().into_iter().filter_map(|item| match item {
+            Item::Notice { text, .. } => Some(text),
+            _ => None,
+        });
+        notices.filter(|text| text.contains(" permission for ")).collect()
     }
 
     fn waiting(session: &ChatSession) -> Option<String> {
@@ -194,8 +246,8 @@ impl Fixture {
 
     /// The tools of the made-up app.
     pub(crate) fn toolbox(&self) -> Rc<dyn Toolbox> {
-        let app = self.app.clone();
-        Rc::new(WindowTools::new(Box::new(move |errand: Errand| errand(&mut *app.borrow_mut()))))
+        let (app, stored) = (self.app.clone(), self.app.borrow().stored.clone());
+        Rc::new(WindowTools::new(Box::new(move |errand: Errand| errand(&mut *app.borrow_mut())), stored))
     }
 
     pub(crate) fn preferences(&self, change: impl FnOnce(&mut crate::application_database::assistant::AssistantPreferences)) {
@@ -205,7 +257,7 @@ impl Fixture {
     fn recorded(&self) -> Vec<(String, String)> {
         let service = self.session.service();
         let mut records = service
-            .block(async { service.database().lock().await.ai_audit(&AuditFilter { limit: 200, ..AuditFilter::default() }).await })
+            .block(service.queue().ask(|database| async move { database.lock().await.ai_audit(&AuditFilter { limit: 200, ..AuditFilter::default() }).await }))
             .unwrap();
         records.reverse();
         records.into_iter().filter(|record| record.event == "gate").map(|record| (record.status, record.content)).collect()
@@ -364,6 +416,41 @@ fn an_attached_image_is_named_to_the_user_given_to_the_model_by_id_and_deleted_w
 }
 
 #[test]
+fn an_attached_image_goes_to_the_model_with_the_message_and_comes_back_when_it_is_not_sent() {
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\nbytes";
+    let fixture = Fixture::scripted(glib::MainContext::new(), vec![Step::text("A logo")]);
+    let image = fixture.within(|session| session.add_image("logo.png", "original", PNG, 2, 3)).unwrap();
+    fixture.within(|session| assert!(session.send_with("what is this?", std::slice::from_ref(&image))));
+    fixture.rest();
+    {
+        let state = fixture.session.state.borrow();
+        let message = &state.history[0];
+        assert_eq!(message.pictures().map(|picture| (picture.id.as_str(), picture.png.as_slice())).collect::<Vec<_>>(), [(image.id.as_str(), PNG)]);
+        assert!(message.text().contains(&image.id), "the id is given too");
+    }
+
+    let fixture = Fixture::new(vec![retitle(1, "A")]);
+    let back = Rc::new(RefCell::new(Vec::new()));
+    fixture.session.set_listener({
+        let back = back.clone();
+        move |update| {
+            if let Update::Unsent { words, images } = update {
+                back.borrow_mut().push((words.clone(), images.clone()));
+            }
+        }
+    });
+    let image = fixture.within(|session| session.add_image("logo.png", "original", PNG, 2, 3)).unwrap();
+    fixture.within(|session| {
+        assert!(session.send("Go"));
+        assert!(session.steer_with("and this", std::slice::from_ref(&image)));
+        assert_eq!(session.queued().as_deref(), Some("and this\n[image: logo.png]"), "the user is not shown ids");
+        session.stop();
+    });
+    fixture.wait_until(|session| !session.is_running());
+    assert_eq!(*back.borrow(), [(String::from("and this"), vec![image])]);
+}
+
+#[test]
 fn a_message_that_was_not_sent_is_handed_back() {
     type End = fn(&ChatSession);
     let ways: [End; 3] = [ChatSession::stop, ChatSession::take_back, ChatSession::new_conversation];
@@ -373,8 +460,8 @@ fn a_message_that_was_not_sent_is_handed_back() {
         fixture.session.set_listener({
             let back = back.clone();
             move |update| {
-                if let Update::Unsent(text) = update {
-                    back.borrow_mut().push(text.clone());
+                if let Update::Unsent { words, .. } = update {
+                    back.borrow_mut().push(words.clone());
                 }
             }
         });
@@ -441,8 +528,8 @@ fn leaving_the_chat_revokes_everything_and_stops_the_turn() {
     fixture.session.set_listener({
         let back = back.clone();
         move |update| {
-            if let Update::Unsent(text) = update {
-                back.borrow_mut().push(text.clone());
+            if let Update::Unsent { words, .. } = update {
+                back.borrow_mut().push(words.clone());
             }
         }
     });
@@ -473,8 +560,8 @@ fn leaving_the_chat_revokes_everything_and_stops_the_turn() {
     fixture.session.set_listener({
         let back = back.clone();
         move |update| {
-            if let Update::Unsent(text) = update {
-                back.borrow_mut().push(text.clone());
+            if let Update::Unsent { words, .. } = update {
+                back.borrow_mut().push(words.clone());
             }
         }
     });
@@ -561,8 +648,8 @@ fn stopping_after_asking_to_send_now_cancels_the_message_too() {
     fixture.session.set_listener({
         let back = back.clone();
         move |update| {
-            if let Update::Unsent(text) = update {
-                back.borrow_mut().push(text.clone());
+            if let Update::Unsent { words, .. } = update {
+                back.borrow_mut().push(words.clone());
             }
         }
     });
@@ -636,7 +723,8 @@ fn everything_that_should_close_the_gates_does() {
         ("a new conversation", |fixture| fixture.within(ChatSession::new_conversation)),
         ("another model", |fixture| fixture.session.adjust(|selection| selection.model = Some("another".into()))),
         ("another provider", |fixture| {
-            fixture.session.service().save_connection(&Connection::new("b", ConnectionKind::Ollama, "Second"), None).unwrap();
+            let service = fixture.session.service();
+            service.block(service.save_connection(&Connection::new("b", ConnectionKind::Ollama, "Second"), None)).unwrap();
             fixture.session.choose_connection("b");
         }),
         // Neither of these tells the session anything: it has to find out by itself.
@@ -775,6 +863,116 @@ fn changed_sql_is_never_run_through_an_earlier_gate() {
 }
 
 #[test]
+fn a_run_permission_outlasts_allowed_query_edits_but_not_its_time() {
+    let fixture = Fixture::new(vec![run(1), add_query("a"), run(1), edit_orders("select 2"), run(1), edit_orders("select 3"), run(1), run(1)]);
+    fixture.asked_for(Gate::RunReport, Reply::AllowAndRemember);
+    fixture.asked_for(Gate::QueryEdits, Reply::AllowAndRemember);
+    for _ in 0..2 {
+        assert_eq!(fixture.ask(), Seen::Through("Run report"));
+        assert_eq!(fixture.ask(), Seen::Through("Query edits"));
+    }
+    fixture.passed.set(119);
+    assert_eq!(fixture.ask(), Seen::Through("Run report"));
+    fixture.passed.set(120);
+    fixture.asked_for(Gate::RunReport, Reply::Deny);
+    assert_eq!(fixture.app.borrow().ran, [1, 1, 1, 1]);
+    assert!(fixture.ended().is_empty(), "running out of time is no surprise");
+    assert_eq!(fixture.recorded().iter().filter(|(status, _)| status == "kept").count(), 3);
+}
+
+#[test]
+fn a_query_edit_allowed_once_on_its_card_keeps_the_run_permission_too() {
+    let fixture = Fixture::new(vec![run(1), edit_orders("select 2"), run(1), add_query("a"), run(1)]);
+    fixture.asked_for(Gate::RunReport, Reply::AllowAndRemember);
+    for _ in 0..2 {
+        fixture.asked_for(Gate::QueryEdits, Reply::Allow);
+        assert_eq!(fixture.open(), [(Gate::RunReport, "Sales".to_owned())]);
+        assert_eq!(fixture.ask(), Seen::Through("Run report"));
+    }
+}
+
+#[test]
+fn every_other_change_ends_a_run_permission_and_the_chat_says_which() {
+    fn sales(app: &mut FakeApp) -> &mut crate::state::OpenReportState {
+        &mut app.state.loaded_reports[0]
+    }
+    type Change = fn(&mut FakeApp);
+    let changes: [(&str, Change); 10] = [
+        ("the report's queries were changed", |app| set_sql(app, "select 99")),
+        ("the report's queries were changed", |app| {
+            let mut more = query("More", "select 3");
+            more.connection_name = sales(app).report.queries[0].connection_name.clone();
+            sales(app).report.queries.push(more);
+        }),
+        ("the report's prompts were changed", |app| {
+            let prompt = json!({"variable_name": "region", "prompt_message": "Region?", "data_type": {"kind": "string"}});
+            sales(app).report.prompts.push(serde_json::from_value(prompt).unwrap());
+        }),
+        ("the report's schema was changed", |app| sales(app).active_schema_name = Some("other".into())),
+        ("the connections the report uses were changed", |app| sales(app).active_connection_name = Some("Other".into())),
+        ("the connections the report uses were changed", |app| sales(app).report.queries[0].connection_name = Some("Other".into())),
+        ("the connections the report uses were changed", |app| app.state.connection_profiles[0].description = Some("moved".into())),
+        ("a connection the report uses allows writes", |app| app.state.connection_profiles[0].allow_writes = true),
+        ("the report was flagged as unsafe", |app| sales(app).report.safe_mode = false),
+        ("the report has a query that is not known to only read, or that has no connection", |app| set_sql(app, "delete from orders")),
+    ];
+    for (reason, change) in changes {
+        let fixture = Fixture::new(vec![run(1)]);
+        fixture.asked_for(Gate::RunReport, Reply::AllowAndRemember);
+        fixture.revalidate();
+        assert_eq!(fixture.open().len(), 1);
+        change(&mut fixture.app.borrow_mut());
+        fixture.revalidate();
+        assert!(fixture.open().is_empty(), "{reason}");
+        assert_eq!(fixture.ended(), [format!("Run report permission for Sales ended: {reason}.")]);
+    }
+}
+
+#[test]
+fn a_query_the_assistant_moves_or_adds_to_another_connection_ends_the_run_permission() {
+    for (tool, mut input) in [edit_orders("select 2"), add_query("a")] {
+        input["connection"] = json!("Other");
+        let fixture = Fixture::new(vec![run(1), (tool, input), run(1)]);
+        fixture.asked_for(Gate::RunReport, Reply::AllowAndRemember);
+        fixture.always_asked();
+        assert!(fixture.open().is_empty(), "{tool}");
+        assert_eq!(fixture.ended(), ["Run report permission for Sales ended: the connections the report uses were changed."]);
+        fixture.asked_for(Gate::RunReport, Reply::Deny);
+    }
+}
+
+#[test]
+fn a_change_by_the_user_right_before_or_after_an_allowed_edit_ends_the_run_permission() {
+    let before = Fixture::new(vec![run(1), add_query("a"), run(1)]);
+    before.asked_for(Gate::RunReport, Reply::AllowAndRemember);
+    // Nothing has looked at the report between the user's change and the assistant's edit.
+    set_sql(&mut before.app.borrow_mut(), "select 99");
+    let after = Fixture::new(vec![run(1), add_query("a"), run(1)]);
+    after.asked_for(Gate::RunReport, Reply::AllowAndRemember);
+    *after.after_edit.borrow_mut() = Some(Box::new(|app| set_sql(app, "select 99")));
+    for fixture in [before, after] {
+        fixture.asked_for(Gate::QueryEdits, Reply::Allow);
+        assert!(fixture.after_edit.borrow().is_none());
+        assert!(fixture.open().is_empty());
+        assert_eq!(fixture.ended(), ["Run report permission for Sales ended: the report's queries were changed."]);
+        fixture.asked_for(Gate::RunReport, Reply::Deny);
+    }
+}
+
+#[test]
+fn permissions_are_not_judged_while_a_query_edit_is_on_its_way() {
+    let fixture = Fixture::new(vec![run(1)]);
+    fixture.asked_for(Gate::RunReport, Reply::AllowAndRemember);
+    set_sql(&mut fixture.app.borrow_mut(), "select 2");
+    fixture.session.state.borrow_mut().query_edits = (1, 1);
+    fixture.revalidate();
+    assert_eq!(fixture.open().len(), 1, "the edit has yet to be told of");
+    fixture.session.state.borrow_mut().query_edits.0 = 0;
+    fixture.revalidate();
+    assert!(fixture.open().is_empty());
+}
+
+#[test]
 fn a_connection_that_comes_to_allow_writes_is_asked_about_again() {
     let test = ("run_report", json!({"report_id": 1}));
     let fixture = Fixture::new(vec![test.clone(), test]);
@@ -782,6 +980,28 @@ fn a_connection_that_comes_to_allow_writes_is_asked_about_again() {
     fixture.app.borrow_mut().state.connection_profiles[0].allow_writes = true;
     fixture.always_asked();
     assert!(fixture.open().is_empty());
+}
+
+#[test]
+fn inspecting_a_database_can_be_allowed_for_two_minutes_and_for_that_connection_only() {
+    let browse = |name: &str| ("browse_database_schema", json!({"name": name}));
+    let test = ("test_connection", json!({"name": "Warehouse"}));
+    let fixture = Fixture::new(vec![browse("Warehouse"), browse("Other"), test, browse("Warehouse")]);
+    let path = std::env::temp_dir().join(format!("akhsia-inspect-{}.db", uuid::Uuid::new_v4()));
+    rusqlite::Connection::open(&path).unwrap().execute_batch("create table orders (id integer)").unwrap();
+    for profile in &mut fixture.app.borrow_mut().state.connection_profiles {
+        let file = json!({ "key": "database_file", "label": "File", "value": path.display().to_string(), "required": true });
+        profile.fields.push(serde_json::from_value(file).unwrap());
+    }
+    fixture.asked_for(Gate::InspectDatabase, Reply::AllowAndRemember);
+    assert_eq!(fixture.open(), [(Gate::InspectDatabase, "Warehouse".to_owned())]);
+    fixture.asked_for(Gate::InspectDatabase, Reply::Deny);
+    fixture.asked_for(Gate::TestConnection, Reply::Deny);
+    fixture.passed.set(119);
+    assert_eq!(fixture.ask(), Seen::Through("Inspect database"));
+    fixture.passed.set(120);
+    assert!(fixture.open().is_empty());
+    std::fs::remove_file(path).unwrap();
 }
 
 #[test]
@@ -821,4 +1041,19 @@ fn only_the_settings_that_were_shown_are_read_without_asking() {
     fixture.asked_for(Gate::ReadSettings, Reply::AllowAndRemember);
     assert_eq!(fixture.ask(), Seen::Through("Read settings"));
     fixture.asked_for(Gate::ReadSettings, Reply::Deny);
+}
+
+#[test]
+fn a_refused_picture_is_recorded_and_the_chat_shows_only_the_answer() {
+    use akhsia_ai::error::{ErrorKind, ProviderError};
+    let refusal = ProviderError::new(ErrorKind::ServiceDown, "image input is not supported", &[]);
+    let fixture = Fixture::scripted(glib::MainContext::new(), vec![Step::Fail(refusal), Step::text("I cannot see it")]);
+    let image = fixture.within(|session| session.add_image("logo.png", "original", b"\x89PNG\r\n\x1a\nbytes", 2, 3)).unwrap();
+    fixture.within(|session| assert!(session.send_with("what is this?", std::slice::from_ref(&image))));
+    fixture.rest();
+    let items = fixture.items();
+    assert!(matches!(items.as_slice(), [Item::User(_), Item::Response(text)] if text == "I cannot see it"), "{items:?}");
+    let service = fixture.session.service();
+    let records = service.block(service.queue().ask(|database| async move { database.lock().await.ai_audit(&AuditFilter { limit: 200, ..AuditFilter::default() }).await })).unwrap();
+    assert!(records.iter().any(|record| record.status == "picture_refused" && record.content.contains("image input is not supported")));
 }

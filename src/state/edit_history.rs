@@ -327,7 +327,18 @@ impl<T> EditHistory<T> {
 
     /// Marks the current revision as the clean baseline after a successful save.
     pub(crate) fn mark_saved(&mut self) {
-        self.saved_revision = self.current_revision;
+        self.mark_saved_at(self.current_revision);
+    }
+
+    /// The revision the document is at, to tell [`Self::mark_saved_at`] what a save holds.
+    pub(crate) fn revision(&self) -> u64 {
+        self.current_revision
+    }
+
+    /// Marks the revision a save was made from as the clean baseline. Edits made while it was being
+    /// saved are left as changes.
+    pub(crate) fn mark_saved_at(&mut self, revision: u64) {
+        self.saved_revision = revision;
     }
 
     /// Applies an undo closure to the latest edit and moves it onto the redo stack.
@@ -457,6 +468,19 @@ mod tests {
 
         assert!(history.redo_with(|edit| value += *edit));
         assert_eq!(value, 0);
+    }
+
+    /// An edit made while an earlier revision was being saved is still to be saved.
+    #[test]
+    fn an_edit_made_during_a_save_stays_unsaved() {
+        let mut history: EditHistory<u32> = EditHistory::new(10);
+        history.record(1);
+        let saving = history.revision();
+        history.record(2);
+        history.mark_saved_at(saving);
+        assert!(history.is_dirty());
+        assert!(history.undo_with(|_| {}));
+        assert!(!history.is_dirty(), "undoing it gives what was saved");
     }
 
     #[test]

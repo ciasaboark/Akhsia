@@ -80,24 +80,35 @@ anything.
 |---|---|---|---|
 | Page layout | Creating and changing page sets; adding, changing and deleting widgets | one report | 10 |
 | Report edits | Report details; adding, changing and deleting prompts; deleting queries and page sets | one report | 5 |
-| Data summaries | Summaries of query results | one report | 5 |
+| View data | Reading query results, and pictures of pages with their data | one report | 2 |
 | Test connection | Testing it | one connection | 5 |
+| Inspect database | Reading the names and types of its tables and columns, but no rows | one connection | 2 |
 | Read job | Reading it | one scheduled job | 5 |
 | Read settings | Reading them | the settings you were shown | 5 |
 | Query edits | Adding and changing queries | one report | 3 |
 | Template edits | Changing it | one template | 3 |
-| Run report | Running it | one report | 2 |
+| Run report | Running it as it is, or after query edits you allow the assistant to make | one report | 2 |
 
-Everything else always asks, among it reading a connection or a database's structure, reading rows of data or a
-picture of a page, any change to a connection, job or setting, deleting a template, saving and exporting. So do a query
-that uses another connection than its report, and running or testing through a connection that allows writes. When
-creating a report, **Create and Allow Edits** also opens Page layout and Report edits for the new report.
+Everything else always asks, among it reading a connection's settings, any change to a connection, job or setting,
+deleting a template, saving and exporting. So do a query that uses another connection than its report, and running or
+testing through a connection that allows writes. When creating a report, **Create and Allow Edits** also opens Page
+layout and Report edits for the new report.
 
 Open permissions are listed under **Permissions**, between the sidebar's header and the chat, each counting down. Using
 one does not extend it, its **×** closes it, and **Revoke All** closes every one. A wider sidebar puts them side by side
-where each can still be read in full. They also close when you stop a response, start a new conversation, choose another provider or model, switch the
-option or the assistant off, or quit; when what they are about is closed or deleted; and, for Run report and Test
-connection, when what would run or connect changes. Calls let through show **Auto-approved** and can be reverted like
+where each can still be read in full. They also close when you stop a response, start a new conversation, choose another
+provider or model, switch the option or the assistant off, or quit; when what they are about is closed or deleted; and,
+for Run report, Test connection and Inspect database, when what would run or connect changes. When one ends early
+because of such a change, the chat says why.
+
+**Run report** stays open when the assistant adds or changes a query and you allowed that, on its request or through
+**Query edits**. It still ends two minutes after you gave it. Any other change ends it: a change you make yourself, even if
+you undo it; another prompt, schema or connection; a query moved to another connection; and anything that leaves the
+report not known to only read. With both permissions open, the assistant can write and run new queries that only read
+without asking until the time is up. The rows are not sent to the AI provider without **View data**, but row counts and
+database error messages are.
+
+Calls let through show **Auto-approved** and can be reverted like
 any other.
 
 ## Tool calls
@@ -105,6 +116,33 @@ any other.
 Each call shows as a pill: green when you allowed it and it worked, red when it was rejected or you denied it, orange
 when it failed, and plain otherwise. Opening it shows what was sent, what came back and what the model was told to do
 next. All of it can be selected and copied.
+
+## Times in the chat
+
+Two switches under **Chat** in the settings show times in the chat. Both are off until you turn them on, and both also
+cover messages that are already there.
+
+* **Show timestamps** shows when each message was written: how long ago for the first hour, and then the time or date in
+  the format you chose under Formats. A response shows when it started, and a tool call when the
+  assistant asked for it.
+* **Show durations** shows how long each response, thinking and tool call took, unless it was under a second. The time
+  a response takes starts with its first words. The time a tool takes does not include waiting for your approval. At the
+  end of a turn, a line shows how long all of it took, from your message on, and how much of that was spent waiting for
+  you. While the assistant works, the time so far is counted beside what it is doing.
+
+Point at a time for the full dates. Times are not sent to the AI provider, and are not copied with a response.
+
+## Pictures
+
+Images you attach are sent along with your message. The latest four stay in the conversation. The assistant can still
+look at an older one again, for up to a day or until you start a new conversation.
+
+The assistant sees images you attach, and pictures of pages, only if the model you chose can see. If the model or
+its server does not take pictures, the picture is left out and the model is told so. When a server refuses a picture, the
+message is sent again without it, and the conversation carries on.
+
+Some servers drop pictures without saying so. If you are not sure that a model can see, attach a photo and ask what is
+in it.
 
 ## Limits
 

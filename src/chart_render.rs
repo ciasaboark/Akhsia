@@ -1,11 +1,11 @@
 //! Draws charts for page widgets.
 //!
-//! A chart is built with `charts-rs` as an SVG and turned into a PNG by the library's own raster
-//! export, at a resolution chosen for where it will be shown: the editor canvas, a preview, or a
-//! printed page. The result is an ordinary image, so the page renderer draws it like any other.
+//! A chart is built with `charts-rs` as an SVG and read back as plain shapes, which the page renderer draws at the exact
+//! size of wherever the chart is shown: the editor canvas, a preview, or a printed page.
 
-use charts_rs::{BarChart, FunnelChart, GaugeChart, HeatmapChart, HistogramChart, HorizontalBarChart, LineChart, PieChart, RadarChart, ScatterChart, TreemapChart, WaterfallChart, svg_to_png_with_size};
+use charts_rs::{BarChart, FunnelChart, GaugeChart, HeatmapChart, HistogramChart, HorizontalBarChart, LineChart, PieChart, RadarChart, ScatterChart, TreemapChart, WaterfallChart};
 use serde_json::{Value, json};
+use std::sync::{Arc, LazyLock};
 
 /// How many pixels a chart is drawn with per point of its frame when it is printed or exported.
 /// 4.17 pixels per point is about 300 dpi.
@@ -13,6 +13,7 @@ pub(crate) const PRINT_PIXELS_PER_POINT: f64 = 300.0 / 72.0;
 
 /// The most pixels a chart image may have along one side, so a very large frame at a high
 /// resolution cannot ask for an image that does not fit in memory.
+#[cfg(test)]
 const MAX_PIXELS_PER_SIDE: u32 = 8192;
 
 /// One line of a line chart.
@@ -243,18 +244,15 @@ fn heatmap_chart_options(input: &HeatmapChartInput, width_points: f64, height_po
     options
 }
 
-/// Draws a heatmap for a frame of the given size in points, as PNG bytes.
-fn render_heatmap_chart_png(input: &HeatmapChartInput, width_points: f64, height_points: f64, pixels_per_point: f64) -> Result<Vec<u8>, ChartRenderError> {
+/// Draws a heatmap for a frame of the given size in points, as an SVG.
+fn heatmap_chart_svg(input: &HeatmapChartInput, width_points: f64, height_points: f64) -> Result<String, ChartRenderError> {
     let options = heatmap_chart_options(input, width_points, height_points);
     let mut chart = HeatmapChart::from_json(&options.to_string())
         .map_err(|error| ChartRenderError { message: format!("the chart options were not accepted: {error}") })?;
     if let Some(color) = input.background.as_deref().and_then(charts_rs::Color::parse) {
         chart.base.background_color = color;
     }
-    let svg = chart.svg().map_err(|error| ChartRenderError { message: format!("the chart could not be drawn: {error}") })?;
-    let (width, height) = pixel_size(width_points, height_points, pixels_per_point);
-    svg_to_png_with_size(&svg, Some(width), Some(height))
-        .map_err(|error| ChartRenderError { message: format!("the chart could not be turned into an image: {error}") })
+    chart.svg().map_err(|error| ChartRenderError { message: format!("the chart could not be drawn: {error}") })
 }
 
 /// Returns a heatmap to look at in tests: weekdays by hours.
@@ -317,20 +315,15 @@ fn scatter_chart_options(input: &ScatterChartInput, width_points: f64, height_po
     options
 }
 
-/// Draws a scatter chart for a frame of the given size in points, as PNG bytes.
-fn render_scatter_chart_png(input: &ScatterChartInput, width_points: f64, height_points: f64, pixels_per_point: f64) -> Result<Vec<u8>, ChartRenderError> {
+/// Draws a scatter chart for a frame of the given size in points, as an SVG.
+fn scatter_chart_svg(input: &ScatterChartInput, width_points: f64, height_points: f64) -> Result<String, ChartRenderError> {
     let options = scatter_chart_options(input, width_points, height_points);
     let mut chart = ScatterChart::from_json(&options.to_string())
         .map_err(|error| ChartRenderError { message: format!("the chart options were not accepted: {error}") })?;
     if let Some(color) = input.background.as_deref().and_then(charts_rs::Color::parse) {
         chart.base.background_color = color;
     }
-    let svg = chart
-        .svg()
-        .map_err(|error| ChartRenderError { message: format!("the chart could not be drawn: {error}") })?;
-    let (width, height) = pixel_size(width_points, height_points, pixels_per_point);
-    svg_to_png_with_size(&svg, Some(width), Some(height))
-        .map_err(|error| ChartRenderError { message: format!("the chart could not be turned into an image: {error}") })
+    chart.svg().map_err(|error| ChartRenderError { message: format!("the chart could not be drawn: {error}") })
 }
 
 /// Returns the options that `charts-rs` reads for a gauge, as JSON.
@@ -349,20 +342,15 @@ fn gauge_chart_options(input: &GaugeChartInput, width_points: f64, height_points
     options
 }
 
-/// Draws a gauge for a frame of the given size in points, as PNG bytes.
-fn render_gauge_chart_png(input: &GaugeChartInput, width_points: f64, height_points: f64, pixels_per_point: f64) -> Result<Vec<u8>, ChartRenderError> {
+/// Draws a gauge for a frame of the given size in points, as an SVG.
+fn gauge_chart_svg(input: &GaugeChartInput, width_points: f64, height_points: f64) -> Result<String, ChartRenderError> {
     let options = gauge_chart_options(input, width_points, height_points);
     let mut chart = GaugeChart::from_json(&options.to_string())
         .map_err(|error| ChartRenderError { message: format!("the chart options were not accepted: {error}") })?;
     if let Some(color) = input.background.as_deref().and_then(charts_rs::Color::parse) {
         chart.base.background_color = color;
     }
-    let svg = chart
-        .svg()
-        .map_err(|error| ChartRenderError { message: format!("the chart could not be drawn: {error}") })?;
-    let (width, height) = pixel_size(width_points, height_points, pixels_per_point);
-    svg_to_png_with_size(&svg, Some(width), Some(height))
-        .map_err(|error| ChartRenderError { message: format!("the chart could not be turned into an image: {error}") })
+    chart.svg().map_err(|error| ChartRenderError { message: format!("the chart could not be drawn: {error}") })
 }
 
 /// Returns the options that `charts-rs` reads for a pie chart, as JSON.
@@ -412,13 +400,13 @@ fn funnel_chart_options(input: &PieChartInput, width_points: f64, height_points:
     options
 }
 
-/// Draws a pie chart, or a funnel, for a frame of the given size in points, as PNG bytes.
-fn render_pie_chart_png(input: &PieChartInput, width_points: f64, height_points: f64, pixels_per_point: f64) -> Result<Vec<u8>, ChartRenderError> {
+/// Draws a pie chart, or a funnel, for a frame of the given size in points, as an SVG.
+fn pie_chart_svg(input: &PieChartInput, width_points: f64, height_points: f64) -> Result<String, ChartRenderError> {
     fn rejected(error: impl std::fmt::Display) -> ChartRenderError {
         ChartRenderError { message: format!("the chart options were not accepted: {error}") }
     }
     let background = input.background.as_deref().and_then(charts_rs::Color::parse);
-    let svg = if input.kind == RoundKind::Funnel {
+    if input.kind == RoundKind::Funnel {
         let options = funnel_chart_options(input, width_points, height_points);
         let mut chart = FunnelChart::from_json(&options.to_string()).map_err(rejected)?;
         if let Some(color) = background {
@@ -440,25 +428,50 @@ fn render_pie_chart_png(input: &PieChartInput, width_points: f64, height_points:
         }
         chart.svg()
     }
-    .map_err(|error| ChartRenderError { message: format!("the chart could not be drawn: {error}") })?;
-    let (width, height) = pixel_size(width_points, height_points, pixels_per_point);
-    svg_to_png_with_size(&svg, Some(width), Some(height))
-        .map_err(|error| ChartRenderError { message: format!("the chart could not be turned into an image: {error}") })
+    .map_err(|error| ChartRenderError { message: format!("the chart could not be drawn: {error}") })
 }
 
-/// Draws a chart of any type for a frame of the given size in points, as PNG bytes of
-/// `pixels_per_point` pixels for each point.
-pub(crate) fn render_chart_png(input: &ChartInput, width_points: f64, height_points: f64, pixels_per_point: f64) -> Result<Vec<u8>, ChartRenderError> {
+/// Draws a chart of any type for a frame of the given size in points, as an SVG.
+fn chart_svg(input: &ChartInput, width_points: f64, height_points: f64) -> Result<String, ChartRenderError> {
     if !(width_points > 0.0 && height_points > 0.0) {
         return Err(ChartRenderError { message: "a chart needs a frame with a width and a height".to_string() });
     }
     match input {
-        ChartInput::Axis(line) => render_axis_chart_png(line, width_points, height_points, pixels_per_point),
-        ChartInput::Pie(pie) => render_pie_chart_png(pie, width_points, height_points, pixels_per_point),
-        ChartInput::Gauge(gauge) => render_gauge_chart_png(gauge, width_points, height_points, pixels_per_point),
-        ChartInput::Scatter(scatter) => render_scatter_chart_png(scatter, width_points, height_points, pixels_per_point),
-        ChartInput::Heatmap(heatmap) => render_heatmap_chart_png(heatmap, width_points, height_points, pixels_per_point),
+        ChartInput::Axis(line) => axis_chart_svg(line, width_points, height_points),
+        ChartInput::Pie(pie) => pie_chart_svg(pie, width_points, height_points),
+        ChartInput::Gauge(gauge) => gauge_chart_svg(gauge, width_points, height_points),
+        ChartInput::Scatter(scatter) => scatter_chart_svg(scatter, width_points, height_points),
+        ChartInput::Heatmap(heatmap) => heatmap_chart_svg(heatmap, width_points, height_points),
     }
+}
+
+/// The one font that the chart library measures and draws text with. It comes with the library.
+static CHART_FONTS: LazyLock<Arc<usvg::fontdb::Database>> = LazyLock::new(|| {
+    let mut fonts = usvg::fontdb::Database::new();
+    fonts.load_font_source(usvg::fontdb::Source::Binary(Arc::new(charts_rs::DEFAULT_FONT_DATA)));
+    Arc::new(fonts)
+});
+
+/// Draws a chart of any type for a frame of the given size in points, as shapes. Its text is outlines too.
+pub(crate) fn chart_shapes(input: &ChartInput, width_points: f64, height_points: f64) -> Result<usvg::Tree, ChartRenderError> {
+    let svg = chart_svg(input, width_points, height_points)?;
+    let options = usvg::Options { fontdb: CHART_FONTS.clone(), ..Default::default() };
+    usvg::Tree::from_str(&svg, &options).map_err(|error| ChartRenderError { message: format!("the chart could not be read: {error}") })
+}
+
+/// Draws a chart as PNG bytes of `pixels_per_point` pixels for each point, with the library's own way of doing so.
+#[cfg(test)]
+pub(crate) fn render_chart_png(input: &ChartInput, width_points: f64, height_points: f64, pixels_per_point: f64) -> Result<Vec<u8>, ChartRenderError> {
+    let svg = chart_svg(input, width_points, height_points)?;
+    let (width, height) = pixel_size(width_points, height_points, pixels_per_point);
+    charts_rs::svg_to_png_with_size(&svg, Some(width), Some(height))
+        .map_err(|error| ChartRenderError { message: format!("the chart could not be turned into an image: {error}") })
+}
+
+/// Draws a chart on axes as PNG bytes, as `render_chart_png` does.
+#[cfg(test)]
+pub(crate) fn render_axis_chart_png(input: &AxisChartInput, width_points: f64, height_points: f64, pixels_per_point: f64) -> Result<Vec<u8>, ChartRenderError> {
+    render_chart_png(&ChartInput::Axis(input.clone()), width_points, height_points, pixels_per_point)
 }
 
 /// Makes the label pattern the library reads from the text around a label. The library replaces
@@ -660,29 +673,21 @@ fn axis_chart_options(input: &AxisChartInput, width_points: f64, height_points: 
 
 /// Returns the size in pixels of the image for a frame, never below one pixel and never above the
 /// largest side allowed.
+#[cfg(test)]
 fn pixel_size(width_points: f64, height_points: f64, pixels_per_point: f64) -> (u32, u32) {
     let side = |points: f64| ((points * pixels_per_point).round().max(1.0) as u32).min(MAX_PIXELS_PER_SIDE);
     (side(width_points), side(height_points))
 }
 
-/// Draws a chart on axes for a frame of the given size in points, as PNG bytes of
-/// `pixels_per_point` pixels for each point.
-pub(crate) fn render_axis_chart_png(
-    input: &AxisChartInput,
-    width_points: f64,
-    height_points: f64,
-    pixels_per_point: f64,
-) -> Result<Vec<u8>, ChartRenderError> {
-    if !(width_points > 0.0 && height_points > 0.0) {
-        return Err(ChartRenderError { message: "a chart needs a frame with a width and a height".to_string() });
-    }
+/// Draws a chart on axes for a frame of the given size in points, as an SVG.
+fn axis_chart_svg(input: &AxisChartInput, width_points: f64, height_points: f64) -> Result<String, ChartRenderError> {
     let options = axis_chart_options(input, width_points, height_points).to_string();
     fn rejected(error: impl std::fmt::Display) -> ChartRenderError {
         ChartRenderError { message: format!("the chart options were not accepted: {error}") }
     }
     let background = input.background.as_deref().and_then(charts_rs::Color::parse);
     // The charts on axes are different types of the library, which share what they draw from.
-    let svg = match input.kind {
+    match input.kind {
         AxisKind::Line => {
             let mut chart = LineChart::from_json(&options).map_err(rejected)?;
             if let Some(color) = background {
@@ -726,10 +731,7 @@ pub(crate) fn render_axis_chart_png(
             chart.svg()
         }
     }
-    .map_err(|error| ChartRenderError { message: format!("the chart could not be drawn: {error}") })?;
-    let (width, height) = pixel_size(width_points, height_points, pixels_per_point);
-    svg_to_png_with_size(&svg, Some(width), Some(height))
-        .map_err(|error| ChartRenderError { message: format!("the chart could not be turned into an image: {error}") })
+    .map_err(|error| ChartRenderError { message: format!("the chart could not be drawn: {error}") })
 }
 
 #[cfg(test)]

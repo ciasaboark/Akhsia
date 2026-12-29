@@ -66,7 +66,7 @@ impl AssistantService {
     }
 
     /// Keeps a finished sign-in, and returns the connection as saved.
-    pub(crate) fn signed_in(&self, mut connection: Connection, session: Session) -> Result<(Connection, StoredSecrets), String> {
+    pub(crate) async fn signed_in(&self, mut connection: Connection, session: Session) -> Result<(Connection, StoredSecrets), String> {
         debug_assert_eq!(connection.kind, ConnectionKind::OpenAiSignIn);
         connection.account = Some(session.account);
         let secrets = StoredSecrets {
@@ -76,17 +76,17 @@ impl AssistantService {
             expires_at: Some(session.tokens.expires_at),
             client_id: Some(session.client_id),
         };
-        self.save_connection(&connection, Some(&secrets))?;
+        self.save_connection(&connection, Some(&secrets)).await?;
         Ok((connection, secrets))
     }
 
     /// Forgets the tokens of a connection, and asks OpenAI to end the sign-in. The registration is kept, so that
     /// connecting again does not make another. The error says that OpenAI did not confirm.
     pub(crate) async fn sign_out(&self, mut connection: Connection) -> Result<Connection, String> {
-        let secrets = self.secrets(&connection.id);
+        let secrets = self.secrets(&connection.id).await?;
         connection.account = None;
         let emptied = StoredSecrets { client_id: secrets.client_id.clone(), ..StoredSecrets::default() };
-        self.save_connection(&connection, Some(&emptied))?;
+        self.save_connection(&connection, Some(&emptied)).await?;
         self.end_sign_in(secrets).await.map(|()| connection)
     }
 

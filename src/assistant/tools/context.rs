@@ -42,8 +42,7 @@ pub(crate) fn describe_app(app: &mut dyn AppAccess, seen: &mut Seen) -> String {
     for (id, name) in seen.newly_closed(state) {
         let _ = writeln!(text, "Closed since you last heard of it: report {name} (id {id}). Calls for it are rejected.");
     }
-    let editing: Vec<String> =
-        app.templates().into_iter().filter(|template| template.open_in_editor).map(|template| format!("\"{}\" (id {})", template.title, template.id)).collect();
+    let editing: Vec<String> = app.open_templates().into_iter().map(|(id, title)| format!("\"{title}\" (id {id})")).collect();
     if !editing.is_empty() {
         let _ = writeln!(text, "Open in the template editor: {}", editing.join(", "));
     }

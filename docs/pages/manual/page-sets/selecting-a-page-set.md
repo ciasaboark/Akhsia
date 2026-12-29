@@ -1,7 +1,7 @@
 # Selecting a page set
 
 Every [page set](index.md) of a report is shown in two places: the **page set list**, where you manage them, and the **page viewer**,
-where you look at the pages of one.
+where you look at their pages.
 
 ## In the page set list
 
@@ -37,11 +37,12 @@ Page sets are printed and exported in the order in which they are listed. Drag a
 
 ## In the page viewer
 
-Double-click a card to open that page set in the **page viewer**, which shows its pages as they will be printed.
+Double-click a card to open the **page viewer** at that page set. The viewer shows the pages of all the page sets as they will be
+printed, in one list that you can scroll through.
 
 ![The page viewer, with the list of page sets open](images/page-set-dropdown.png)
 
-The name of the page set is at the top, with the number of pages that it makes, as in **US Letter, portrait · 1 page**. It is
+The name of the page set that you are looking at is at the top, and changes as you scroll. It is shown with the number of pages that it makes, as in **US Letter, portrait · 1 page**. It is
 also a drop-down: select it to list every page set of the report, with a check mark beside the one that you are viewing, and
 select another to move to it. This is the quickest way to go through the page sets of a report one after another.
 

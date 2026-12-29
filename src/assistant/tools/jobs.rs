@@ -15,7 +15,8 @@ use serde_json::{Value, json};
 use super::connections::scrub;
 use super::reports::find_query;
 use super::run::runnable;
-use super::{Action, AppAccess, Context, Edit, Outcome, Plan, Target, Tool, change_list, name, object, preview, report_property, text};
+use super::stored::Need;
+use super::{Action, Context, Edit, Outcome, Plan, Target, Tool, change_list, name, named, object, preview, report_property, text};
 use crate::scheduler::configuration::{CatchUpSelection, JobConfiguration, MissedRunPolicy, PromptRule, ScheduledExport};
 use crate::scheduler::output::CollisionPolicy;
 use crate::scheduler::outputs::OutputDefinition;
@@ -49,7 +50,7 @@ pub(crate) struct JobRecord {
 const MAX_NAME_CHARS: usize = 200;
 
 fn found(context: &Context<'_>, id: &str) -> Result<JobRecord, String> {
-    context.app.job(id)?.ok_or_else(|| format!("This tool call was automatically rejected because there is no scheduled job with id {id}. It may have been deleted. Use list_jobs."))
+    context.found.job(id)?.cloned().ok_or_else(|| format!("This tool call was automatically rejected because there is no scheduled job with id {id}. It may have been deleted. Use list_jobs."))
 }
 
 fn configuration_of(job: &JobValue) -> Result<JobConfiguration, String> {
@@ -294,13 +295,13 @@ fn edit(context: &mut Context<'_>, input: Change) -> Result<Plan, String> {
         return Err(String::from("Nothing would change: the call gives no value that differs from the current one. Give name, enabled, schedule, missed, prompts or file_name, with a new value. get_job shows the current values."));
     }
     let after = serde_json::to_value(&configuration).map_err(|error| error.to_string())?;
-    let report = context.app.job_report(&job.snapshot_id)?;
+    let report = context.found.job_report(&input.job_id)?;
     // Switching a job off is always allowed.
     if new.enabled {
-        safe_to_run(context, &report)?;
+        safe_to_run(context, report)?;
     }
     if after != before {
-        check(&report, &configuration)?;
+        check(report, &configuration)?;
         new.configuration = after;
     }
     let mut preview = preview("Allow scheduled job edit?", "Allow Job Edit", vec![text("The assistant wants to change the scheduled job "), name(&job.name), text(".")]);
@@ -327,8 +328,8 @@ fn delete(context: &mut Context<'_>, input: ForJob) -> Result<Plan, String> {
 
 fn run_job(context: &mut Context<'_>, input: ForJob) -> Result<Action, String> {
     let job = found(context, &input.job_id)?.value;
-    let report = context.app.job_report(&job.snapshot_id)?;
-    safe_to_run(context, &report)?;
+    let report = context.found.job_report(&input.job_id)?;
+    safe_to_run(context, report)?;
     let mut preview = preview("Allow running a job now?", "Run Job", vec![text("The assistant wants to run the scheduled job "), name(&job.name), text(" now.")]);
     preview.warnings.push("It runs its queries and writes its files.".into());
     let ticket = json!(blake3::hash(json!(job).to_string().as_bytes()).to_hex().to_string());
@@ -336,14 +337,11 @@ fn run_job(context: &mut Context<'_>, input: ForJob) -> Result<Action, String> {
     Ok(Action {
         preview,
         ticket,
-        run: Box::new(move |app| Outcome::from_result(app.run_job(&id).map(|()| json!({ "queued": true, "note": "list_jobs shows how it went once it has run." })))),
+        run: Box::new(move |_| Outcome::stored(move |stored| {
+            let queued = stored.run_job(&id);
+            async move { queued.await.map(|()| json!({ "queued": true, "note": "list_jobs shows how it went once it has run." })) }
+        })),
     })
-}
-
-/// Writes the job with `id`, a new one when the id is empty, or deletes it. Returns its id.
-pub(super) fn write(app: &mut dyn AppAccess, id: &str, value: Option<&Value>) -> Result<String, String> {
-    let value = value.map(|value| serde_json::from_value::<JobValue>(value.clone()).map_err(|_| String::from("The recorded value cannot be read."))).transpose()?;
-    app.write_job(id, value)
 }
 
 pub(super) fn tools() -> Vec<Tool> {
@@ -354,7 +352,7 @@ pub(super) fn tools() -> Vec<Tool> {
     let missed = || json!({ "type": "string", "enum": ["skip", "latest", "all"] });
     let prompts = || json!({ "type": "object", "description": "By prompt name: {\"kind\":\"fixed\",\"value\":\"x\"} or {\"kind\":\"automatic\"}." });
     vec![
-        Tool::act(ToolSpec::view("get_job", Area::Scheduler, "Read the settings of a scheduled job.", "Returns one job: schedule, prompt values, output and last result.", job()).gated(), get_job),
+        Tool::act(ToolSpec::view("get_job", Area::Scheduler, "Read the settings of a scheduled job.", "Returns one job: schedule, prompt values, output and last result.", job()).gated(), get_job).needing(named("job_id", Need::Job)),
         Tool::edit(
             ToolSpec::action(
                 "create_job",
@@ -376,8 +374,9 @@ pub(super) fn tools() -> Vec<Tool> {
                 object(json!({ "job_id": { "type": "string" }, "name": { "type": "string" }, "enabled": { "type": "boolean" }, "schedule": schedule(), "missed": missed(), "prompts": prompts(), "file_name": { "type": "string" } }), &["job_id"]),
             ),
             edit,
-        ),
-        Tool::edit(ToolSpec::action("delete_job", Area::Scheduler, Access::Delete, "Delete a scheduled job.", "Deletes a scheduled job and its history.", job()), delete),
-        Tool::act(ToolSpec::action("run_job", Area::Scheduler, Access::Run, "Run a scheduled job now.", "Queues a job to run now. Refused if its report is not known to only read.", job()), run_job),
+        )
+        .needing(named("job_id", Need::JobAndReport)),
+        Tool::edit(ToolSpec::action("delete_job", Area::Scheduler, Access::Delete, "Delete a scheduled job.", "Deletes a scheduled job and its history.", job()), delete).needing(named("job_id", Need::Job)),
+        Tool::act(ToolSpec::action("run_job", Area::Scheduler, Access::Run, "Run a scheduled job now.", "Queues a job to run now. Refused if its report is not known to only read.", job()), run_job).needing(named("job_id", Need::JobAndReport)),
     ]
 }

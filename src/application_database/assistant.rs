@@ -203,6 +203,10 @@ pub(crate) struct AssistantPreferences {
     pub(crate) tools: ToolSwitches,
     /// Whether a request for approval may offer to remember it for a short while.
     pub(crate) remember_approvals: bool,
+    /// Whether the chat shows when each message was written.
+    pub(crate) show_timestamps: bool,
+    /// Whether the chat shows how long responses, tools and whole turns took.
+    pub(crate) show_durations: bool,
 }
 
 /// One change the assistant made. The values before and after are kept as JSON, and hold no secrets.

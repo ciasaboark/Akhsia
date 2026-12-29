@@ -440,7 +440,7 @@ mod tests {
                 ResultColumn::new("id".into(), None),
                 ResultColumn::new("a_rather_long_description".into(), None),
             ],
-            rows: vec![ResultRow { values: vec![ResultCell::value("1".into()), ResultCell::value("short".into())] }],
+            rows: vec![ResultRow { values: vec![ResultCell::value("1".into()), ResultCell::value("short".into())] }].into(),
             row_count: 1,
         };
         let query = AvailableQuery {

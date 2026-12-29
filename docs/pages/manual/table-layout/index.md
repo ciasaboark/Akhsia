@@ -27,7 +27,12 @@ You can select data in the table to copy it:
 | One cell | Select the cell. |
 | A whole row | Select its row selector, on the left. |
 | A whole column | Select the thin strip above its heading. |
-| Everything | Select the cell in the top left corner, above the row selectors. |
+| All the data | Select the cell in the top left corner, above the row selectors. |
+| All the data and the headings | Select the cell in the top left corner twice. |
+
+You can also right-click the table. The menu has **Select** > **All** and **Select** > **All (with Headers)**, as well as the
+commands for copying, and shows the keyboard shortcuts for them. If you right-click outside the selection, what you
+clicked is selected first.
 
 ### Copying
 
@@ -50,8 +55,8 @@ the available width, or let you enter a zoom level as a percentage. You can also
 
 ### Refreshing
 
-The table shows the data as it was when the query last ran. To run the queries again, choose **Report** > **Refresh**, or
-press {{ key:refresh }}. The time of the last run is in the status bar.
+The table shows the data as it was when the query last ran. To run all of the report's queries again, choose
+**Report** > **Refresh**, or press {{ key:refresh }}. The status bar shows when the query that you are looking at last ran.
 
 While the queries run, **Fetching Data** shows their progress. Select **Cancel** to stop the fetch. If Akhsia has no data to
 show, select **Refresh** to fetch it, answering any prompts that appear.

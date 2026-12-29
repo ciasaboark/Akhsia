@@ -7,12 +7,10 @@ use serde_json::Value;
 
 use super::reports::find_query;
 use super::run::runnable;
+use super::stored::{Found, Need};
 use super::{AppAccess, setting_keys};
-use crate::assistant::gates::{Gate, NEW_REPORT_GATES, Offer, Permission, Subject, Thing};
+use crate::assistant::gates::{AllowedEdit, Gate, NEW_REPORT_GATES, Offer, Permission, Subject, Thing, ThingState};
 use crate::state::{ConnectionProfile, OpenReportState};
-
-/// The state of a thing of which only its being there matters.
-const THERE: &str = "there";
 
 fn hash(of: &str) -> String {
     blake3::hash(of.as_bytes()).to_hex().to_string()
@@ -31,16 +29,99 @@ fn current_connection(report: &OpenReportState) -> Option<String> {
         .or_else(|| report.report.queries_for_storage().first().and_then(|query| query.connection_name.clone()))
 }
 
-/// All that decides what running a report would do. Nothing for a report that may not be run, or that would be run
-/// through a connection that allows writes.
-fn run_state(app: &dyn AppAccess, report: &OpenReportState) -> Option<String> {
-    let state = app.state();
-    let queries = runnable(state, &report.report, report.active_connection_name.as_deref()).ok()?;
-    if queries.iter().any(|(_, _, profile)| profile.allow_writes) {
-        return None;
+/// All that decides what running a report would do.
+struct RunFacts {
+    /// Each query by its id, with its name, its SQL and its connection.
+    queries: Vec<(uuid::Uuid, String, String, String)>,
+    /// All connections in use, and the one chosen for the report.
+    connections: String,
+    schema: String,
+    prompts: String,
+}
+
+impl RunFacts {
+    fn state(&self) -> ThingState {
+        let queries: Vec<_> = self.queries.iter().map(|(_, name, sql, connection)| (name, sql, connection)).collect();
+        ThingState::new(vec![
+            ("the connections the report uses were changed", self.connections.clone()),
+            ("the report's schema was changed", self.schema.clone()),
+            ("the report's prompts were changed", self.prompts.clone()),
+            ("the report's queries were changed", hash(&format!("{queries:?}"))),
+        ])
     }
-    let queries: Vec<String> = queries.iter().map(|(name, sql, profile)| format!("{name:?}{sql:?}{:?}", run_profile(profile))).collect();
-    Some(hash(&format!("{queries:?}{:?}{:?}{:?}", report.report.prompts, report.active_connection_name, report.active_schema_name)))
+
+    /// Whether `after` differs from this only in queries that were added or edited, each on a connection it may use:
+    /// an edited one on the connection it had, and a new one on any that was already in use.
+    fn only_queries_differ(&self, after: &Self) -> bool {
+        let on = |id: &uuid::Uuid| self.queries.iter().find(|(known, ..)| known == id).map(|(.., connection)| connection);
+        self.connections == after.connections
+            && self.schema == after.schema
+            && self.prompts == after.prompts
+            && self.queries.iter().all(|(id, ..)| after.queries.iter().any(|(kept, ..)| kept == id))
+            && after.queries.iter().all(|(id, _, _, connection)| match on(id) {
+                Some(before) => before == connection,
+                None => self.queries.iter().any(|(.., used)| used == connection),
+            })
+    }
+}
+
+/// What a run of a report depends on, or why it may not be run without asking: it is not known to only read, or it
+/// would be run through a connection that allows writes.
+fn run_facts(app: &dyn AppAccess, report: &OpenReportState) -> Result<RunFacts, String> {
+    let state = app.state();
+    let runnable = runnable(state, &report.report, report.active_connection_name.as_deref()).map_err(|_| {
+        let reason = if report.report.safe_mode { "the report has a query that is not known to only read, or that has no connection" } else { "the report was flagged as unsafe" };
+        reason.to_owned()
+    })?;
+    if runnable.iter().any(|(_, _, profile)| profile.allow_writes) {
+        return Err("a connection the report uses allows writes".to_owned());
+    }
+    // Every query is runnable, so there is one entry for each, in the same order.
+    let queries: Vec<_> = report
+        .report
+        .queries_for_storage()
+        .iter()
+        .zip(runnable)
+        .map(|(query, (name, sql, profile))| (query.query_uuid, name, sql, hash(&format!("{:?}", run_profile(profile)))))
+        .collect();
+    let connections: std::collections::BTreeSet<&String> = queries.iter().map(|(.., connection)| connection).collect();
+    let connections = hash(&format!("{connections:?}{:?}", report.active_connection_name));
+    Ok(RunFacts {
+        connections,
+        schema: hash(&format!("{:?}", report.active_schema_name)),
+        prompts: hash(&format!("{:?}", report.report.prompts)),
+        queries,
+    })
+}
+
+/// Whether a tool adds or changes a query, after which a permission to run the report may stay open.
+pub(crate) fn edits_queries(tool: &str) -> bool {
+    matches!(tool, "create_query" | "edit_query")
+}
+
+fn run_subject(report: &OpenReportState, facts: &RunFacts) -> Subject {
+    Subject { thing: Thing::Report(report.id), name: report.title().to_owned(), state: facts.state() }
+}
+
+/// A report as it is just before a query of it is added or changed.
+pub(crate) struct BeforeEdit(Subject, RunFacts);
+
+/// Notes how a report is before a call that adds or changes a query. Nothing for other calls, and for a report that
+/// may not be run anyway.
+pub(crate) fn before_edit(app: &dyn AppAccess, tool: &str, input: &Value) -> Option<BeforeEdit> {
+    let report = open_report(app, input["report_id"].as_u64().filter(|_| edits_queries(tool))?)?;
+    let facts = run_facts(app, report).ok()?;
+    Some(BeforeEdit(run_subject(report, &facts), facts))
+}
+
+/// What a permission to run the report may follow after the call. It has to be asked in the same step as the call was
+/// carried out in, so that nothing the user does can come between.
+pub(crate) fn after_edit(app: &dyn AppAccess, BeforeEdit(before, old): BeforeEdit) -> Option<AllowedEdit> {
+    let Thing::Report(id) = before.thing else { return None };
+    let report = open_report(app, id)?;
+    let new = run_facts(app, report).ok()?;
+    let after = run_subject(report, &new);
+    (before.state != after.state && old.only_queries_differ(&new)).then_some(AllowedEdit { before, after })
 }
 
 /// The connection as far as a run depends on it. Schema discovery fills in a connection's schemas after the user has
@@ -56,30 +137,52 @@ fn connection(app: &dyn AppAccess, id: u64) -> Option<&ConnectionProfile> {
     app.state().connection_profiles.iter().find(|profile| profile.id == id)
 }
 
-/// A thing as it is now, as a gate of this kind sees it. Nothing when there can be no such gate for it.
-pub(crate) fn subject(app: &dyn AppAccess, gate: Gate, thing: &Thing) -> Option<Subject> {
-    let (name, state) = match (gate, thing) {
-        (Gate::PageLayout | Gate::ReportEdits | Gate::QueryEdits | Gate::ViewData, Thing::Report(id)) => {
-            (open_report(app, *id)?.title().to_owned(), THERE.to_owned())
-        }
-        (Gate::RunReport, Thing::Report(id)) => {
-            let report = open_report(app, *id)?;
-            (report.title().to_owned(), run_state(app, report)?)
-        }
-        (Gate::TestConnection, Thing::Connection(id)) => {
-            let profile = connection(app, *id).filter(|profile| !profile.allow_writes)?;
-            (profile.name.clone(), hash(&format!("{profile:?}")))
-        }
-        (Gate::TemplateEdits, Thing::Template(id)) => (app.template_file(id).ok()??.template.title, THERE.to_owned()),
-        (Gate::ReadJob, Thing::Job(id)) => (app.job(id).ok()??.value.name, THERE.to_owned()),
-        (Gate::ReadSettings, Thing::Setting(key)) => (setting_keys::find(key)?.key.to_owned(), THERE.to_owned()),
-        _ => return None,
-    };
-    Some(Subject { thing: thing.clone(), name, state })
+/// What has to be looked up to tell how a thing is.
+pub(crate) fn needs(thing: &Thing) -> Option<Need> {
+    match thing {
+        Thing::Template(id) => Some(Need::Template(id.clone())),
+        Thing::Job(id) => Some(Need::Job(id.clone())),
+        _ => None,
+    }
 }
 
-fn permission(app: &dyn AppAccess, gate: Gate, things: &[Thing]) -> Option<Permission> {
-    let subjects = things.iter().map(|thing| subject(app, gate, thing)).collect::<Option<Vec<_>>>()?;
+/// A thing as it is now, as a gate of this kind sees it, or why there can be no such gate for it.
+pub(crate) fn subject(app: &dyn AppAccess, found: &Found, gate: Gate, thing: &Thing) -> Result<Subject, String> {
+    let report = |id: u64| open_report(app, id).ok_or("the report was closed");
+    let (name, state) = match (gate, thing) {
+        (Gate::PageLayout | Gate::ReportEdits | Gate::QueryEdits | Gate::ViewData, Thing::Report(id)) => {
+            (report(*id)?.title().to_owned(), ThingState::there())
+        }
+        (Gate::RunReport, Thing::Report(id)) => {
+            let report = report(*id)?;
+            return Ok(run_subject(report, &run_facts(app, report)?));
+        }
+        (Gate::TestConnection, Thing::Connection(id)) => {
+            let profile = connection(app, *id).ok_or("the connection was deleted")?;
+            if profile.allow_writes {
+                return Err("the connection allows writes".to_owned());
+            }
+            (profile.name.clone(), ThingState::new(vec![("the connection was changed", hash(&format!("{profile:?}")))]))
+        }
+        // Allowed for connections that allow writes too: a database's structure is only ever read.
+        (Gate::InspectDatabase, Thing::Connection(id)) => {
+            let profile = connection(app, *id).ok_or("the connection was deleted")?;
+            (profile.name.clone(), ThingState::new(vec![("the connection was changed", hash(&format!("{:?}", run_profile(profile))))]))
+        }
+        (Gate::TemplateEdits, Thing::Template(id)) => {
+            (found.template(id).ok().flatten().ok_or("the template was deleted")?.template.title.clone(), ThingState::there())
+        }
+        (Gate::ReadJob, Thing::Job(id)) => (found.job(id).ok().flatten().ok_or("the job was deleted")?.value.name.clone(), ThingState::there()),
+        (Gate::ReadSettings, Thing::Setting(key)) => {
+            (setting_keys::find(key).ok_or("the setting does not exist")?.key.to_owned(), ThingState::there())
+        }
+        _ => return Err("it cannot be allowed for a while".to_owned()),
+    };
+    Ok(Subject { thing: thing.clone(), name, state })
+}
+
+fn permission(app: &dyn AppAccess, found: &Found, gate: Gate, things: &[Thing]) -> Option<Permission> {
+    let subjects = things.iter().map(|thing| subject(app, found, gate, thing).ok()).collect::<Option<Vec<_>>>()?;
     (!subjects.is_empty()).then_some(Permission { gate, subjects })
 }
 
@@ -105,9 +208,14 @@ fn stays_on_the_connection(app: &dyn AppAccess, input: &Value) -> bool {
 }
 
 /// What the user may be offered for a call that needs approval, going by its arguments and the app as it is.
-pub(crate) fn offer(app: &dyn AppAccess, tool: &str, input: &Value) -> Offer {
+pub(crate) fn offer(app: &dyn AppAccess, found: &Found, tool: &str, input: &Value) -> Offer {
     let report = || input["report_id"].as_u64().map(|id| vec![Thing::Report(id)]);
     let text = |key: &str| input[key].as_str().map(str::to_owned);
+    let named_connection = || {
+        let name = text("name")?;
+        let profile = app.state().connection_profiles.iter().find(|profile| profile.name == name)?;
+        Some(vec![Thing::Connection(profile.id)])
+    };
     let wanted: Option<(Gate, Vec<Thing>)> = match tool {
         "create_page_set" | "edit_page_set" | "add_widgets" | "edit_widgets" | "delete_widgets" | "add_attached_image" | "remove_attached_image" => {
             report().map(|things| (Gate::PageLayout, things))
@@ -120,9 +228,8 @@ pub(crate) fn offer(app: &dyn AppAccess, tool: &str, input: &Value) -> Offer {
         "summarize_results" | "read_results" | "inspect_rendered_page" => report().map(|things| (Gate::ViewData, things)),
         "run_report" => report().map(|things| (Gate::RunReport, things)),
         "edit_template" => text("template_id").map(|id| (Gate::TemplateEdits, vec![Thing::Template(id)])),
-        "test_connection" => text("name")
-            .and_then(|name| app.state().connection_profiles.iter().find(|profile| profile.name == name))
-            .map(|profile| (Gate::TestConnection, vec![Thing::Connection(profile.id)])),
+        "test_connection" => named_connection().map(|things| (Gate::TestConnection, things)),
+        "browse_database_schema" => named_connection().map(|things| (Gate::InspectDatabase, things)),
         "get_job" => text("job_id").map(|id| (Gate::ReadJob, vec![Thing::Job(id)])),
         "get_settings" => input["keys"]
             .as_array()
@@ -131,10 +238,10 @@ pub(crate) fn offer(app: &dyn AppAccess, tool: &str, input: &Value) -> Offer {
         "create_report" => return Offer::EditNewReport,
         _ => None,
     };
-    wanted.and_then(|(gate, things)| permission(app, gate, &things)).map_or(Offer::Nothing, Offer::Remember)
+    wanted.and_then(|(gate, things)| permission(app, found, gate, &things)).map_or(Offer::Nothing, Offer::Remember)
 }
 
 /// The gates for a report that was just created.
 pub(crate) fn for_new_report(app: &dyn AppAccess, id: u64) -> Vec<Permission> {
-    NEW_REPORT_GATES.into_iter().filter_map(|gate| permission(app, gate, &[Thing::Report(id)])).collect()
+    NEW_REPORT_GATES.into_iter().filter_map(|gate| permission(app, &Found::default(), gate, &[Thing::Report(id)])).collect()
 }

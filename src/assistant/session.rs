@@ -14,9 +14,9 @@ use akhsia_ai::agent::{
 use akhsia_ai::compaction::Compacted;
 use akhsia_ai::error::ProviderError;
 use akhsia_ai::limits::{TokenLimits, TokenTotals};
-use akhsia_ai::model::{Message, ToolCall, Usage};
+use akhsia_ai::model::{Message, Picture, ToolCall, Usage};
 use akhsia_ai::redact::redact;
-use akhsia_ai::steering::Steering;
+use akhsia_ai::steering::{Steering, Written};
 use akhsia_ai::tools::UsageKind;
 use async_trait::async_trait;
 use relm4::gtk::glib;
@@ -27,8 +27,9 @@ use super::chat_images::{ChatImage, model_text, shown_text};
 use super::service::{AssistantService, now_millis, today};
 use super::toolbox::Toolbox;
 use super::tools;
-use super::gates::{Check, Gate, Gates, Grant, Moment, Offer, Permission};
+use super::gates::{AllowedEdit, Check, Closed, Gate, Gates, Grant, Moment, Offer, Permission};
 use super::toolbox::Checked;
+use super::times::{ItemTimes, TurnTook};
 use super::transcript::{ApprovalState, Change, ChangeRow, ChangeState, Item, NoticeKind, Transcript};
 use crate::application_database::assistant::{AuditEntry, RecordedChange, StoredConnection};
 use crate::application_services::SharedDatabase;
@@ -46,7 +47,7 @@ pub(crate) enum Update {
     /// The message waiting to be sent to a running turn changed.
     Steering,
     /// A written message that will not be sent, to be put back where it can be written on.
-    Unsent(String),
+    Unsent { words: String, images: Vec<ChatImage> },
     /// What is chosen, or can be chosen, changed.
     Selection,
 }
@@ -135,7 +136,7 @@ struct Running {
     /// Looked at where a call is carried out, so that none starts after the turn was stopped.
     cancelled: Cancelled,
     /// A message the turn was interrupted for, to be sent as soon as it has ended.
-    send_after: Option<String>,
+    send_after: Option<Written>,
     /// What the user writes while the turn runs.
     steering: Steering,
     activity: Activity,
@@ -182,6 +183,8 @@ struct State {
     clock: Rc<dyn Fn() -> Moment>,
     /// Whether the gates are being watched.
     watching: bool,
+    /// How many query edits are being carried out, and how many have been started so far.
+    query_edits: (usize, u64),
     /// Whether the request for approval on screen was drawn with an offer to remember it.
     offering: bool,
 }
@@ -233,6 +236,8 @@ pub(crate) struct ChatSession {
     toolbox: Rc<dyn Toolbox>,
     state: Rc<RefCell<State>>,
     listener: Rc<RefCell<Option<Listener>>>,
+    /// Held while changes are reverted.
+    reverting: Rc<relm4::tokio::sync::Mutex<()>>,
 }
 
 impl ChatSession {
@@ -256,16 +261,21 @@ impl ChatSession {
                 revoked: 0,
                 clock: Rc::new(Moment::now),
                 watching: false,
+                query_edits: (0, 0),
                 offering: false,
             })),
             listener: Rc::default(),
+            reverting: Rc::default(),
         }
     }
 
     /// Puts another clock in place of the computer's.
     #[cfg(test)]
     fn set_clock(&self, clock: impl Fn() -> Moment + 'static) {
-        self.state.borrow_mut().clock = Rc::new(clock);
+        let clock: Rc<dyn Fn() -> Moment> = Rc::new(clock);
+        let mut state = self.state.borrow_mut();
+        state.transcript = Transcript::timed_by(clock.clone());
+        state.clock = clock;
     }
 
     pub(crate) fn toolbox(&self) -> Rc<dyn Toolbox> {
@@ -290,6 +300,34 @@ impl ChatSession {
 
     pub(crate) fn item(&self, index: usize) -> Option<Item> {
         self.state.borrow().transcript.items().get(index).cloned()
+    }
+
+    /// Whether an item is text that grows as it arrives, a piece at a time.
+    pub(crate) fn grows(&self, index: usize) -> bool {
+        matches!(self.state.borrow().transcript.items().get(index), Some(Item::Response(_) | Item::Thinking(_)))
+    }
+
+    pub(crate) fn is_response(&self, index: usize) -> bool {
+        matches!(self.state.borrow().transcript.items().get(index), Some(Item::Response(_)))
+    }
+
+    pub(crate) fn times(&self, index: usize) -> Option<ItemTimes> {
+        self.state.borrow().transcript.times(index)
+    }
+
+    /// How long the turn took whose last item this is.
+    pub(crate) fn turn_ended_at(&self, index: usize) -> Option<TurnTook> {
+        self.state.borrow().transcript.turn_ended_at(index)
+    }
+
+    /// How long the running turn has taken so far.
+    pub(crate) fn turn_running(&self) -> Option<TurnTook> {
+        self.state.borrow().transcript.turn_running()
+    }
+
+    pub(crate) fn now(&self) -> Moment {
+        let clock = self.state.borrow().clock.clone();
+        clock()
     }
 
     pub(crate) fn item_count(&self) -> usize {
@@ -322,7 +360,7 @@ impl ChatSession {
             before != chosen(&state.selection)
         };
         if moved {
-            self.close_all_gates("the provider or model changed");
+            self.end_all_gates_early("the provider or model was changed");
         }
         self.sync_gates();
         self.tell(Update::Selection);
@@ -335,7 +373,7 @@ impl ChatSession {
             return;
         }
         self.state.borrow_mut().selection = Selection::of(&stored);
-        self.close_all_gates("the provider was changed");
+        self.end_all_gates_early("the provider or model was changed");
         self.tell(Update::Selection);
     }
 
@@ -350,7 +388,7 @@ impl ChatSession {
             (state.selection != before, chosen(&state.selection) != chosen(&before))
         };
         if moved {
-            self.close_all_gates("the provider or model changed");
+            self.end_all_gates_early("the provider or model was changed");
         }
         if changed {
             self.tell(Update::Selection);
@@ -387,10 +425,7 @@ impl ChatSession {
                 content: redact(content, &[]),
             }
         };
-        let database = self.service.database();
-        if self.service.block(async { database.lock().await.add_ai_audit(&entry).await }).is_err() {
-            log::warn!("A record of the assistant could not be kept.");
-        }
+        self.service.queue().write("A record of the assistant could not be kept.", |database| async move { database.lock().await.add_ai_audit(&entry).await });
     }
 
     /// Empties the conversation, stopping what is running. The choices stay. The images attached to the old one are deleted.
@@ -595,8 +630,8 @@ impl ChatSession {
         let waiting = {
             let mut state = self.state.borrow_mut();
             let Some(running) = state.running.as_mut().filter(|running| !running.stopped) else { return false };
-            let Some(text) = running.steering.take() else { return false };
-            running.send_after = Some(text);
+            let Some(written) = running.steering.take() else { return false };
+            running.send_after = Some(written);
             running.stopped = true;
             running.canceller.cancel();
             running.approval.take()
@@ -648,11 +683,18 @@ impl ChatSession {
         }
     }
 
-    /// Writes to the running turn. The message waits until the turn can take it, and meanwhile nothing more of what
-    /// the model has asked for is started: a request on screen is withdrawn. Returns whether it was taken.
-    /// Adds a message with images to the running turn, as [`ChatSession::steer`] does.
-    pub(crate) fn steer_with(&self, text: &str, images: &[ChatImage]) -> bool {
-        self.steer(&model_text(text.trim(), images))
+    /// A message as it goes to the model, with the pictures of its images.
+    fn written(&self, text: &str, images: &[ChatImage]) -> Written {
+        let text = text.trim();
+        // A picture that is gone is still named in the text, and the model is told to say when it cannot see one.
+        let pictures = images.iter().filter_map(|image| Some(Picture { id: image.id.clone(), png: self.service.images().png(&image.id).ok()? })).collect();
+        Written { words: text.to_owned(), shown: shown_text(text, images), text: model_text(text, images), pictures }
+    }
+
+    /// Hands a message that was not sent back, to be written on.
+    fn hand_back(&self, written: Written) {
+        let images = written.pictures.iter().filter_map(|picture| self.service.images().info(&picture.id).ok()).collect();
+        self.tell(Update::Unsent { words: written.words, images });
     }
 
     /// Writes a note in the chat that is not from the assistant or the user, such as a warning.
@@ -665,15 +707,22 @@ impl ChatSession {
         self.state.borrow().conversation.clone()
     }
 
+    #[cfg(test)]
     pub(crate) fn steer(&self, text: &str) -> bool {
-        let text = text.trim();
-        if text.is_empty() || !self.service.preferences().enabled {
+        self.steer_with(text, &[])
+    }
+
+    /// Writes to the running turn. The message waits until the turn can take it, and meanwhile nothing more of what
+    /// the model has asked for is started: a request on screen is withdrawn. Returns whether it was taken.
+    pub(crate) fn steer_with(&self, text: &str, images: &[ChatImage]) -> bool {
+        if (text.trim().is_empty() && images.is_empty()) || !self.service.preferences().enabled {
             return false;
         }
+        let written = self.written(text, images);
         let waiting = {
             let mut state = self.state.borrow_mut();
             let Some(running) = state.running.as_mut().filter(|running| !running.stopped) else { return false };
-            running.steering.add(text);
+            running.steering.add(written);
             running.approval.take()
         };
         if let Some((call_id, reply)) = waiting {
@@ -688,9 +737,9 @@ impl ChatSession {
         true
     }
 
-    /// The message that has yet to reach the running turn.
+    /// The message that has yet to reach the running turn, as the user is shown it.
     pub(crate) fn queued(&self) -> Option<String> {
-        self.state.borrow().running.as_ref().and_then(|running| running.send_after.clone().or_else(|| running.steering.waiting()))
+        self.state.borrow().running.as_ref().and_then(|running| running.send_after.as_ref().map(|written| written.shown.clone()).or_else(|| running.steering.waiting()))
     }
 
     fn steering_waits(&self) -> bool {
@@ -699,10 +748,10 @@ impl ChatSession {
 
     /// Takes the waiting message back, if the turn has not had it, and hands it to be written on.
     pub(crate) fn take_back(&self) {
-        let text = self.state.borrow_mut().running.as_mut().and_then(|running| running.send_after.take().or_else(|| running.steering.take()));
-        if let Some(text) = text {
+        let written = self.state.borrow_mut().running.as_mut().and_then(|running| running.send_after.take().or_else(|| running.steering.take()));
+        if let Some(written) = written {
             self.tell(Update::Steering);
-            self.tell(Update::Unsent(text));
+            self.hand_back(written);
         }
     }
 
@@ -719,8 +768,11 @@ impl ChatSession {
 
     /// Sends a message with the images the user attached to it, and runs the turn it starts. Returns whether it was sent.
     pub(crate) fn send_with(&self, text: &str, images: &[ChatImage]) -> bool {
-        let text = text.trim();
-        if (text.is_empty() && images.is_empty()) || self.is_running() || self.state.borrow().compacting || !self.state.borrow().shown {
+        !(text.trim().is_empty() && images.is_empty()) && self.send_written(&self.written(text, images))
+    }
+
+    fn send_written(&self, written: &Written) -> bool {
+        if self.is_running() || self.state.borrow().compacting || !self.state.borrow().shown {
             return false;
         }
         let preferences = self.service.preferences();
@@ -735,7 +787,7 @@ impl ChatSession {
             (state.selection.clone(), before != chosen(&state.selection))
         };
         if moved {
-            self.close_all_gates("the provider or model changed");
+            self.end_all_gates_early("the provider or model was changed");
         }
         let Some(stored) = connections.iter().find(|stored| Some(&stored.connection.id) == selection.connection.as_ref())
         else {
@@ -776,8 +828,11 @@ impl ChatSession {
             });
             state.generation
         };
-        let shown = shown_text(text, images);
-        self.show(|transcript| transcript.push(Item::User(shown.clone())));
+        let shown = written.shown.clone();
+        self.show(|transcript| {
+            transcript.begin_turn();
+            transcript.push(Item::User(shown.clone()))
+        });
         self.audit("user", "", "", &shown);
         self.tell(Update::Activity);
         let last = (stored.connection.id.clone(), selection.model.clone());
@@ -786,7 +841,7 @@ impl ChatSession {
             .update_preferences(|preferences| (preferences.last_connection, preferences.last_model) = (Some(last.0), last.1))
             .is_err()
         {
-            log::warn!("The provider last used could not be saved.");
+            log::warn!("The provider last used could not be remembered.");
         }
 
         let (asks, mut receive) = mpsc::unbounded_channel();
@@ -808,7 +863,7 @@ impl ChatSession {
         let switches = preferences.tools;
         let access = self.service.access();
         let context = self.toolbox.app_context();
-        let (session, text, runtime) = (self.clone(), model_text(text, images), self.service.runtime().clone());
+        let (session, text, pictures, runtime) = (self.clone(), written.text.clone(), written.pictures.clone(), self.service.runtime().clone());
         let turn = move |mut history: Vec<Message>| async move {
             let end = match access.provider(job.stored.connection.clone()).await {
                 Ok(provider) => match job.settings(provider.as_ref()).await {
@@ -847,7 +902,7 @@ impl ChatSession {
             };
             let history = {
                 let mut state = session.state.borrow_mut();
-                state.history.push(Message::user(message));
+                state.history.push(Message::user_with(message, pictures));
                 state.history.clone()
             };
             runtime.spawn(turn(history));
@@ -944,17 +999,29 @@ impl ChatSession {
                     return true;
                 }
                 self.watch_gates();
+                let edits_queries = tools::permissions::edits_queries(&tool);
                 let Some(cancelled) = self.state.borrow().running.as_ref().map(|running| running.cancelled.clone()) else { return true };
+                if edits_queries {
+                    let mut state = self.state.borrow_mut();
+                    state.query_edits = (state.query_edits.0 + 1, state.query_edits.1 + 1);
+                }
+                self.state.borrow_mut().transcript.tool_started(&id);
                 let executing = self.toolbox.execute(call, prepared, through, cancelled);
                 let session = self.clone();
                 let generation = self.state.borrow().generation;
                 glib::spawn_future_local(async move {
                     let executed = executing.await;
+                    if edits_queries {
+                        session.state.borrow_mut().query_edits.0 -= 1;
+                    }
                     let done = matches!(executed.execution, Execution::Done { .. });
                     let created = executed.changes.iter().find_map(|change| change.target.report_id());
-                    // Recorded before anything else hears of the result, so that it is never lost.
+                    // Handed on to be recorded before anything else hears of the result, so that it is never lost.
                     session.record(&id, &tool, executed.changes);
                     if session.state.borrow().generation == generation {
+                        if let Some(edit) = &executed.edit {
+                            session.follow(edit, &tool);
+                        }
                         session.settle(&id, done, created).await;
                     }
                     let _ = reply.send(executed.execution);
@@ -1012,8 +1079,7 @@ impl ChatSession {
     }
 
     fn check(&self) -> Check {
-        let clock = self.state.borrow().clock.clone();
-        Check { now: clock(), revocations: self.service.revocations() }
+        Check { now: self.now(), revocations: self.service.revocations() }
     }
 
     /// Records gates that closed and has them taken off the screen.
@@ -1025,6 +1091,38 @@ impl ChatSession {
             self.audit("gate", "", "closed", &format!("{}: {why}", described(&grant.permission)));
         }
         self.tell(Update::Gates);
+    }
+
+    /// Records gates that closed before their time without the user asking for it, and says so in the chat.
+    fn ended_early(&self, grants: Vec<Grant>, why: &str) {
+        for grant in &grants {
+            let permission = &grant.permission;
+            self.notice(NoticeKind::Information, format!("{} permission for {} ended: {why}.", permission.gate.title(), permission.names()));
+        }
+        self.closed(grants, why);
+    }
+
+    /// Records gates that closed because their time was up, or because what they were for changed.
+    fn lapsed_or_changed(&self, closed: Vec<Closed>) {
+        for Closed { grant, change } in closed {
+            match change {
+                Some(change) => self.ended_early(vec![grant], &change),
+                None => self.closed(vec![grant], "its time ran out"),
+            }
+        }
+    }
+
+    /// Keeps a permission to run a report open after a query edit that the user allowed.
+    fn follow(&self, edit: &AllowedEdit, tool: &str) {
+        let kept = self.state.borrow_mut().gates.follow(edit);
+        if kept {
+            self.audit("gate", tool, "kept", &format!("{} for {}: the query edit was allowed", Gate::RunReport.title(), edit.after.name));
+        }
+    }
+
+    fn end_all_gates_early(&self, why: &str) {
+        let grants = self.state.borrow_mut().gates.clear();
+        self.ended_early(grants, why);
     }
 
     fn close_all_gates(&self, why: &str) {
@@ -1165,7 +1263,7 @@ impl ChatSession {
         }
         let check = self.check();
         let (covered, grants) = self.state.borrow_mut().gates.cover(permission, check);
-        self.closed(grants, "its time ran out or what it was for changed");
+        self.lapsed_or_changed(grants);
         covered
     }
 
@@ -1208,7 +1306,7 @@ impl ChatSession {
         };
         if !done {
             let grants = self.state.borrow_mut().gates.close(&opened);
-            self.closed(grants, "the call it was opened for did not work");
+            self.ended_early(grants, "the call it was opened for did not work");
         } else if let (Some((_, since, revocations)), Some(report)) = (new_report, created) {
             let (generation, revoked) = {
                 let state = self.state.borrow();
@@ -1241,19 +1339,30 @@ impl ChatSession {
             running.opened.retain(|(id, _)| id != call_id);
             state.gates.close(&opened)
         };
-        self.closed(grants, "the call it was opened for was cancelled");
+        self.ended_early(grants, "the call it was opened for was cancelled");
     }
 
     /// Closes the gates for things that have changed or are gone.
     async fn revalidate(&self) {
-        let asked = self.state.borrow().gates.subjects();
+        let (asked, edits) = {
+            let state = self.state.borrow();
+            (state.gates.subjects(), state.query_edits)
+        };
         if asked.is_empty() {
             self.tell(Update::Gates);
             return;
         }
         let states = self.toolbox.states(asked.clone()).await;
-        let grants = self.state.borrow_mut().gates.keep_current(&asked, &states);
-        self.closed(grants, "what it was for changed or is gone");
+        {
+            // The answer may be from before or after a query edit that the gates have yet to follow. They are looked at
+            // again once it has ended.
+            let state = self.state.borrow();
+            if edits.0 > 0 || state.query_edits != edits {
+                return;
+            }
+        }
+        let closed = self.state.borrow_mut().gates.keep_current(&asked, &states);
+        self.lapsed_or_changed(closed);
         // What is left may have a new name.
         self.tell(Update::Gates);
     }
@@ -1281,7 +1390,8 @@ impl ChatSession {
         });
     }
 
-    /// Keeps what a call changed.
+    /// Keeps what a call changed. The turn does not wait for it to be written. A change that could not be written is
+    /// told of when that is known, and cannot be reverted.
     fn record(&self, call_id: &str, tool: &str, changes: Vec<tools::Change>) {
         for change in changes {
             let record = RecordedChange {
@@ -1293,72 +1403,133 @@ impl ChatSession {
                 change_json: serde_json::to_string(&change).unwrap_or_default(),
                 reverted: false,
             };
-            let database = self.service.database();
-            if self.service.block(async { database.lock().await.add_ai_change(&record).await }).is_err() {
-                log::warn!("A change of the assistant could not be recorded.");
-                self.notice(NoticeKind::Warning, "A change was made that could not be recorded, so it cannot be reverted here.");
-                continue;
-            }
+            let id = record.id.clone();
             if let Some(running) = self.state.borrow_mut().running.as_mut() {
                 running.changes.push(ChangeRow {
-                    id: record.id,
+                    id: record.id.clone(),
                     call_id: call_id.to_owned(),
-                    label: record.label,
+                    label: record.label.clone(),
                     state: ChangeState::Applied,
                 });
             }
+            let written = self.service.queue().ask(|database| async move { database.lock().await.add_ai_change(&record).await });
+            let session = self.clone();
+            glib::spawn_future_local(async move {
+                if written.await.is_err() {
+                    session.not_recorded(&id);
+                }
+            });
+        }
+    }
+
+    fn not_recorded(&self, id: &str) {
+        log::warn!("A change of the assistant could not be recorded.");
+        let in_the_turn = {
+            let mut state = self.state.borrow_mut();
+            let waiting = state.running.as_mut().map(|running| {
+                let before = running.changes.len();
+                running.changes.retain(|row| row.id != id);
+                running.changes.len() != before
+            });
+            waiting.unwrap_or(false)
+        };
+        // Its turn may be over, and the change on the list of what can be reverted.
+        let listed = if in_the_turn {
+            Vec::new()
+        } else {
+            let outcome = (id.to_owned(), ChangeState::Kept(String::from("It could not be recorded.")));
+            self.state.borrow_mut().transcript.reverted(&[outcome])
+        };
+        if in_the_turn || !listed.is_empty() {
+            self.notice(NoticeKind::Warning, "A change was made that could not be recorded, so it cannot be reverted here.");
+        }
+        for change in listed {
+            self.tell(Update::Transcript(change));
         }
     }
 
     /// The changes on record, newest first.
-    pub(crate) fn recorded_changes(&self, limit: u32) -> Vec<RecordedChange> {
-        let database = self.service.database();
-        self.service.block(async { database.lock().await.ai_changes(limit).await }).unwrap_or_default()
+    pub(crate) async fn recorded_changes(&self, limit: u32) -> Result<Vec<RecordedChange>, String> {
+        self.service.queue().ask(|database| async move { database.lock().await.ai_changes(limit).await }).await
     }
 
     /// Takes recorded changes back, newest first, and says what became of each.
     pub(crate) fn revert(&self, ids: Vec<String>, done: impl FnOnce(&[(String, ChangeState)]) + 'static) {
-        if self.is_running() {
-            self.notice(NoticeKind::Warning, "Changes can be reverted once the assistant has finished.");
-            return done(&[]);
+        let session = self.clone();
+        glib::spawn_future_local(async move {
+            let outcomes = session.take_back_changes(ids).await;
+            done(&outcomes);
+        });
+    }
+
+    async fn take_back_changes(&self, ids: Vec<String>) -> Vec<(String, ChangeState)> {
+        // One at a time, so that a change asked about twice is found to be reverted already.
+        let reverting = self.reverting.clone();
+        let _one_at_a_time = reverting.lock().await;
+        if self.refuse_while_running() {
+            self.offer_reverting_again(&ids);
+            return Vec::new();
         }
-        let database = self.service.database();
-        let records = self.service.block(async { database.lock().await.ai_changes_by_id(&ids).await }).unwrap_or_default();
+        let asked = ids.clone();
+        let read = self.service.queue().ask(|database| async move { database.lock().await.ai_changes_by_id(&ids).await }).await;
+        let Ok(records) = read else {
+            log::warn!("The changes of the assistant could not be read.");
+            self.notice(NoticeKind::Warning, "The record of the changes could not be read, so nothing was reverted. Try again.");
+            self.offer_reverting_again(&asked);
+            return Vec::new();
+        };
+        // A turn may have started while the record was read.
+        if self.refuse_while_running() {
+            self.offer_reverting_again(&asked);
+            return Vec::new();
+        }
         let (records, changes): (Vec<RecordedChange>, Vec<tools::Change>) = records
             .into_iter()
             .filter(|record| !record.reverted)
             .filter_map(|record| serde_json::from_str(&record.change_json).ok().map(|change| (record, change)))
             .unzip();
         if records.is_empty() {
-            return done(&[]);
+            return Vec::new();
         }
-        let reverting = self.toolbox.revert(changes);
-        let session = self.clone();
-        glib::spawn_future_local(async move {
-            let results = reverting.await;
-            let mut outcomes = Vec::new();
-            for (record, result) in records.iter().zip(results) {
-                let state = match result {
-                    Ok(()) => {
-                        let database = session.service.database();
-                        if session.service.block(async { database.lock().await.set_ai_change_reverted(&record.id).await }).is_err() {
-                            log::warn!("A reverted change could not be marked.");
-                        }
-                        session.state.borrow_mut().notes.push(format!("The user reverted your change: {}.", record.label));
-                        ChangeState::Reverted
-                    }
-                    Err(reason) => ChangeState::Kept(reason),
-                };
-                let status = if state == ChangeState::Reverted { "reverted" } else { "kept" };
-                session.audit("revert", &record.tool, status, &record.label);
-                outcomes.push((record.id.clone(), state));
-            }
-            let changed = session.state.borrow_mut().transcript.reverted(&outcomes);
-            for change in changed {
-                session.tell(Update::Transcript(change));
-            }
-            done(&outcomes);
-        });
+        let results = self.toolbox.revert(changes).await;
+        let mut outcomes = Vec::new();
+        for (record, result) in records.iter().zip(results) {
+            let state = match result {
+                Ok(()) => {
+                    let id = record.id.clone();
+                    self.service
+                        .queue()
+                        .write("A reverted change could not be marked.", |database| async move { database.lock().await.set_ai_change_reverted(&id).await });
+                    self.state.borrow_mut().notes.push(format!("The user reverted your change: {}.", record.label));
+                    ChangeState::Reverted
+                }
+                Err(reason) => ChangeState::Kept(reason),
+            };
+            let status = if state == ChangeState::Reverted { "reverted" } else { "kept" };
+            self.audit("revert", &record.tool, status, &record.label);
+            outcomes.push((record.id.clone(), state));
+        }
+        let changed = self.state.borrow_mut().transcript.reverted(&outcomes);
+        for change in changed {
+            self.tell(Update::Transcript(change));
+        }
+        outcomes
+    }
+
+    /// Has the lists that name these changes drawn anew, as their buttons are off once they were clicked.
+    fn offer_reverting_again(&self, ids: &[String]) {
+        let listed = self.state.borrow().transcript.lists_of_changes(ids);
+        for change in listed {
+            self.tell(Update::Transcript(change));
+        }
+    }
+
+    fn refuse_while_running(&self) -> bool {
+        let running = self.is_running();
+        if running {
+            self.notice(NoticeKind::Warning, "Changes can be reverted once the assistant has finished.");
+        }
+        running
     }
 
     fn set_activity(&self, activity: Activity) {
@@ -1383,7 +1554,10 @@ impl ChatSession {
                 }
             }
             Event::Text(text) => self.show(|transcript| transcript.add_response(&text)),
-            Event::Said(text) => self.audit("assistant", "", "", &text),
+            Event::Said(text) => {
+                self.state.borrow_mut().transcript.said();
+                self.audit("assistant", "", "", &text);
+            }
             Event::ToolRequested(call) => {
                 self.audit("tool_call", &call.name, "requested", &call.input.to_string());
                 self.show(|transcript| transcript.tool_requested(call));
@@ -1410,6 +1584,10 @@ impl ChatSession {
                 self.audit("user", "", "during_turn", &text);
                 self.show(|transcript| transcript.push(Item::User(text)));
                 self.tell(Update::Steering);
+            }
+            Event::PicturesRefused(error) => {
+                log::warn!("The AI provider did not accept a picture, so the request was sent without it: {}", error.short_message());
+                self.audit("error", "", "picture_refused", &error.full_message());
             }
             Event::Warning(text) => self.notice(NoticeKind::Warning, text),
             Event::Compacted(outcome) => self.notice(
@@ -1485,12 +1663,13 @@ impl ChatSession {
         if !changes.is_empty() {
             self.show(|transcript| transcript.push(Item::Changes(changes)));
         }
+        self.state.borrow_mut().transcript.end_turn();
         self.tell(Update::Activity);
         self.tell(Update::Steering);
-        if let Some(text) = unsent
-            && !(resend && self.send(&text))
+        if let Some(written) = unsent
+            && !(resend && self.send_written(&written))
         {
-            self.tell(Update::Unsent(text));
+            self.hand_back(written);
         }
     }
 }
