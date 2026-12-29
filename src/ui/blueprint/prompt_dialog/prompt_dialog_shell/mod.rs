@@ -147,6 +147,7 @@ impl AkhPromptDialogShell {
         };
         shell.install_run_report_shortcut();
         shell.install_escape_to_close();
+        shell.install_scroll_to_focused_prompt();
         shell
     }
 
@@ -437,6 +438,40 @@ impl AkhPromptDialogShell {
         self.content.imp().cancel_button.connect_clicked(move |_| window.close());
     }
 
+    /// Scrolls the list to the whole prompt that has the focus, so that its title and description are seen along with
+    /// its input. GTK scrolls only to the input. An error message that appears below the input is scrolled to as well.
+    fn install_scroll_to_focused_prompt(&self) {
+        let scroller = self.content.prompt_scrolled_window();
+        if let Some(viewport) = scroller.child().and_downcast::<gtk::Viewport>() {
+            viewport.set_scroll_to_focus(false);
+        }
+        let list = self.content.scrolling_prompt_content_box().downgrade();
+        let window = self.window.downgrade();
+        let scroll = move |adjustment: &gtk::Adjustment| {
+            let (Some(list), Some(window)) = (list.upgrade(), window.upgrade()) else { return };
+            let Some(focus) = gtk::prelude::GtkWindowExt::focus(&window) else { return };
+            let Some(prompt) = child_holding(list.upcast_ref(), &focus) else { return };
+            let input = child_holding(&prompt, &focus).unwrap_or_else(|| prompt.clone());
+            let span = |widget: &gtk::Widget| {
+                let bounds = widget.compute_bounds(&list)?;
+                Some((f64::from(bounds.y()), f64::from(bounds.y() + bounds.height())))
+            };
+            if let (Some(prompt), Some(input)) = (span(&prompt), span(&input)) {
+                adjustment.set_value(scroll_to_prompt(adjustment.value(), adjustment.page_size(), prompt, input));
+            }
+        };
+        let adjustment = scroller.vadjustment();
+        self.window.connect_focus_widget_notify({
+            let (scroll, adjustment) = (scroll.clone(), adjustment.clone());
+            move |_| scroll(&adjustment)
+        });
+        // The height of the list changes while it is being laid out, so the scrolling waits until that is done.
+        adjustment.connect_upper_notify(move |adjustment| {
+            let (scroll, adjustment) = (scroll.clone(), adjustment.clone());
+            glib::idle_add_local_once(move || scroll(&adjustment));
+        });
+    }
+
     /// Validates all prompt widgets.
     fn validate_all_widgets(&self) -> bool {
         self.validity_state.borrow().iter().all(|&v| v)
@@ -489,9 +524,96 @@ impl AkhPromptDialogShell {
     }
 }
 
+/// The direct child of `parent` that is `widget` or contains it.
+fn child_holding(parent: &gtk::Widget, widget: &gtk::Widget) -> Option<gtk::Widget> {
+    std::iter::successors(Some(widget.clone()), |widget| widget.parent())
+        .find(|widget| widget.parent().as_ref() == Some(parent))
+}
+
+/// Where to scroll a list to, which is at `value` and shows a height of `page`, so that a prompt can be seen. Positions
+/// are the top and bottom of the prompt and of its input. A prompt that is already in view does not move. One that is
+/// taller than the list shows its top, or as much above its input as there is room for.
+fn scroll_to_prompt(value: f64, page: f64, prompt: (f64, f64), input: (f64, f64)) -> f64 {
+    if prompt.1 - prompt.0 > page {
+        prompt.0.max(input.1 - page)
+    } else {
+        value.clamp(prompt.1 - page, prompt.0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_whole_prompt_is_scrolled_into_view() {
+        // In view: nothing moves.
+        assert_eq!(scroll_to_prompt(100.0, 400.0, (150.0, 250.0), (200.0, 240.0)), 100.0);
+        // Above: its title is at the top. Below: its last line is at the bottom.
+        assert_eq!(scroll_to_prompt(500.0, 400.0, (0.0, 100.0), (60.0, 100.0)), 0.0);
+        assert_eq!(scroll_to_prompt(0.0, 400.0, (450.0, 550.0), (500.0, 540.0)), 150.0);
+        // Taller than the list: its title, unless the input would be out of view.
+        assert_eq!(scroll_to_prompt(900.0, 400.0, (100.0, 600.0), (300.0, 340.0)), 100.0);
+        assert_eq!(scroll_to_prompt(0.0, 400.0, (100.0, 700.0), (600.0, 640.0)), 240.0);
+    }
+
+    /// Goes through a long list with Tab, around to the start, and back with Shift+Tab.
+    #[gtk::test]
+    fn moving_between_prompts_shows_their_titles() {
+        let shell = AkhPromptDialogShell::new();
+        shell.configure_prompt_layout(12);
+        for index in 0..12 {
+            let mut prompt = if index % 2 == 0 { sample_string_prompt() } else { sample_number_prompt() };
+            prompt.help_text = Some(String::from("What this value is for."));
+            shell.load_prompt_widget(&prompt, None);
+        }
+        shell.show();
+        // Layout happens in the window's next frame, which can take a while when the computer is busy.
+        let wait_until = |what: &str, done: &dyn Fn() -> bool| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !done() {
+                assert!(std::time::Instant::now() < deadline, "{what}");
+                glib::MainContext::default().iteration(false);
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        };
+        let list = shell.content().scrolling_prompt_content_box().clone();
+        let scroller = shell.content().prompt_scrolled_window().clone();
+        let adjustment = scroller.vadjustment();
+        wait_until("the list scrolls", &|| adjustment.page_size() > 0.0 && adjustment.upper() > adjustment.page_size() * 1.5);
+        let in_view = |prompt: &gtk::Widget| {
+            let bounds = prompt.compute_bounds(&scroller).unwrap();
+            bounds.y() >= -0.5 && f64::from(bounds.y() + bounds.height()) <= adjustment.page_size() + 0.5
+        };
+        let window = shell.window().clone();
+        let mut visited = Vec::new();
+        let mut step = |direction| {
+            window.child_focus(direction);
+            let focus = gtk::prelude::GtkWindowExt::focus(&window).unwrap();
+            let Some(prompt) = child_holding(list.upcast_ref(), &focus) else { return };
+            wait_until("the whole prompt is in view", &|| in_view(&prompt));
+            visited.push(prompt);
+        };
+        for _ in 0..18 {
+            step(gtk::DirectionType::TabForward);
+        }
+        for _ in 0..18 {
+            step(gtk::DirectionType::TabBackward);
+        }
+
+        // An error that appears under the input at the end of the list is in view.
+        let last = list.last_child().unwrap();
+        last.child_focus(gtk::DirectionType::TabForward);
+        wait_until("the last prompt is in view", &|| in_view(&last));
+        let before = adjustment.upper();
+        let focus = gtk::prelude::GtkWindowExt::focus(&window).unwrap();
+        focus.downcast::<gtk::Text>().unwrap().set_text("not a number");
+        wait_until("an error is shown, and is in view", &|| adjustment.upper() > before && in_view(&last));
+
+        let first = list.first_child().unwrap();
+        assert!(visited.iter().filter(|prompt| **prompt == first).count() >= 2, "both ways came past the first prompt");
+        window.destroy();
+    }
 
     /// Builds a numeric prompt that starts valid and can be toggled invalid and valid again.
     fn sample_number_prompt() -> ReportPrompt {

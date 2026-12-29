@@ -5,6 +5,7 @@ What has changed in each version of Akhsia.
 ## Unversioned
 
 - Now remembers the last used path to export/import connections, add pictures and choose databases.
+- Fixed a bug where pressing Tab in a long list of prompts could hide the title and description of the prompt you moved to.
 
 ## 1.1.0
 
