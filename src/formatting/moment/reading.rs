@@ -1,10 +1,13 @@
 //! Reads text that was written with a Moment pattern back into a date and time.
 
-use relm4::gtk::glib;
+use std::ops::Range;
 
+use relm4::gtk::glib;
+use unicode_normalization::UnicodeNormalization;
+
+use super::super::languages::{Language, english, system};
 use super::{
-    DateTimeParts, MomentPattern, Piece, compile, day_of_year, days_from_civil, days_in_month, iso_week, locale_text, month_name,
-    now_parts, ordinal, weekday_index, weekday_name, without_seconds,
+    DateTimeParts, MomentPattern, Piece, day_of_year, days_from_civil, days_in_month, iso_week, local_week, now_parts, weekday_index,
 };
 
 /// Why a text could not be read.
@@ -30,9 +33,15 @@ struct Found {
     week: Option<i64>,
     week_year: Option<i64>,
     short_week_year: Option<i64>,
+    local_week: Option<i64>,
+    local_week_year: Option<i64>,
+    short_local_week_year: Option<i64>,
+    /// How the region counts weeks.
+    week_rule: (i32, i32),
     hour: Option<i64>,
     hour12: Option<i64>,
-    afternoon: Option<bool>,
+    /// The minutes of the day that the word for AM or PM is used for.
+    half: Option<Vec<Range<u32>>>,
     minute: Option<i64>,
     second: Option<i64>,
     millis: Option<i64>,
@@ -41,8 +50,23 @@ struct Found {
     unix_millis: Option<i64>,
 }
 
-/// One way to read a token at the start of a text: how long it is, its proper spelling, and what it says.
-type Reading = (usize, String, Box<dyn Fn(&mut Found) -> bool>);
+/// One way to read a token at the start of a text.
+struct Reading {
+    length: usize,
+    /// Whether the text was a name, which can be spelled in another way than the pattern writes it.
+    is_name: bool,
+    say: Box<dyn Fn(&mut Found) -> bool>,
+}
+
+impl Reading {
+    fn new(length: usize, say: impl Fn(&mut Found) -> bool + 'static) -> Self {
+        Self { length, is_name: false, say: Box::new(say) }
+    }
+
+    fn name(length: usize, say: impl Fn(&mut Found) -> bool + 'static) -> Self {
+        Self { length, is_name: true, say: Box::new(say) }
+    }
+}
 
 /// Sets a value, unless another token already said something else.
 fn agree<T: PartialEq>(slot: &mut Option<T>, value: T) -> bool {
@@ -56,57 +80,213 @@ fn agree<T: PartialEq>(slot: &mut Option<T>, value: T) -> bool {
 }
 
 impl MomentPattern {
-    /// Reads `text`, which must be the whole of a value written with this pattern, and returns it with its proper
-    /// spelling: names and AM/PM may be typed in any case. What the pattern does not say comes from `base` when it is a
-    /// larger unit than one that it does say, and is the start of that otherwise.
-    pub(crate) fn read(&self, text: &str, base: &DateTimeParts) -> Result<(DateTimeParts, String), ReadError> {
-        let pieces = self.readable_pieces().ok_or(ReadError::Form)?;
-        let mut has_form = false;
-        read_pieces(&pieces, text, &Found::default(), String::new(), base, &mut has_form)
-            .ok_or(if has_form { ReadError::Value } else { ReadError::Form })
-    }
-
-    /// The pieces with the tokens for the locale's own formats replaced by what those consist of. `None` when that cannot
-    /// be told.
-    pub(crate) fn readable_pieces(&self) -> Option<Vec<Piece>> {
-        let mut pieces = Vec::new();
-        for piece in &self.pieces {
-            match piece {
-                Piece::Token(token @ ("L" | "LT" | "LTS")) => pieces.extend(locale_pieces(token)?),
-                piece => pieces.push(piece.clone()),
+    /// Reads `text`, which must be the whole of a value written with this pattern in `language`, and returns it with its
+    /// proper spelling: names and AM/PM may be typed in any case, without accents, and in the language of this computer or
+    /// English. What the pattern does not say comes from `base` when it is a larger unit than one that it does say, and is
+    /// the start of that otherwise.
+    pub(crate) fn read(&self, text: &str, base: &DateTimeParts, language: &'static Language) -> Result<(DateTimeParts, String), ReadError> {
+        let whole = self.expanded(Some(language));
+        let mut languages = vec![language];
+        for other in [system(), english()] {
+            if !languages.iter().any(|known| known.code == other.code) {
+                languages.push(other);
             }
         }
-        Some(pieces)
+        let mut reader = Reader { languages, base, has_form: false };
+        let found = Found { week_rule: language.week(), ..Found::default() };
+        let mut typed = Vec::new();
+        let Some(parts) = reader.read(&whole.pieces, text, &found, &mut typed) else {
+            return Err(if reader.has_form { ReadError::Value } else { ReadError::Form });
+        };
+        let pattern = whole.text();
+        let spelled = whole.pieces.iter().zip(typed).map(|(piece, typed)| typed.or_else(|| piece.write(&parts, Some(language), &pattern)));
+        let spelled = spelled.collect::<Option<String>>().ok_or(ReadError::Value)?;
+        Ok((parts, spelled))
     }
 }
 
-fn read_pieces(
-    pieces: &[Piece],
-    rest: &str,
-    found: &Found,
-    spelled: String,
-    base: &DateTimeParts,
-    has_form: &mut bool,
-) -> Option<(DateTimeParts, String)> {
-    let Some((piece, pieces)) = pieces.split_first() else {
-        if !rest.is_empty() {
-            return None;
-        }
-        *has_form = true;
-        return Some((resolve(found, base)?, spelled));
-    };
-    match piece {
-        Piece::Literal(literal) => read_pieces(pieces, rest.strip_prefix(literal.as_str())?, found, spelled + literal, base, has_form),
-        Piece::Token(token) => readings(token, rest).into_iter().find_map(|(length, proper, say)| {
-            let mut found = found.clone();
-            if !say(&mut found) {
-                // Two tokens for the same thing that say something different.
-                *has_form = true;
+struct Reader<'a> {
+    /// The languages that names can be in, the one of the pattern first.
+    languages: Vec<&'static Language>,
+    base: &'a DateTimeParts,
+    /// Whether the text has the form of the pattern, also when there is no such date.
+    has_form: bool,
+}
+
+impl Reader<'_> {
+    /// Reads the rest of a text. `typed` gets the text of each piece, or nothing for a name.
+    fn read(&mut self, pieces: &[Piece], rest: &str, found: &Found, typed: &mut Vec<Option<String>>) -> Option<DateTimeParts> {
+        let Some((piece, pieces)) = pieces.split_first() else {
+            if !rest.is_empty() {
                 return None;
             }
-            read_pieces(pieces, &rest[length..], &found, format!("{spelled}{proper}"), base, has_form)
-        }),
+            self.has_form = true;
+            return resolve(found, self.base);
+        };
+        let before = typed.len();
+        match piece {
+            Piece::Literal(literal) => {
+                let rest = rest.strip_prefix(literal.as_str())?;
+                typed.push(Some(literal.clone()));
+                if let Some(parts) = self.read(pieces, rest, found, typed) {
+                    return Some(parts);
+                }
+            }
+            Piece::Token(token) => {
+                for reading in self.readings(token, rest) {
+                    let mut found = found.clone();
+                    if !(reading.say)(&mut found) {
+                        // Two tokens for the same thing that say something different.
+                        self.has_form = true;
+                        continue;
+                    }
+                    let (text, rest) = rest.split_at(reading.length);
+                    typed.truncate(before);
+                    typed.push((!reading.is_name).then(|| text.to_string()));
+                    if let Some(parts) = self.read(pieces, rest, &found, typed) {
+                        return Some(parts);
+                    }
+                }
+            }
+        }
+        typed.truncate(before);
+        None
     }
+
+    /// The names at the start of `rest`: those of the first language first, and the longest of each first. What they say is
+    /// their index.
+    fn names(
+        &self,
+        rest: &str,
+        names: fn(&Language) -> Vec<(usize, &str)>,
+        say: fn(&mut Found, i64) -> bool,
+    ) -> Vec<Reading> {
+        let mut readings = Vec::new();
+        for language in &self.languages {
+            let mut known: Vec<_> =
+                names(language).into_iter().filter_map(|(index, name)| Some((same_text(rest, name)?, index as i64))).collect();
+            known.sort_by_key(|(length, _)| std::cmp::Reverse(*length));
+            known.dedup();
+            readings.extend(known.into_iter().map(|(length, index)| Reading::name(length, move |found| say(found, index))));
+        }
+        readings
+    }
+
+    /// The ordinals at the start of `rest`, such as 1st. `token` is the one that writes the number itself.
+    fn ordinals(&self, rest: &str, token: &str, numbers: Range<u32>, say: fn(&mut Found, i64) -> bool) -> Vec<Reading> {
+        let mut readings = Vec::new();
+        for language in &self.languages {
+            let mut known: Vec<_> = numbers
+                .clone()
+                .filter_map(|number| Some((same_text(rest, &language.ordinal(token, number))?, i64::from(number))))
+                .collect();
+            known.sort_by_key(|(length, _)| std::cmp::Reverse(*length));
+            readings.extend(known.into_iter().map(|(length, number)| Reading::name(length, move |found| say(found, number))));
+        }
+        readings
+    }
+
+    /// The words for AM and PM at the start of `rest`.
+    fn halves(&self, rest: &str) -> Vec<Reading> {
+        let mut readings = Vec::new();
+        for language in &self.languages {
+            let mut known: Vec<_> =
+                language.halves().into_iter().filter_map(|(word, ranges)| Some((same_text(rest, word)?, ranges))).collect();
+            known.sort_by_key(|(length, _)| std::cmp::Reverse(*length));
+            readings.extend(
+                known.into_iter().map(|(length, ranges)| Reading::name(length, move |found| agree(&mut found.half, ranges.clone()))),
+            );
+        }
+        readings
+    }
+
+    /// Every way to read a token at the start of `rest`.
+    fn readings(&self, token: &str, rest: &str) -> Vec<Reading> {
+        match token {
+            "YYYY" => numbers(rest, 4..=4, |found, year| agree(&mut found.year, year)),
+            "YY" => numbers(rest, 2..=2, |found, year| agree(&mut found.short_year, year)),
+            "Q" => numbers(rest, 1..=1, |found, quarter| agree(&mut found.quarter, quarter)),
+            "Qo" => self.ordinals(rest, "Q", 1..5, |found, quarter| agree(&mut found.quarter, quarter)),
+            "M" => numbers(rest, 1..=2, |found, month| agree(&mut found.month, month)),
+            "MM" => numbers(rest, 2..=2, |found, month| agree(&mut found.month, month)),
+            "Mo" => self.ordinals(rest, "M", 1..13, |found, month| agree(&mut found.month, month)),
+            "MMM" => self.names(rest, |language| language.months_short.all().collect(), |found, index| agree(&mut found.month, index + 1)),
+            "MMMM" => self.names(rest, |language| language.months.all().collect(), |found, index| agree(&mut found.month, index + 1)),
+            "D" => numbers(rest, 1..=2, |found, day| agree(&mut found.day, day)),
+            "DD" => numbers(rest, 2..=2, |found, day| agree(&mut found.day, day)),
+            "Do" => self.ordinals(rest, "D", 1..32, |found, day| agree(&mut found.day, day)),
+            "DDD" => numbers(rest, 1..=3, |found, day| agree(&mut found.day_of_year, day)),
+            "DDDD" => numbers(rest, 3..=3, |found, day| agree(&mut found.day_of_year, day)),
+            "DDDo" => self.ordinals(rest, "DDD", 1..367, |found, day| agree(&mut found.day_of_year, day)),
+            "d" => numbers(rest, 1..=1, |found, day| day < 7 && agree(&mut found.weekday, day)),
+            "do" => self.ordinals(rest, "d", 0..7, |found, day| day < 7 && agree(&mut found.weekday, day)),
+            "E" => numbers(rest, 1..=1, |found, day| (1..=7).contains(&day) && agree(&mut found.weekday, day % 7)),
+            "dd" => self.names(rest, |language| indexed(&language.weekdays_min), |found, index| agree(&mut found.weekday, index)),
+            "ddd" => self.names(rest, |language| indexed(&language.weekdays_short), |found, index| agree(&mut found.weekday, index)),
+            "dddd" => self.names(rest, |language| language.weekdays.all().collect(), |found, index| agree(&mut found.weekday, index)),
+            "W" => numbers(rest, 1..=2, |found, week| agree(&mut found.week, week)),
+            "WW" => numbers(rest, 2..=2, |found, week| agree(&mut found.week, week)),
+            "Wo" => self.ordinals(rest, "W", 1..54, |found, week| agree(&mut found.week, week)),
+            "GGGG" => numbers(rest, 4..=4, |found, year| agree(&mut found.week_year, year)),
+            "GG" => numbers(rest, 2..=2, |found, year| agree(&mut found.short_week_year, year)),
+            "w" => numbers(rest, 1..=2, |found, week| agree(&mut found.local_week, week)),
+            "ww" => numbers(rest, 2..=2, |found, week| agree(&mut found.local_week, week)),
+            "wo" => self.ordinals(rest, "w", 1..54, |found, week| agree(&mut found.local_week, week)),
+            "gggg" => numbers(rest, 4..=4, |found, year| agree(&mut found.local_week_year, year)),
+            "gg" => numbers(rest, 2..=2, |found, year| agree(&mut found.short_local_week_year, year)),
+            "e" => numbers(rest, 1..=1, |found, day| {
+                let first = i64::from(found.week_rule.0);
+                day < 7 && agree(&mut found.weekday, (day + first) % 7)
+            }),
+            "H" => numbers(rest, 1..=2, |found, hour| hour < 24 && agree(&mut found.hour, hour)),
+            "HH" => numbers(rest, 2..=2, |found, hour| hour < 24 && agree(&mut found.hour, hour)),
+            "k" => numbers(rest, 1..=2, |found, hour| (1..=24).contains(&hour) && agree(&mut found.hour, hour % 24)),
+            "kk" => numbers(rest, 2..=2, |found, hour| (1..=24).contains(&hour) && agree(&mut found.hour, hour % 24)),
+            "h" => numbers(rest, 1..=2, |found, hour| (1..=12).contains(&hour) && agree(&mut found.hour12, hour)),
+            "hh" => numbers(rest, 2..=2, |found, hour| (1..=12).contains(&hour) && agree(&mut found.hour12, hour)),
+            "A" | "a" => self.halves(rest),
+            "m" => numbers(rest, 1..=2, |found, minute| minute < 60 && agree(&mut found.minute, minute)),
+            "mm" => numbers(rest, 2..=2, |found, minute| minute < 60 && agree(&mut found.minute, minute)),
+            "s" => numbers(rest, 1..=2, |found, second| second < 60 && agree(&mut found.second, second)),
+            "ss" => numbers(rest, 2..=2, |found, second| second < 60 && agree(&mut found.second, second)),
+            fraction if fraction.starts_with('S') => {
+                let length = fraction.len();
+                let digits = rest.get(..length).filter(|text| text.bytes().all(|byte| byte.is_ascii_digit()));
+                digits
+                    .map(|text| {
+                        let millis = format!("{text:0<3}")[..3].parse().unwrap_or(0);
+                        Reading::new(length, move |found| agree(&mut found.millis, millis))
+                    })
+                    .into_iter()
+                    .collect()
+            }
+            "Z" | "ZZ" => offset(rest, token == "Z").into_iter().collect(),
+            "z" => (0..=rest.chars().take_while(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '+' | '-')).count().min(6))
+                .rev()
+                .map(|length| {
+                    let name = rest[..length].to_string();
+                    Reading::new(length, move |found| agree(&mut found.zone, name.clone()))
+                })
+                .collect(),
+            "X" | "x" => {
+                let scale = if token == "X" { 1000 } else { 1 };
+                let sign = usize::from(rest.starts_with('-'));
+                let length = sign + rest[sign..].bytes().take_while(u8::is_ascii_digit).count();
+                (sign + 1..=length.min(16))
+                    .rev()
+                    .filter_map(|length| {
+                        let millis = rest[..length].parse::<i64>().ok()?.checked_mul(scale)?;
+                        Some(Reading::new(length, move |found| agree(&mut found.unix_millis, millis)))
+                    })
+                    .collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
+fn indexed(names: &[String]) -> Vec<(usize, &str)> {
+    names.iter().map(String::as_str).enumerate().collect()
 }
 
 /// A number at the start of `rest`, in every number of digits that is allowed.
@@ -116,127 +296,43 @@ fn numbers(rest: &str, digits: std::ops::RangeInclusive<usize>, say: fn(&mut Fou
         .filter_map(|length| {
             let text = rest.get(..length)?;
             let number: i64 = text.bytes().all(|byte| byte.is_ascii_digit()).then(|| text.parse().ok())??;
-            Some((length, text.to_string(), Box::new(move |found: &mut Found| say(found, number)) as Box<dyn Fn(&mut Found) -> bool>))
+            Some(Reading::new(length, move |found| say(found, number)))
         })
         .collect()
 }
 
-/// Like `numbers`, for a number with an English ordinal, such as 1st.
-fn ordinals(rest: &str, digits: std::ops::RangeInclusive<usize>, say: fn(&mut Found, i64) -> bool) -> Vec<Reading> {
-    numbers(rest, digits, say)
-        .into_iter()
-        .filter_map(|(_, digits, say)| {
-            let proper = ordinal(digits.parse().ok()?);
-            Some((same_text(rest, &proper)?, proper, say))
-        })
-        .collect()
-}
-
-/// Names at the start of `rest`, the longest first. What they say is their place in the list.
-fn names(rest: &str, names: Vec<String>, say: fn(&mut Found, i64) -> bool) -> Vec<Reading> {
-    let mut readings: Vec<Reading> = (0i64..)
-        .zip(names)
-        .filter(|(_, name)| !name.is_empty())
-        .filter_map(|(index, name)| Some((same_text(rest, &name)?, name, Box::new(move |found: &mut Found| say(found, index)) as _)))
-        .collect();
-    readings.sort_by_key(|(length, ..)| std::cmp::Reverse(*length));
-    readings
-}
-
-/// The length of `expected` at the start of `text`, in any mix of upper and lower case.
+/// The length of `expected` at the start of `text`, in any mix of upper and lower case. Accents, and the period of a short
+/// name, can be left out.
 fn same_text(text: &str, expected: &str) -> Option<usize> {
-    let mut characters = text.chars();
-    for character in expected.chars() {
-        if !characters.next()?.to_lowercase().eq(character.to_lowercase()) {
-            return None;
-        }
+    if expected.is_empty() {
+        return None;
     }
-    Some(text.len() - characters.as_str().len())
-}
-
-/// Every way to read a token at the start of `rest`.
-fn readings(token: &str, rest: &str) -> Vec<Reading> {
-    let month_names = |short| (1..=12).map(|month| month_name(&DateTimeParts { month, ..any_moment() }, short)).collect::<Vec<_>>();
-    // 2023-01-01 was a Sunday.
-    let weekday_names = |short| {
-        (1..=7).map(|day| weekday_name(&DateTimeParts { year: 2023, month: 1, day, ..any_moment() }, short)).collect::<Vec<_>>()
+    let simple = |text: &str| -> Vec<char> {
+        text.chars().flat_map(char::to_lowercase).nfd().filter(|ch| !matches!(ch, '\u{300}'..='\u{36f}')).collect()
     };
-    match token {
-        "YYYY" => numbers(rest, 4..=4, |found, year| agree(&mut found.year, year)),
-        "YY" => numbers(rest, 2..=2, |found, year| agree(&mut found.short_year, year)),
-        "Q" => numbers(rest, 1..=1, |found, quarter| agree(&mut found.quarter, quarter)),
-        "Qo" => ordinals(rest, 1..=1, |found, quarter| agree(&mut found.quarter, quarter)),
-        "M" => numbers(rest, 1..=2, |found, month| agree(&mut found.month, month)),
-        "MM" => numbers(rest, 2..=2, |found, month| agree(&mut found.month, month)),
-        "Mo" => ordinals(rest, 1..=2, |found, month| agree(&mut found.month, month)),
-        "MMM" => names(rest, month_names(true), |found, index| agree(&mut found.month, index + 1)),
-        "MMMM" => names(rest, month_names(false), |found, index| agree(&mut found.month, index + 1)),
-        "D" => numbers(rest, 1..=2, |found, day| agree(&mut found.day, day)),
-        "DD" => numbers(rest, 2..=2, |found, day| agree(&mut found.day, day)),
-        "Do" => ordinals(rest, 1..=2, |found, day| agree(&mut found.day, day)),
-        "DDD" => numbers(rest, 1..=3, |found, day| agree(&mut found.day_of_year, day)),
-        "DDDD" => numbers(rest, 3..=3, |found, day| agree(&mut found.day_of_year, day)),
-        "DDDo" => ordinals(rest, 1..=3, |found, day| agree(&mut found.day_of_year, day)),
-        "d" => numbers(rest, 1..=1, |found, day| day < 7 && agree(&mut found.weekday, day)),
-        "do" => ordinals(rest, 1..=1, |found, day| day < 7 && agree(&mut found.weekday, day)),
-        "E" => numbers(rest, 1..=1, |found, day| (1..=7).contains(&day) && agree(&mut found.weekday, day % 7)),
-        "dd" => names(
-            rest,
-            weekday_names(true).iter().map(|name| name.chars().take(2).collect()).collect(),
-            |found, index| agree(&mut found.weekday, index),
-        ),
-        "ddd" => names(rest, weekday_names(true), |found, index| agree(&mut found.weekday, index)),
-        "dddd" => names(rest, weekday_names(false), |found, index| agree(&mut found.weekday, index)),
-        "W" => numbers(rest, 1..=2, |found, week| agree(&mut found.week, week)),
-        "WW" => numbers(rest, 2..=2, |found, week| agree(&mut found.week, week)),
-        "Wo" => ordinals(rest, 1..=2, |found, week| agree(&mut found.week, week)),
-        "GGGG" => numbers(rest, 4..=4, |found, year| agree(&mut found.week_year, year)),
-        "GG" => numbers(rest, 2..=2, |found, year| agree(&mut found.short_week_year, year)),
-        "H" => numbers(rest, 1..=2, |found, hour| hour < 24 && agree(&mut found.hour, hour)),
-        "HH" => numbers(rest, 2..=2, |found, hour| hour < 24 && agree(&mut found.hour, hour)),
-        "k" => numbers(rest, 1..=2, |found, hour| (1..=24).contains(&hour) && agree(&mut found.hour, hour % 24)),
-        "kk" => numbers(rest, 2..=2, |found, hour| (1..=24).contains(&hour) && agree(&mut found.hour, hour % 24)),
-        "h" => numbers(rest, 1..=2, |found, hour| (1..=12).contains(&hour) && agree(&mut found.hour12, hour)),
-        "hh" => numbers(rest, 2..=2, |found, hour| (1..=12).contains(&hour) && agree(&mut found.hour12, hour)),
-        "A" => names(rest, vec!["AM".into(), "PM".into()], |found, index| agree(&mut found.afternoon, index == 1)),
-        "a" => names(rest, vec!["am".into(), "pm".into()], |found, index| agree(&mut found.afternoon, index == 1)),
-        "m" => numbers(rest, 1..=2, |found, minute| minute < 60 && agree(&mut found.minute, minute)),
-        "mm" => numbers(rest, 2..=2, |found, minute| minute < 60 && agree(&mut found.minute, minute)),
-        "s" => numbers(rest, 1..=2, |found, second| second < 60 && agree(&mut found.second, second)),
-        "ss" => numbers(rest, 2..=2, |found, second| second < 60 && agree(&mut found.second, second)),
-        fraction if fraction.starts_with('S') => {
-            let length = fraction.len();
-            let digits = rest.get(..length).filter(|text| text.bytes().all(|byte| byte.is_ascii_digit()));
-            digits
-                .map(|text| {
-                    let millis = format!("{text:0<3}")[..3].parse().unwrap_or(0);
-                    (length, text.to_string(), Box::new(move |found: &mut Found| agree(&mut found.millis, millis)) as _)
-                })
-                .into_iter()
-                .collect()
+    let starts_with = |expected: &str| {
+        let expected = simple(expected);
+        let mut known = 0;
+        let mut ends = text.char_indices().map(|(start, character)| (start + character.len_utf8(), character)).peekable();
+        while known < expected.len() {
+            let (end, character) = ends.next()?;
+            let characters = simple(character.encode_utf8(&mut [0; 4]));
+            if !expected[known..].starts_with(&characters) {
+                return None;
+            }
+            known += characters.len();
+            // An accent that is a character of its own belongs to the letter before it.
+            let is_whole = known == expected.len() && !ends.peek().is_some_and(|(_, next)| matches!(next, '\u{300}'..='\u{36f}'));
+            if is_whole {
+                return Some(end);
+            }
+            if known == expected.len() {
+                return ends.take_while(|(_, next)| matches!(next, '\u{300}'..='\u{36f}')).last().map(|(end, _)| end);
+            }
         }
-        "Z" | "ZZ" => offset(rest, token == "Z").into_iter().collect(),
-        "z" => (0..=rest.chars().take_while(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '+' | '-')).count().min(6))
-            .rev()
-            .map(|length| {
-                let name = rest[..length].to_string();
-                (length, name.clone(), Box::new(move |found: &mut Found| agree(&mut found.zone, name.clone())) as _)
-            })
-            .collect(),
-        "X" | "x" => {
-            let scale = if token == "X" { 1000 } else { 1 };
-            let sign = usize::from(rest.starts_with('-'));
-            let length = sign + rest[sign..].bytes().take_while(u8::is_ascii_digit).count();
-            (sign + 1..=length.min(16))
-                .rev()
-                .filter_map(|length| {
-                    let millis = rest[..length].parse::<i64>().ok()?.checked_mul(scale)?;
-                    Some((length, rest[..length].to_string(), Box::new(move |found: &mut Found| agree(&mut found.unix_millis, millis)) as _))
-                })
-                .collect()
-        }
-        _ => Vec::new(),
-    }
+        None
+    };
+    starts_with(expected).or_else(|| starts_with(expected.strip_suffix('.')?))
 }
 
 /// An offset from UTC, such as +05:30 or +0530.
@@ -254,7 +350,7 @@ fn offset(rest: &str, colon: bool) -> Option<Reading> {
     }
     let (hours, minutes): (i32, i32) = (digits[..2].parse().ok()?, digits[2..].parse().ok()?);
     let offset = sign * (hours * 60 + minutes);
-    Some((length, text.to_string(), Box::new(move |found| hours < 24 && minutes < 60 && agree(&mut found.offset, offset))))
+    Some(Reading::new(length, move |found| hours < 24 && minutes < 60 && agree(&mut found.offset, offset)))
 }
 
 /// Finds the date and time that a text says.
@@ -268,25 +364,22 @@ fn resolve(found: &Found, base: &DateTimeParts) -> Option<DateTimeParts> {
         let mut parts = super::parts_of(&moment);
         parts.millis = millis.rem_euclid(1000) as u32;
         // The other tokens have to say the same.
-        let hour = i64::from(parts.hour);
         let same = |said: Option<i64>, is: u32| said.is_none_or(|said| said == i64::from(is));
         let agrees = found.says((parts.year, parts.month, parts.day))
-            && found.hour_of_day().is_none_or(|(said, exact)| if exact { said == hour } else { said % 12 == hour % 12 })
-            && found.afternoon.is_none_or(|afternoon| afternoon == (hour >= 12))
+            && same(found.hour, parts.hour)
+            && found.hour12.is_none_or(|said| said % 12 == i64::from(parts.hour % 12))
+            && found.in_half(i64::from(parts.hour), i64::from(parts.minute))
             && same(found.minute, parts.minute)
             && same(found.second, parts.second);
         return agrees.then_some(parts);
     }
     let (year, month, day) = if base.has_date { find_date(found, base)? } else { (base.year, base.month, base.day) };
-    let hour = match found.hour_of_day() {
-        Some((hour, _)) if found.afternoon.is_some_and(|afternoon| afternoon != (hour >= 12)) => return None,
-        Some((hour, _)) if found.hour12.is_some_and(|hour12| hour12 % 12 != hour % 12) => return None,
-        Some((hour, _)) => hour as u32,
-        None if found.afternoon.is_some() => if found.afternoon == Some(true) { 12 } else { 0 },
+    let hour = match found.hour_of_day()? {
+        Some(hour) => hour as u32,
         None if !found.has_date() && (found.minute.is_some() || found.second.is_some() || found.millis.is_some()) => base.hour,
         None => 0,
     };
-    let from_base = !found.has_date() && found.hour_of_day().is_none() && found.afternoon.is_none();
+    let from_base = !found.has_date() && found.hour.is_none() && found.hour12.is_none() && found.half.is_none();
     let minute = match found.minute {
         Some(minute) => minute as u32,
         None if from_base && (found.second.is_some() || found.millis.is_some()) => base.minute,
@@ -325,19 +418,37 @@ fn resolve(found: &Found, base: &DateTimeParts) -> Option<DateTimeParts> {
 
 impl Found {
     fn has_date(&self) -> bool {
-        self.month.or(self.quarter).or(self.day).or(self.day_of_year).or(self.weekday).or(self.week).is_some() || self.has_year()
+        let parts = [self.month, self.quarter, self.day, self.day_of_year, self.weekday, self.week, self.local_week];
+        parts.iter().any(Option::is_some) || self.has_year()
     }
 
     fn has_year(&self) -> bool {
-        self.year.or(self.short_year).or(self.week_year).or(self.short_week_year).is_some()
+        self.year.or(self.short_year).is_some() || self.any_week_year().is_some()
     }
 
-    /// The hour from 0 to 23, and whether it is certain. An hour on a 12-hour clock without AM or PM is before noon.
-    fn hour_of_day(&self) -> Option<(i64, bool)> {
-        match (self.hour, self.hour12) {
-            (Some(hour), _) => Some((hour, true)),
-            (None, Some(hour)) => Some((hour % 12 + if self.afternoon == Some(true) { 12 } else { 0 }, self.afternoon.is_some())),
-            (None, None) => None,
+    /// The year that the week belongs to, however it was said.
+    fn any_week_year(&self) -> Option<i64> {
+        let short = self.short_week_year.or(self.short_local_week_year).map(full_year);
+        self.week_year.or(self.local_week_year).or(short)
+    }
+
+    /// Whether a time is in the part of the day that was said.
+    fn in_half(&self, hour: i64, minute: i64) -> bool {
+        self.half.as_ref().is_none_or(|ranges| ranges.iter().any(|range| range.contains(&((hour * 60 + minute) as u32))))
+    }
+
+    /// The hour from 0 to 23, if one was said, and `None` when there is no such hour. An hour on a 12-hour clock without AM or
+    /// PM is before noon.
+    fn hour_of_day(&self) -> Option<Option<i64>> {
+        let minute = self.minute.unwrap_or(0);
+        match (self.hour, self.hour12, &self.half) {
+            (Some(hour), hour12, _) => {
+                (self.in_half(hour, minute) && hour12.is_none_or(|hour12| hour12 % 12 == hour % 12)).then_some(Some(hour))
+            }
+            (None, Some(hour), _) => [hour % 12, hour % 12 + 12].into_iter().find(|hour| self.in_half(*hour, minute)).map(Some),
+            // The first whole hour of that part of the day.
+            (None, None, Some(ranges)) => Some(ranges.first().map(|range| i64::from(range.start.div_ceil(60)))),
+            (None, None, None) => Some(None),
         }
     }
 
@@ -345,6 +456,7 @@ impl Found {
     fn says(&self, (year, month, day): (i32, u32, u32)) -> bool {
         let same = |said: Option<i64>, is: &dyn Fn() -> i64| said.is_none_or(|said| said == is());
         let week = || iso_week(year, month, day);
+        let local_week = || local_week(year, month, day, self.week_rule);
         same(self.year, &|| year.into())
             && same(self.short_year.map(full_year), &|| year.into())
             && same(self.quarter, &|| i64::from((month - 1) / 3 + 1))
@@ -355,6 +467,9 @@ impl Found {
             && same(self.week, &|| week().0.into())
             && same(self.week_year, &|| week().1.into())
             && same(self.short_week_year.map(full_year), &|| week().1.into())
+            && same(self.local_week, &|| local_week().0.into())
+            && same(self.local_week_year, &|| local_week().1.into())
+            && same(self.short_local_week_year.map(full_year), &|| local_week().1.into())
     }
 }
 
@@ -370,12 +485,12 @@ fn find_date(found: &Found, base: &DateTimeParts) -> Option<(i32, u32, u32)> {
     }
     let days = |year: i32, month: u32| (1..=days_in_month(year, month)).map(move |day| (year, month, day));
     let fits = |date: &(i32, u32, u32)| found.says(*date);
-    if found.has_year() || found.week.or(found.month).or(found.quarter).or(found.day_of_year).is_some() {
+    if found.has_year() || found.week.or(found.local_week).or(found.month).or(found.quarter).or(found.day_of_year).is_some() {
         // A week can belong to the year before or after the one that its days are in.
         let years: Vec<i32> = match found.year.or(found.short_year.map(full_year)) {
             Some(year) => vec![year as i32],
             None => {
-                let near = found.week_year.or(found.short_week_year.map(full_year)).map_or(base.year, |year| year as i32);
+                let near = found.any_week_year().map_or(base.year, |year| year as i32);
                 // Any date falls on every weekday, and February 29 exists, within this many years.
                 nearest(40).map(|offset| near + offset).collect()
             }
@@ -401,56 +516,9 @@ fn nearest(limit: i32) -> impl Iterator<Item = i32> {
     std::iter::once(0).chain((1..=limit).flat_map(|offset| [offset, -offset]))
 }
 
-fn any_moment() -> DateTimeParts {
-    super::example_moment()
-}
-
-/// The tokens that the locale's own format for `L`, `LT` or `LTS` consists of, found by looking at what it writes.
-fn locale_pieces(token: &str) -> Option<Vec<Piece>> {
-    let written = |parts: &DateTimeParts| match token {
-        "L" => locale_text(parts, "%x"),
-        "LT" => locale_text(parts, "%X").map(|text| without_seconds(&text)),
-        _ => locale_text(parts, "%X"),
-    };
-    // Every number in these is different, and has one digit where it can.
-    let sample = DateTimeParts { year: 2033, month: 4, day: 5, hour: 15, minute: 7, second: 9, ..any_moment() };
-    let others = [
-        DateTimeParts { year: 2044, month: 11, day: 22, hour: 0, minute: 48, second: 36, ..any_moment() },
-        DateTimeParts { year: 2009, month: 8, day: 31, hour: 12, minute: 0, second: 58, ..any_moment() },
-    ];
-    let tokens: &[&str] = if token == "L" {
-        &["YYYY", "YY", "MMMM", "MMM", "dddd", "ddd", "MM", "DD", "M", "D"]
-    } else {
-        &["HH", "hh", "mm", "ss", "A", "a", "h"]
-    };
-    let text = written(&sample)?;
-    let mut rest = text.as_str();
-    let mut pattern = String::new();
-    while let Some(character) = rest.chars().next() {
-        let token = tokens.iter().find_map(|token| {
-            let text = super::render_token(token, &sample)?;
-            (!text.is_empty()).then(|| rest.strip_prefix(text.as_str()))?.map(|rest| (*token, rest))
-        });
-        match token {
-            Some((token, after)) => {
-                pattern.push_str(token);
-                rest = after;
-            }
-            None => {
-                pattern.push_str(&if character.is_alphabetic() { format!("[{character}]") } else { character.to_string() });
-                rest = &rest[character.len_utf8()..];
-            }
-        }
-    }
-    let mut pieces = Vec::new();
-    compile(&pattern, &mut pieces).ok()?;
-    let found = MomentPattern { pieces };
-    others.iter().all(|parts| found.format(parts) == written(parts)).then_some(found.pieces)
-}
-
 /// The current moment, to read with. Without a date it is only a time of day.
 pub(crate) fn now(has_date: bool, has_time: bool) -> DateTimeParts {
-    let now = now_parts().unwrap_or_else(any_moment);
+    let now = now_parts().unwrap_or_else(super::example_moment);
     DateTimeParts { has_date, has_time, ..now }
 }
 
@@ -463,7 +531,7 @@ mod tests {
     }
 
     fn read(pattern: &str, text: &str) -> Result<String, ReadError> {
-        let (parts, _) = MomentPattern::parse(pattern).unwrap().read(text, &at("2026-12-29 13:45:06"))?;
+        let (parts, _) = MomentPattern::parse(pattern).unwrap().read(text, &at("2026-12-29 13:45:06"), english())?;
         Ok(MomentPattern::parse("YYYY-MM-DD HH:mm:ss.SSS").unwrap().format(&parts).unwrap())
     }
 
@@ -476,14 +544,15 @@ mod tests {
             "YYYY DDDD", "DDDo YYYY", "[Q]Q YYYY", "Qo YYYY", "Mo YYYY", "dddd", "ddd", "dd", "d", "do", "E", "MMM", "MMMM", "D", "Do", "W", "Wo",
             "GG WW", "YYYYMMDDHHmmss", "L LTS", "L LT", "LL", "LLL", "LLLL", "X", "x", "YYYY-MM-DD[T]HH:mm:ssZ", "YYYY-MM-DD HH:mm ZZ z",
             "HH:mm:ss.S", "ss.SSSSSS", "H", "k", "h A", "h:mm", "a", "D MMM", "ddd D MMM", "dddd D",
+            "gggg-ww-e", "gg w", "wo gggg", "l LT", "ll", "lll", "llll",
         ];
         for moment in moments {
             for pattern in patterns {
                 let compiled = MomentPattern::parse(pattern).unwrap();
-                let text = compiled.format(&at(moment)).unwrap();
+                let text = compiled.format_in(&at(moment), Some(english())).unwrap();
                 let (parts, spelled) =
-                    compiled.read(&text, &at("2026-12-29 13:45:06")).unwrap_or_else(|error| panic!("{pattern}: {text}: {error:?}"));
-                assert_eq!(compiled.format(&parts).unwrap(), text, "{pattern}");
+                    compiled.read(&text, &at("2026-12-29 13:45:06"), english()).unwrap_or_else(|error| panic!("{pattern}: {text}: {error:?}"));
+                assert_eq!(compiled.format_in(&parts, Some(english())).unwrap(), text, "{pattern}");
                 assert_eq!(spelled, text, "{pattern}");
             }
         }
@@ -526,10 +595,49 @@ mod tests {
         }
     }
 
+    /// What each language writes for a date and time is read back as the same.
+    #[test]
+    fn every_language_is_read_back() {
+        let base = at("2026-12-29 13:45:06");
+        for language in super::super::super::languages::all() {
+            for pattern in ["dddd, D MMMM YYYY h:mm A", "ddd MMM Do YYYY h:mm:ss a", "LLLL", "llll", "L LTS", "MMMM", "w gggg e", "DDDo Wo Qo YYYY", "dd DD-MMM-YYYY"] {
+                let pattern = MomentPattern::parse(pattern).unwrap();
+                for moment in ["2024-02-29 00:05:00", "2026-05-03 11:31:00", "2026-08-18 12:00:00", "2025-09-10 15:59:00", "2026-03-27 20:20:00"] {
+                    let text = pattern.format_in(&at(moment), Some(language)).unwrap();
+                    let (parts, spelled) = pattern
+                        .read(&text, &base, language)
+                        .unwrap_or_else(|error| panic!("{} {}: {text}: {error:?}", language.code, pattern.text()));
+                    assert_eq!(spelled, text, "{}", language.code);
+                    assert_eq!(pattern.format_in(&parts, Some(language)).unwrap(), text, "{}", language.code);
+                }
+            }
+        }
+    }
+
+    /// The query gets the language of the pattern, whatever language is typed.
+    #[test]
+    fn names_can_be_typed_in_english_and_without_accents() {
+        let language = |code| super::super::super::languages::find(code).unwrap();
+        for (code, pattern, typed, spelled) in [
+            ("de", "D MMMM YYYY", "5 March 2026", "5 März 2026"),
+            ("de", "D MMMM YYYY", "5 marz 2026", "5 März 2026"),
+            ("de", "D MMMM YYYY", "5 MA\u{308}RZ 2026", "5 März 2026"),
+            ("de", "MMM", "jan", "Jan."),
+            ("fr", "dddd D MMMM", "Tuesday 1 december", "mardi 1 décembre"),
+            ("ru", "D MMMM", "5 март", "5 марта"),
+            ("de", "Do MMM", "5th mar", "5. März"),
+            ("zh-CN", "A h:mm", "PM 3:20", "下午 3:20"),
+        ] {
+            let pattern = MomentPattern::parse(pattern).unwrap();
+            assert_eq!(pattern.read(typed, &at("2026-12-29 13:45:06"), language(code)).map(|read| read.1).as_deref(), Ok(spelled), "{code} {typed}");
+        }
+        assert!(MomentPattern::parse("MMMM").unwrap().read("Mrz", &now(true, true), language("de")).is_err());
+    }
+
     #[test]
     fn names_are_spelled_as_the_pattern_writes_them() {
         let pattern = MomentPattern::parse("MMMM Do, h:mm A").unwrap();
-        let (_, spelled) = pattern.read("january 5TH, 3:20 pm", &now(true, true)).unwrap();
+        let (_, spelled) = pattern.read("january 5TH, 3:20 pm", &now(true, true), english()).unwrap();
         assert_eq!(spelled, "January 5th, 3:20 PM");
     }
 }

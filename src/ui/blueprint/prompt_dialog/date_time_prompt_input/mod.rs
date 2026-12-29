@@ -10,7 +10,7 @@ use std::rc::Rc;
 use relm4::gtk::{self, TemplateChild, glib, prelude::*, subclass::prelude::*};
 
 use crate::formatting::moment::DateTimeParts;
-use crate::prompt_format::{PromptFormat, PromptFormatKind, current, date_with_time, default_date};
+use crate::prompt_format::{PromptFormat, current, date_with_time, default_date, default_time};
 use crate::state::PromptDateTimeConfig;
 use crate::ui::date_picker;
 
@@ -32,6 +32,8 @@ pub(crate) mod imp {
         pub prompt_value_entry: TemplateChild<gtk::Entry>,
         #[template_child]
         pub date_time_popover_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub prompt_hint_label: TemplateChild<gtk::Label>,
         #[template_child]
         pub prompt_error_label: TemplateChild<gtk::Label>,
     }
@@ -89,7 +91,7 @@ impl AkhDateTimePromptInput {
         let content = AkhDateTimePromptInputContent::new();
         let input = Self {
             content,
-            format: PromptFormat::new(PromptFormatKind::DateTime, &config.date_time_format),
+            format: config.format(),
             last: Rc::default(),
             value_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
             validity_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
@@ -121,7 +123,7 @@ impl AkhDateTimePromptInput {
         let content = AkhDateTimePromptInputContent::new();
         let input = Self {
             content,
-            format: PromptFormat::new(PromptFormatKind::DateTime, &config.date_time_format),
+            format: config.format(),
             last: Rc::default(),
             value_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
             validity_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
@@ -267,6 +269,9 @@ impl AkhDateTimePromptInput {
         let message = self.validation_message();
         imp.prompt_error_label.set_visible(message.is_some());
         imp.prompt_error_label.set_text(message.as_deref().unwrap_or(""));
+        let hint = self.format.as_ref().ok().and_then(|format| super::format_hint(format, &self.raw_value()));
+        imp.prompt_hint_label.set_visible(hint.is_some());
+        imp.prompt_hint_label.set_text(hint.as_deref().unwrap_or(""));
         imp.date_time_popover_button.set_sensitive(self.format.is_ok());
         self.emit_value_changed();
         self.emit_validity_changed();
@@ -367,7 +372,7 @@ impl AkhDateTimePromptInput {
 }
 
 /// What a new prompt starts with.
-struct Default {
+struct InitialValue {
     /// The text of the box, when there is a default for both the date and the time.
     text: Option<String>,
     /// Where the picker starts, when there is a default for either.
@@ -375,17 +380,17 @@ struct Default {
 }
 
 /// Works out the default of a prompt.
-fn default_date_time(config: &PromptDateTimeConfig) -> Default {
-    let Ok(format) = PromptFormat::new(PromptFormatKind::DateTime, &config.date_time_format) else {
-        return Default { text: None, start: None };
+fn default_date_time(config: &PromptDateTimeConfig) -> InitialValue {
+    let Ok(format) = config.format() else {
+        return InitialValue { text: None, start: None };
     };
     let (date_format, time_format) = format.date_and_time();
-    let typed = |format: &PromptFormat, text: &Option<String>| Some(format.read(text.as_deref()?).ok()?.0);
-    let date = default_date(&config.date_default_kind, &current()).or_else(|| typed(&date_format, &config.default_date));
-    let time = typed(&time_format, &config.default_time);
+    let typed = |format: &PromptFormat, text: &Option<String>| Some(format.read_default(text.as_deref()?).ok()?.0);
+    let date = default_date(config.date_default_kind, &current()).or_else(|| typed(&date_format, &config.default_date));
+    let time = default_time(config.time_default_kind, &current()).or_else(|| typed(&time_format, &config.default_time));
     let start = (date.is_some() || time.is_some())
         .then(|| date_with_time(date.as_ref().unwrap_or(&current()), time.as_ref().unwrap_or(&current())));
-    Default { text: start.as_ref().filter(|_| date.is_some() && time.is_some()).map(|start| format.write(start)), start }
+    InitialValue { text: start.as_ref().filter(|_| date.is_some() && time.is_some()).map(|start| format.write(start)), start }
 }
 
 #[cfg(test)]
@@ -394,6 +399,7 @@ mod tests {
     use std::rc::Rc;
 
     use super::*;
+    use crate::prompt_format::PromptFormatKind;
     use crate::state::PromptDateDefaultKind;
 
     /// The picker opens on the default at first, then on what was in the box last, and Apply keeps the part that was
@@ -406,6 +412,7 @@ mod tests {
             default_date: None,
             default_time: default_time.map(String::from),
             date_time_format: String::from("YYYY-MM-DD HH:mm"),
+            ..PromptDateTimeConfig::default()
         };
         let day = |offset: i32| glib::DateTime::now_local().unwrap().add_days(offset).unwrap().format("%Y-%m-%d").unwrap().to_string();
         let window = gtk::Window::new();
@@ -443,7 +450,7 @@ mod tests {
         assert_eq!(date_only.raw_value(), "");
         let (date, time, _) = open(&date_only);
         assert_eq!(date, day(1));
-        assert!(PromptFormat::new(PromptFormatKind::Time, "HH:mm").unwrap().read(&time.text()).is_ok(), "the current time");
+        assert!(PromptFormat::new(PromptFormatKind::Time, "HH:mm", None).unwrap().read(&time.text()).is_ok(), "the current time");
         let blank = AkhDateTimePromptInput::from_config(&config(PromptDateDefaultKind::TypeIn, None), None);
         assert_eq!(open(&blank).0, day(0));
         window.destroy();
@@ -458,6 +465,7 @@ mod tests {
             default_date: Some("January 5th".into()),
             default_time: Some("3:20 pm".into()),
             date_time_format: "h:mm A [on] MMMM Do".into(),
+            ..PromptDateTimeConfig::default()
         };
         let widget = AkhDateTimePromptInput::from_config(&config, None);
         assert_eq!(widget.raw_value(), "3:20 PM on January 5th");
@@ -492,6 +500,7 @@ mod tests {
                 default_date: Some(String::from("2026-06-27")),
                 default_time: Some(String::from("13:45:30")),
                 date_time_format: String::from("YYYY-MM-DD HH:mm:ss"),
+                ..PromptDateTimeConfig::default()
             },
             None,
         );
@@ -516,6 +525,7 @@ mod tests {
                 default_date: None,
                 default_time: None,
                 date_time_format: String::from("YYYY-MM-DD HH:mm:ss"),
+                ..PromptDateTimeConfig::default()
             },
             Some("2026-06-27 13:45:30"),
         );
@@ -566,6 +576,7 @@ mod tests {
                 default_date: None,
                 default_time: None,
                 date_time_format: String::from("YYYY-MM-DD HH:mm:ss"),
+                ..PromptDateTimeConfig::default()
             },
             Some("2026-06-27 13:45:30"),
         );
@@ -588,6 +599,7 @@ mod tests {
                 default_date: None,
                 default_time: None,
                 date_time_format: String::from("YYYY-MM-DD HH:mm:ss"),
+                ..PromptDateTimeConfig::default()
             },
             Some("2026-06-27T13:45:30"), // Wrong separator (T instead of space)
         );
@@ -631,6 +643,7 @@ mod tests {
                 default_date: None,
                 default_time: None,
                 date_time_format: String::from("YYYY-MM-DD HH:mm:ss"),
+                ..PromptDateTimeConfig::default()
             },
             Some("2026-02-30 13:45:30"), // Invalid date (Feb 30)
         );
@@ -669,6 +682,7 @@ mod tests {
                 default_date: None,
                 default_time: None,
                 date_time_format: String::from("YYYY-MM-DD HH:mm:ss"),
+                ..PromptDateTimeConfig::default()
             },
             Some("2026-06-27 25:45:30"), // Invalid time (hour 25)
         );
@@ -707,6 +721,7 @@ mod tests {
                 default_date: None,
                 default_time: None,
                 date_time_format: String::from("YYYY-MM-DD HH:mm:ss"),
+                ..PromptDateTimeConfig::default()
             },
             Some("2026-06-27 13:45:30"),
         );

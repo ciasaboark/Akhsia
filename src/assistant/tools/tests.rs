@@ -341,6 +341,17 @@ fn prompts_are_checked_before_they_are_saved() {
     assert!(changes::revert(&mut bench.app, &changes[0]).unwrap_err().contains("still uses"));
 }
 
+/// The assistant writes formats with the tokens that are used now, not with those of old reports.
+#[test]
+fn the_formats_of_prompts_are_taken_as_they_are() {
+    let mut bench = Bench::new();
+    let data_type = json!({"kind": "date_time", "date_time_format": "D MMMM YYYY, h:mm A", "language": "de"});
+    let prompt = json!({"variable_name": "since", "prompt_message": "Since?", "data_type": data_type});
+    changed(bench.approved("create_prompt", json!({"report_id": 1, "prompt": prompt})));
+    let crate::state::PromptDataType::DateTime(config) = &bench.app.state.loaded_reports[0].report.prompts[0].data_type else { panic!() };
+    assert_eq!((config.date_time_format.as_str(), config.language.as_deref()), ("D MMMM YYYY, h:mm A", Some("de")));
+}
+
 #[test]
 fn a_report_is_created_unsaved_and_unrun_and_can_be_taken_back() {
     let mut bench = Bench::new();

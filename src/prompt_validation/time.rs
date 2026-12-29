@@ -1,12 +1,12 @@
-use crate::prompt_format::{PromptFormat, PromptFormatKind};
 use crate::state::PromptTimeConfig;
 
 use super::{PromptValidationIssue, issue, typed_default_issue};
 
 /// Validates time prompt configuration.
 pub(super) fn validate(config: &PromptTimeConfig) -> Vec<PromptValidationIssue> {
-    match PromptFormat::new(PromptFormatKind::Time, &config.time_format) {
+    match config.format() {
         Err(error) => vec![issue(error)],
+        Ok(_) if !config.default_kind.uses_typed_value() => Vec::new(),
         Ok(format) => typed_default_issue(&format, config.default_value.as_deref()).into_iter().collect(),
     }
 }
@@ -23,7 +23,7 @@ mod tests {
             (Some("25:00"), "HH:mm", 1),
             (None, "YYYY", 1),
         ] {
-            let config = PromptTimeConfig { default_value: default.map(String::from), time_format: format.into() };
+            let config = PromptTimeConfig { default_value: default.map(String::from), time_format: format.into(), ..PromptTimeConfig::default() };
             assert_eq!(validate(&config).len(), issues, "{default:?} {format}");
         }
     }

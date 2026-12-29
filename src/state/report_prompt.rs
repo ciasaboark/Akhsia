@@ -68,7 +68,7 @@ impl SavedTokens {
 }
 
 /// Stores how the first shown value for a date prompt should be produced.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum PromptDateDefaultKind {
     /// User typed a literal date value or left the default blank.
@@ -87,8 +87,12 @@ pub(crate) enum PromptDateDefaultKind {
 }
 
 impl PromptDateDefaultKind {
+    /// Every kind, in the order that they are offered.
+    pub(crate) const ALL: [Self; 6] =
+        [Self::TypeIn, Self::Today, Self::Tomorrow, Self::Yesterday, Self::BeginningOfWeek, Self::EndOfWeek];
+
     /// Returns the user-facing label for the date default kind.
-    pub(crate) fn label(&self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Self::TypeIn => "Type In",
             Self::Today => "Today",
@@ -99,33 +103,51 @@ impl PromptDateDefaultKind {
         }
     }
 
-    /// Returns the stable combo-box identifier for the date default kind.
-    pub(crate) fn id(&self) -> &'static str {
-        match self {
-            Self::TypeIn => "type_in",
-            Self::Today => "today",
-            Self::Tomorrow => "tomorrow",
-            Self::Yesterday => "yesterday",
-            Self::BeginningOfWeek => "beginning_of_week",
-            Self::EndOfWeek => "end_of_week",
-        }
-    }
-
-    /// Converts a stable combo-box identifier back into a date default kind.
-    pub(crate) fn from_id(id: &str) -> Self {
-        match id {
-            "today" => Self::Today,
-            "tomorrow" => Self::Tomorrow,
-            "yesterday" => Self::Yesterday,
-            "beginning_of_week" => Self::BeginningOfWeek,
-            "end_of_week" => Self::EndOfWeek,
-            _ => Self::TypeIn,
-        }
-    }
-
     /// Returns whether this kind uses a literal user-entered date field.
-    pub(crate) fn uses_typed_value(&self) -> bool {
+    pub(crate) fn uses_typed_value(self) -> bool {
         matches!(self, Self::TypeIn)
+    }
+}
+
+/// Stores how the first shown time of a time or date-time prompt should be produced.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PromptTimeDefaultKind {
+    /// User typed a literal time value or left the default blank.
+    #[default]
+    TypeIn,
+    /// Midnight.
+    StartOfDay,
+    /// 12:00.
+    Noon,
+    /// The last moment before midnight.
+    EndOfDay,
+    /// The time at which the prompt is shown.
+    CurrentTime,
+    /// The current time without its minutes and seconds.
+    StartOfHour,
+}
+
+impl PromptTimeDefaultKind {
+    /// Every kind, in the order that they are offered.
+    pub(crate) const ALL: [Self; 6] =
+        [Self::TypeIn, Self::StartOfDay, Self::Noon, Self::EndOfDay, Self::CurrentTime, Self::StartOfHour];
+
+    /// Returns the user-facing label for the time default kind.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::TypeIn => "Type In",
+            Self::StartOfDay => "Start of Day",
+            Self::Noon => "Noon",
+            Self::EndOfDay => "End of Day",
+            Self::CurrentTime => "Current Time",
+            Self::StartOfHour => "Start of Current Hour",
+        }
+    }
+
+    /// Returns whether this kind uses a literal user-entered time field.
+    pub(crate) fn uses_typed_value(self) -> bool {
+        self == Self::TypeIn
     }
 }
 
@@ -139,6 +161,8 @@ pub(crate) struct PromptDateConfig {
     pub(crate) default_value: Option<String>,
     /// Date format in Moment.js tokens, such as `YYYY-MM-DD`.
     pub(crate) date_format: String,
+    /// The code of the language of names, such as `de`. `None` is the language of the computer that the report is used on.
+    pub(crate) language: Option<String>,
 }
 
 /// How a [`PromptDateConfig`] is saved.
@@ -150,22 +174,24 @@ struct SavedDateConfig {
     default_value: Option<String>,
     #[serde(default = "default_date_format")]
     date_format: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    language: Option<String>,
     #[serde(default)]
     tokens: SavedTokens,
 }
 
 impl From<SavedDateConfig> for PromptDateConfig {
     fn from(saved: SavedDateConfig) -> Self {
-        let SavedDateConfig { default_kind, default_value, date_format, tokens } = saved;
+        let SavedDateConfig { default_kind, default_value, date_format, language, tokens } = saved;
         let date_format = tokens.current(PromptFormatKind::Date, date_format);
-        Self { default_kind, default_value, date_format }
+        Self { default_kind, default_value, date_format, language }
     }
 }
 
 impl From<PromptDateConfig> for SavedDateConfig {
     fn from(config: PromptDateConfig) -> Self {
-        let PromptDateConfig { default_kind, default_value, date_format } = config;
-        Self { default_kind, default_value, date_format, tokens: SavedTokens::Moment }
+        let PromptDateConfig { default_kind, default_value, date_format, language } = config;
+        Self { default_kind, default_value, date_format, language, tokens: SavedTokens::Moment }
     }
 }
 
@@ -176,6 +202,7 @@ impl Default for PromptDateConfig {
             default_kind: PromptDateDefaultKind::TypeIn,
             default_value: None,
             date_format: default_date_format(),
+            language: None,
         }
     }
 }
@@ -189,35 +216,43 @@ fn default_date_format() -> String {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "SavedTimeConfig", into = "SavedTimeConfig")]
 pub(crate) struct PromptTimeConfig {
-    /// Optional typed default value inserted when the prompt is first shown.
+    /// Whether the default time is typed directly or a standard one.
+    pub(crate) default_kind: PromptTimeDefaultKind,
+    /// Optional typed default value used when `default_kind` is `TypeIn`.
     pub(crate) default_value: Option<String>,
     /// Time format in Moment.js tokens, such as `HH:mm:ss`.
     pub(crate) time_format: String,
+    /// The code of the language of names, such as `de`. `None` is the language of the computer that the report is used on.
+    pub(crate) language: Option<String>,
 }
 
 /// How a [`PromptTimeConfig`] is saved.
 #[derive(Clone, Serialize, Deserialize)]
 struct SavedTimeConfig {
+    #[serde(default)]
+    default_kind: PromptTimeDefaultKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     default_value: Option<String>,
     #[serde(default = "default_time_format")]
     time_format: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    language: Option<String>,
     #[serde(default)]
     tokens: SavedTokens,
 }
 
 impl From<SavedTimeConfig> for PromptTimeConfig {
     fn from(saved: SavedTimeConfig) -> Self {
-        let SavedTimeConfig { default_value, time_format, tokens } = saved;
+        let SavedTimeConfig { default_kind, default_value, time_format, language, tokens } = saved;
         let time_format = tokens.current(PromptFormatKind::Time, time_format);
-        Self { default_value, time_format }
+        Self { default_kind, default_value, time_format, language }
     }
 }
 
 impl From<PromptTimeConfig> for SavedTimeConfig {
     fn from(config: PromptTimeConfig) -> Self {
-        let PromptTimeConfig { default_value, time_format } = config;
-        Self { default_value, time_format, tokens: SavedTokens::Moment }
+        let PromptTimeConfig { default_kind, default_value, time_format, language } = config;
+        Self { default_kind, default_value, time_format, language, tokens: SavedTokens::Moment }
     }
 }
 
@@ -225,8 +260,10 @@ impl Default for PromptTimeConfig {
     /// Creates a time prompt using a 24-hour default format.
     fn default() -> Self {
         Self {
+            default_kind: PromptTimeDefaultKind::TypeIn,
             default_value: None,
             time_format: default_time_format(),
+            language: None,
         }
     }
 }
@@ -244,10 +281,14 @@ pub(crate) struct PromptDateTimeConfig {
     pub(crate) date_default_kind: PromptDateDefaultKind,
     /// Optional typed default date used when `date_default_kind` is `TypeIn`.
     pub(crate) default_date: Option<String>,
-    /// Optional typed default time. Blank means the user must supply a value later.
+    /// Whether the default time is typed directly or a standard one.
+    pub(crate) time_default_kind: PromptTimeDefaultKind,
+    /// Optional typed default time used when `time_default_kind` is `TypeIn`. Blank means the user must supply a value later.
     pub(crate) default_time: Option<String>,
     /// Date and time format in Moment.js tokens.
     pub(crate) date_time_format: String,
+    /// The code of the language of names, such as `de`. `None` is the language of the computer that the report is used on.
+    pub(crate) language: Option<String>,
 }
 
 /// How a [`PromptDateTimeConfig`] is saved.
@@ -257,26 +298,30 @@ struct SavedDateTimeConfig {
     date_default_kind: PromptDateDefaultKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     default_date: Option<String>,
+    #[serde(default)]
+    time_default_kind: PromptTimeDefaultKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     default_time: Option<String>,
     #[serde(default = "default_date_time_format")]
     date_time_format: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    language: Option<String>,
     #[serde(default)]
     tokens: SavedTokens,
 }
 
 impl From<SavedDateTimeConfig> for PromptDateTimeConfig {
     fn from(saved: SavedDateTimeConfig) -> Self {
-        let SavedDateTimeConfig { date_default_kind, default_date, default_time, date_time_format, tokens } = saved;
+        let SavedDateTimeConfig { date_default_kind, default_date, time_default_kind, default_time, date_time_format, language, tokens } = saved;
         let date_time_format = tokens.current(PromptFormatKind::DateTime, date_time_format);
-        Self { date_default_kind, default_date, default_time, date_time_format }
+        Self { date_default_kind, default_date, time_default_kind, default_time, date_time_format, language }
     }
 }
 
 impl From<PromptDateTimeConfig> for SavedDateTimeConfig {
     fn from(config: PromptDateTimeConfig) -> Self {
-        let PromptDateTimeConfig { date_default_kind, default_date, default_time, date_time_format } = config;
-        Self { date_default_kind, default_date, default_time, date_time_format, tokens: SavedTokens::Moment }
+        let PromptDateTimeConfig { date_default_kind, default_date, time_default_kind, default_time, date_time_format, language } = config;
+        Self { date_default_kind, default_date, time_default_kind, default_time, date_time_format, language, tokens: SavedTokens::Moment }
     }
 }
 
@@ -286,8 +331,10 @@ impl Default for PromptDateTimeConfig {
         Self {
             date_default_kind: PromptDateDefaultKind::TypeIn,
             default_date: None,
+            time_default_kind: PromptTimeDefaultKind::TypeIn,
             default_time: None,
             date_time_format: default_date_time_format(),
+            language: None,
         }
     }
 }
@@ -345,7 +392,7 @@ mod tests {
             r#"{"kind":"date_time","default_time":"03:20 pm","date_time_format":"YYYY-MM-DDThh:mm a"}"#,
             r#"{"kind":"time"}"#,
         ];
-        let new = ["h:mm A", "D[ de ]M[ de ]YYYY", "YYYY-MM-DD[T]hh:mm a", "HH:mm:ss"];
+        let new = ["h:mm A", "D [de] M [de] YYYY", "YYYY-MM-DD[T]hh:mm a", "HH:mm:ss"];
         for (old, new) in old.into_iter().zip(new) {
             let read: PromptDataType = serde_json::from_str(old).unwrap();
             let format = match &read {
@@ -361,5 +408,21 @@ mod tests {
         // In the new tokens this is am or pm twice.
         let new: PromptTimeConfig = serde_json::from_str(r#"{"time_format":"h aa","tokens":"moment"}"#).unwrap();
         assert_eq!(new.time_format, "h aa");
+    }
+
+    /// Without a language, the names are those of the computer that the report is used on, as they always were.
+    #[test]
+    fn older_prompts_have_no_language_and_a_typed_time() {
+        for tokens in ["", r#","tokens":"moment""#] {
+            let date: PromptDateConfig = serde_json::from_str(&format!(r#"{{"date_format":"MMMM"{tokens}}}"#)).unwrap();
+            assert_eq!(date.language, None);
+            let time: PromptTimeConfig = serde_json::from_str(&format!(r#"{{"time_format":"h:mm"{tokens}}}"#)).unwrap();
+            assert_eq!((time.language, time.default_kind), (None, PromptTimeDefaultKind::TypeIn));
+            let both: PromptDateTimeConfig = serde_json::from_str(&format!(r#"{{"default_time":"09:00:00"{tokens}}}"#)).unwrap();
+            assert_eq!((both.language, both.time_default_kind), (None, PromptTimeDefaultKind::TypeIn));
+        }
+        let german = PromptDateConfig { language: Some("de".into()), ..PromptDateConfig::default() };
+        let saved = serde_json::to_string(&german).unwrap();
+        assert_eq!(serde_json::from_str::<PromptDateConfig>(&saved).unwrap(), german);
     }
 }

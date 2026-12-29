@@ -78,7 +78,7 @@ struct AssetCredit {
     license_text: &'static str,
 }
 
-const ASSET_CREDITS: [AssetCredit; 3] = [
+const ASSET_CREDITS: [AssetCredit; 4] = [
     AssetCredit {
         name: "Icon sparkles-2, Tabler Icons",
         file: "ai-sparkles-symbolic.svg",
@@ -96,6 +96,12 @@ const ASSET_CREDITS: [AssetCredit; 3] = [
         file: "src/sql_dialects",
         source: "https://github.com/sql-formatter-org/sql-formatter",
         license_text: include_str!("../sql_dialects/LICENSE-sql-formatter"),
+    },
+    AssetCredit {
+        name: "Names of months and weekdays, Moment.js",
+        file: "src/formatting/languages/languages.json",
+        source: "https://github.com/moment/moment",
+        license_text: include_str!("../formatting/languages/LICENSE-moment"),
     },
 ];
 

@@ -10,7 +10,7 @@ use std::rc::Rc;
 use relm4::gtk::{self, TemplateChild, glib, prelude::*, subclass::prelude::*};
 
 use crate::formatting::moment::DateTimeParts;
-use crate::prompt_format::{PromptFormat, PromptFormatKind};
+use crate::prompt_format::{PromptFormat, current, default_time};
 use crate::state::PromptTimeConfig;
 use crate::ui::date_picker;
 
@@ -30,6 +30,8 @@ pub(crate) mod imp {
         pub prompt_value_entry: TemplateChild<gtk::Entry>,
         #[template_child]
         pub time_popover_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub prompt_hint_label: TemplateChild<gtk::Label>,
         #[template_child]
         pub prompt_error_label: TemplateChild<gtk::Label>,
     }
@@ -87,7 +89,7 @@ impl AkhTimePromptInput {
         let content = AkhTimePromptInputContent::new();
         let input = Self {
             content,
-            format: PromptFormat::new(PromptFormatKind::Time, &config.time_format),
+            format: config.format(),
             last: Rc::default(),
             value_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
             validity_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
@@ -96,9 +98,7 @@ impl AkhTimePromptInput {
         input.set_text(
             current_value
                 .map(str::to_string)
-                .or_else(|| {
-                    optional_trimmed_text(config.default_value.as_deref().unwrap_or_default())
-                })
+                .or_else(|| default_initial_value(config))
                 .unwrap_or_default()
                 .as_str(),
         );
@@ -118,7 +118,7 @@ impl AkhTimePromptInput {
         let content = AkhTimePromptInputContent::new();
         let input = Self {
             content,
-            format: PromptFormat::new(PromptFormatKind::Time, &config.time_format),
+            format: config.format(),
             last: Rc::default(),
             value_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
             validity_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
@@ -139,9 +139,7 @@ impl AkhTimePromptInput {
         input.set_text(
             current_value
                 .map(str::to_string)
-                .or_else(|| {
-                    optional_trimmed_text(config.default_value.as_deref().unwrap_or_default())
-                })
+                .or_else(|| default_initial_value(config))
                 .unwrap_or_default()
                 .as_str(),
         );
@@ -263,6 +261,9 @@ impl AkhTimePromptInput {
         let message = self.validation_message();
         imp.prompt_error_label.set_visible(message.is_some());
         imp.prompt_error_label.set_text(message.as_deref().unwrap_or(""));
+        let hint = self.format.as_ref().ok().and_then(|format| super::format_hint(format, &self.raw_value()));
+        imp.prompt_hint_label.set_visible(hint.is_some());
+        imp.prompt_hint_label.set_text(hint.as_deref().unwrap_or(""));
         imp.time_popover_button.set_sensitive(self.format.is_ok());
         self.emit_value_changed();
         self.emit_validity_changed();
@@ -296,10 +297,13 @@ impl AkhTimePromptInput {
     }
 }
 
-/// Converts empty strings into absent optional values.
-fn optional_trimmed_text(value: &str) -> Option<String> {
-    let trimmed = value.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_string())
+/// Resolves the initial text shown by the widget when no current value exists.
+fn default_initial_value(config: &PromptTimeConfig) -> Option<String> {
+    let format = config.format().ok()?;
+    if let Some(time) = default_time(config.default_kind, &current()) {
+        return Some(format.write(&time));
+    }
+    super::typed_default(&format, config.default_value.as_deref())
 }
 
 #[cfg(test)]
@@ -311,6 +315,7 @@ mod tests {
             &crate::state::PromptTimeConfig {
                 default_value: Some("09:30".into()),
                 time_format: "HH:mm".into(),
+                ..crate::state::PromptTimeConfig::default()
             },
             None,
         );
@@ -325,6 +330,7 @@ mod tests {
             data_type: crate::state::PromptDataType::Time(crate::state::PromptTimeConfig {
                 default_value: Some("09:30".into()),
                 time_format: "HH:mm".into(),
+                ..crate::state::PromptTimeConfig::default()
             }),
         };
         assert!(matches!(
@@ -352,7 +358,7 @@ mod tests {
     #[gtk::test]
     fn the_time_picker_opens_on_the_time_used_last() {
         let widget = AkhTimePromptInput::from_config(
-            &PromptTimeConfig { default_value: Some("3:20 pm".into()), time_format: "h:mm a".into() },
+            &PromptTimeConfig { default_value: Some("3:20 pm".into()), time_format: "h:mm a".into(), ..PromptTimeConfig::default() },
             None,
         );
         let window = gtk::Window::builder().child(widget.widget()).build();
@@ -379,6 +385,7 @@ mod tests {
             &PromptTimeConfig {
                 default_value: Some(String::from("13:45:30")),
                 time_format: String::from("HH:mm:ss"),
+                ..PromptTimeConfig::default()
             },
             None,
         );
@@ -401,6 +408,7 @@ mod tests {
             &PromptTimeConfig {
                 default_value: None,
                 time_format: String::from("HH:mm:ss"),
+                ..PromptTimeConfig::default()
             },
             Some("13:45:30"),
         );
@@ -449,6 +457,7 @@ mod tests {
             &PromptTimeConfig {
                 default_value: None,
                 time_format: String::from("HH:mm:ss"),
+                ..PromptTimeConfig::default()
             },
             Some("13:45:30"),
         );
@@ -469,6 +478,7 @@ mod tests {
             &PromptTimeConfig {
                 default_value: None,
                 time_format: String::from("HH:mm:ss"),
+                ..PromptTimeConfig::default()
             },
             Some("25:00:00"), // Hour 25 is out of range
         );
@@ -505,6 +515,7 @@ mod tests {
             &PromptTimeConfig {
                 default_value: None,
                 time_format: String::from("HH:mm:ss"),
+                ..PromptTimeConfig::default()
             },
             Some("00:00:00"), // Valid time (midnight)
         );

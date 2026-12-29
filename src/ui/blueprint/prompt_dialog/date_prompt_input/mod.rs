@@ -10,7 +10,7 @@ use std::rc::Rc;
 use relm4::gtk::{self, TemplateChild, glib, prelude::*, subclass::prelude::*};
 
 use crate::formatting::moment::DateTimeParts;
-use crate::prompt_format::{PromptFormat, PromptFormatKind, current, default_date};
+use crate::prompt_format::{PromptFormat, current, default_date};
 use crate::state::PromptDateConfig;
 use crate::ui::date_picker;
 
@@ -34,6 +34,8 @@ pub(crate) mod imp {
         pub calendar_popover: TemplateChild<gtk::Popover>,
         #[template_child]
         pub prompt_calendar: TemplateChild<gtk::Calendar>,
+        #[template_child]
+        pub prompt_hint_label: TemplateChild<gtk::Label>,
         #[template_child]
         pub prompt_error_label: TemplateChild<gtk::Label>,
     }
@@ -91,7 +93,7 @@ impl AkhDatePromptInput {
         let content = AkhDatePromptInputContent::new();
         let input = Self {
             content,
-            format: PromptFormat::new(PromptFormatKind::Date, &config.date_format),
+            format: config.format(),
             last: Rc::default(),
             value_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
             validity_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
@@ -120,7 +122,7 @@ impl AkhDatePromptInput {
         let content = AkhDatePromptInputContent::new();
         let input = Self {
             content,
-            format: PromptFormat::new(PromptFormatKind::Date, &config.date_format),
+            format: config.format(),
             last: Rc::default(),
             value_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
             validity_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
@@ -263,6 +265,9 @@ impl AkhDatePromptInput {
         let message = self.validation_message();
         imp.prompt_error_label.set_visible(message.is_some());
         imp.prompt_error_label.set_text(message.as_deref().unwrap_or(""));
+        let hint = self.format.as_ref().ok().and_then(|format| super::format_hint(format, &self.raw_value()));
+        imp.prompt_hint_label.set_visible(hint.is_some());
+        imp.prompt_hint_label.set_text(hint.as_deref().unwrap_or(""));
         imp.calendar_popover_button.set_sensitive(self.format.is_ok());
         self.emit_value_changed();
         self.emit_validity_changed();
@@ -301,11 +306,11 @@ impl AkhDatePromptInput {
 
 /// Resolves the initial text shown by the widget when no current value exists.
 fn default_initial_value(config: &PromptDateConfig) -> Option<String> {
-    let Some(date) = default_date(&config.default_kind, &current()) else {
-        let typed = config.default_value.as_deref().unwrap_or_default().trim();
-        return (!typed.is_empty()).then(|| typed.to_string());
-    };
-    PromptFormat::new(PromptFormatKind::Date, &config.date_format).ok().map(|format| format.write(&date))
+    let format = config.format().ok()?;
+    if let Some(date) = default_date(config.default_kind, &current()) {
+        return Some(format.write(&date));
+    }
+    super::typed_default(&format, config.default_value.as_deref())
 }
 
 impl super::PromptWidgetValidity for AkhDatePromptInput {
@@ -343,7 +348,7 @@ mod tests {
     /// The query can need exactly the name of a month. The calendar still knows which day was chosen.
     #[gtk::test]
     fn a_value_can_be_only_the_name_of_a_month() {
-        let config = PromptDateConfig { default_kind: PromptDateDefaultKind::TypeIn, default_value: None, date_format: "MMMM".into() };
+        let config = PromptDateConfig { default_kind: PromptDateDefaultKind::TypeIn, default_value: None, date_format: "MMMM".into(), ..PromptDateConfig::default() };
         let widget = AkhDatePromptInput::from_config(&config, None);
         let imp = widget.content().imp();
         assert_eq!(imp.prompt_value_entry.placeholder_text().as_deref(), Some("MMMM"));
@@ -371,6 +376,7 @@ mod tests {
                 default_kind: PromptDateDefaultKind::TypeIn,
                 default_value: Some(String::from("2026-06-27")),
                 date_format: String::from("YYYY-MM-DD"),
+                ..PromptDateConfig::default()
             },
             None,
         );
@@ -394,6 +400,7 @@ mod tests {
                 default_kind: PromptDateDefaultKind::TypeIn,
                 default_value: None,
                 date_format: String::from("YYYY-MM-DD"),
+                ..PromptDateConfig::default()
             },
             Some("2026-06-27"),
         );
@@ -442,6 +449,7 @@ mod tests {
             default_kind,
             default_value: None,
             date_format: String::from("DD/MM/YYYY"),
+            ..PromptDateConfig::default()
         };
         let day = |offset: i32| {
             let date = glib::DateTime::now_local().unwrap().add_days(offset).unwrap();
@@ -483,6 +491,7 @@ mod tests {
                 default_kind: PromptDateDefaultKind::TypeIn,
                 default_value: None,
                 date_format: String::from("YYYY-MM-DD"),
+                ..PromptDateConfig::default()
             },
             Some("2026-06-27"),
         );
@@ -507,6 +516,7 @@ mod tests {
                 default_kind: PromptDateDefaultKind::TypeIn,
                 default_value: None,
                 date_format: String::from("YYYY-MM-DD"),
+                ..PromptDateConfig::default()
             },
             Some("2026-02-30"), // February 30th is impossible
         );
@@ -544,6 +554,7 @@ mod tests {
                 default_kind: PromptDateDefaultKind::TypeIn,
                 default_value: None,
                 date_format: String::from("YYYY-MM-DD"),
+                ..PromptDateConfig::default()
             },
             Some("2026-02-28"), // Valid date (non-leap year)
         );

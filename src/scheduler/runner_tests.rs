@@ -283,6 +283,7 @@ fn generate_scheduler_uat_inputs() {
             default_kind: crate::state::PromptDateDefaultKind::Today,
             default_value: None,
             date_format: "YYYY-MM-DD".into(),
+            ..crate::state::PromptDateConfig::default()
         }),
     }];
     prompt_report.queries[0].query_parts = vec![

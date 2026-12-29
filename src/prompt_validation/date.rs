@@ -1,11 +1,10 @@
-use crate::prompt_format::{PromptFormat, PromptFormatKind};
 use crate::state::PromptDateConfig;
 
 use super::{PromptValidationIssue, issue, typed_default_issue};
 
 /// Validates date prompt configuration.
 pub(super) fn validate(config: &PromptDateConfig) -> Vec<PromptValidationIssue> {
-    match PromptFormat::new(PromptFormatKind::Date, &config.date_format) {
+    match config.format() {
         Err(error) => vec![issue(error)],
         Ok(_) if !config.default_kind.uses_typed_value() => Vec::new(),
         Ok(format) => typed_default_issue(&format, config.default_value.as_deref()).into_iter().collect(),
@@ -27,7 +26,7 @@ mod tests {
             (PromptDateDefaultKind::Today, Some("2026-02-30"), "YYYY-MM-DD", 0),
             (PromptDateDefaultKind::TypeIn, None, "HH:mm", 1),
         ] {
-            let config = PromptDateConfig { default_kind, default_value: default.map(String::from), date_format: format.into() };
+            let config = PromptDateConfig { default_kind, default_value: default.map(String::from), date_format: format.into(), ..PromptDateConfig::default() };
             assert_eq!(validate(&config).len(), issues, "{default:?} {format}");
         }
     }

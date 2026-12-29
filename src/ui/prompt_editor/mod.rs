@@ -1,5 +1,6 @@
 mod date;
 mod date_time;
+mod fields;
 mod number;
 mod predefined_values;
 mod string;
@@ -191,6 +192,8 @@ fn show_prompt_editor_window(
     };
     let type_config_stack = gtk::Stack::new();
     type_config_stack.set_hexpand(true);
+    // Without this every type is as high as the highest.
+    type_config_stack.set_vhomogeneous(false);
     type_config_stack.add_named(&string_config.root, Some("string"));
     type_config_stack.add_named(&number_config.root, Some("number"));
     type_config_stack.add_named(&date_config.root, Some("date"));

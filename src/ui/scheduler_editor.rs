@@ -250,6 +250,7 @@ pub(crate) fn show(
         &crate::state::PromptTimeConfig {
             default_value: Some("09:00".into()),
             time_format: "HH:mm".into(),
+            ..crate::state::PromptTimeConfig::default()
         },
         None,
     );

@@ -88,7 +88,10 @@ them all. Some examples for May 2, 2026:
 | `[Week] W` | `Week 18` |
 
 The value goes into the query exactly as the format writes it. Use a format of only `MMM` or `MMMM` when the query needs `Jan` or `January`. Put
-plain text that contains letters in square brackets. Names of months and days are in your system's language.
+plain text that contains letters in square brackets.
+
+Below the format is an example: the current date and time as the format writes them. The question-mark button opens the
+[reference of all tokens](../preferences/formats-dates-and-times.md#the-reference-window).
 
 A date format needs at least one token for a part of the date. The time tokens can be used too, and write midnight.
 
@@ -96,11 +99,38 @@ The same format is used to read a value that you type, so the **Default Value** 
 lower case. A value that does not match, or a date that does not exist, such as `13/45/2026`, is refused. When a format leaves out the
 year, Akhsia takes a date that you type to be in the current year.
 
+#### Language
+
+The button beside the format, with the code of a language such as `en-US` or `de`, chooses the language of everything in the format that depends on
+one: names of months and days, AM and PM, ordinals such as `Do`, the first day of the week, and the `L` tokens.
+
+| Language | What it does |
+| --- | --- |
+| A language, such as **German** | Everyone who uses the report gets names in this language. Use this when the query compares with names in the database. New prompts start with your own language. |
+| **System** | Everyone gets names in the language of their own computer. Prompts from before this choice existed are set to this. |
+
+Akhsia has the names of all these languages itself, so a language does not have to be installed on any computer. The button cannot be used
+while the format writes only numbers, as `YYYY-MM-DD` does, because that is the same in every language.
+
+When you answer a prompt, you can type a name in the prompt's language, in the language of your computer or in English, and you can leave out accents. The query
+always gets the name in the prompt's language. A line below the box shows it when it is not what you typed.
+
 ![The New Prompt window for a date](images/prompt-type-date.png)
 
 ### Time
 
-Asks for a time of day. You can give it a **Default Value**, and set the **Time Format**, which is `HH:mm:ss` by default.
+Asks for a time of day. The **Default Time Type** decides what the box starts with:
+
+| Default Time Type | The box starts with |
+| --- | --- |
+| **Type In** | The **Default Value** that you enter, or nothing. |
+| **Start of Day** | `00:00:00` |
+| **Noon** | `12:00:00` |
+| **End of Day** | `23:59:59` |
+| **Current Time** | The time at which the prompt is shown. |
+| **Start of Current Hour** | The current time without its minutes and seconds. |
+
+The **Time Format** is `HH:mm:ss` by default.
 
 It is written with the same tokens as a date format:
 
@@ -120,8 +150,8 @@ With a 12-hour clock, add `A` or `a`, as in `h:mm A`. Without it, a time that yo
 
 ### Date-Time
 
-Asks for a date and a time together. It has the **Default Date Type** and **Default Date** of a date prompt, a **Default
-Time**, and a **Date-Time Format**, which is `YYYY-MM-DD HH:mm:ss` by default.
+Asks for a date and a time together. The **Date Portion** has the defaults of a date prompt, and the **Time Portion** those of a time
+prompt. The box starts empty unless both have a default. The **Date-Time Format** below them is `YYYY-MM-DD HH:mm:ss` by default.
 
 The format needs at least one token for the date and one for the time, in any order, as in `MM/DD/YYYY hh:mm A` or
 `h:mm A [on] MMMM D`. The **Default Date** and the **Default Time** are each written in their own part of it. When the two parts are mixed, write them as
@@ -169,4 +199,4 @@ A report that is run by a [schedule](../scheduling/index.md) has nobody there to
 
 - **A fixed value**, which is used on every run.
 - **Automatic**, for date, time and date-time prompts, which works the value out again for each run from the prompt's default
-  date type. A prompt whose **Default Date Type** is **Yesterday**, for instance, is answered with the day before each run.
+  date type and default time type. A prompt whose **Default Date Type** is **Yesterday**, for instance, is answered with the day before each run.

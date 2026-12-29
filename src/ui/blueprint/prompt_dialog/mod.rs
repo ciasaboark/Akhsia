@@ -14,6 +14,8 @@ pub(crate) mod time_prompt_input;
 
 pub(crate) use prompt_dialog_shell::AkhPromptDialogShell;
 
+use crate::prompt_format::PromptFormat;
+
 // Re-export widget types for the wrapper enum
 pub(crate) use date_prompt_input::AkhDatePromptInput;
 pub(crate) use date_time_prompt_input::AkhDateTimePromptInput;
@@ -102,24 +104,44 @@ impl PromptWidgetWrapper {
     }
 }
 
+/// What to say below a date or time besides an error: what the query gets when that is not what was typed, or what the
+/// format looks like in a language that is not the one of this computer.
+fn format_hint(format: &PromptFormat, text: &str) -> Option<String> {
+    let text = text.trim();
+    match format.read(text) {
+        Ok((_, spelled)) if spelled != text => Some(format!("Will be used as: {spelled}")),
+        // The error has an example.
+        Err(_) if !text.is_empty() => None,
+        _ => format.foreign_language().map(|language| format!("Example in {}: {}", language.english, format.example())),
+    }
+}
+
+/// The text to start with for a default that was typed in the settings of the prompt.
+fn typed_default(format: &PromptFormat, default: Option<&str>) -> Option<String> {
+    let default = default.map(str::trim).filter(|default| !default.is_empty())?;
+    Some(format.read_default(default).map_or_else(|_| default.to_string(), |(_, spelled)| spelled))
+}
+
 #[cfg(test)]
 mod tests {
     use relm4::gtk;
 
     use super::*;
+    use crate::prompt_format::PromptFormatKind;
     use crate::state::{PromptDateConfig, PromptDateDefaultKind, PromptDateTimeConfig, PromptTimeConfig};
 
     /// The prompt window and the scheduler read the answers here, so names must already be spelled as the format does.
     #[gtk::test]
     fn answers_are_spelled_as_their_format_writes_them() {
         let default_kind = PromptDateDefaultKind::TypeIn;
-        let date = PromptDateConfig { default_kind: default_kind.clone(), default_value: None, date_format: "MMMM".into() };
-        let time = PromptTimeConfig { default_value: None, time_format: "h:mm A".into() };
+        let date = PromptDateConfig { default_kind, default_value: None, date_format: "MMMM".into(), ..PromptDateConfig::default() };
+        let time = PromptTimeConfig { default_value: None, time_format: "h:mm A".into(), ..PromptTimeConfig::default() };
         let date_time = PromptDateTimeConfig {
             date_default_kind: default_kind,
             default_date: None,
             default_time: None,
             date_time_format: "D MMM YYYY h:mm a".into(),
+            ..PromptDateTimeConfig::default()
         };
         for (input, value) in [
             (PromptWidgetWrapper::Date(AkhDatePromptInput::from_config(&date, Some("january"))), "January"),
@@ -132,5 +154,16 @@ mod tests {
         ] {
             assert_eq!(input.value(), value);
         }
+    }
+
+    #[test]
+    fn hints_tell_what_the_query_gets() {
+        let format = |format, language| PromptFormat::new(PromptFormatKind::Date, format, language).unwrap();
+        let other = if crate::formatting::languages::system().code == "de" { "fr" } else { "de" };
+        assert_eq!(format_hint(&format("MMMM", Some("de")), "january").as_deref(), Some("Will be used as: Januar"));
+        assert!(format_hint(&format("MMMM", Some(other)), "").unwrap().starts_with("Example in "));
+        assert_eq!(format_hint(&format("MMMM", Some(other)), "nothing"), None);
+        assert_eq!(format_hint(&format("MMMM", None), ""), None);
+        assert_eq!(format_hint(&format("YYYY-MM-DD", Some(other)), "2026-01-05"), None);
     }
 }

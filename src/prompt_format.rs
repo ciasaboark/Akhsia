@@ -2,8 +2,9 @@
 //!
 //! They use the same Moment.js tokens as the rest of the app.
 
+use crate::formatting::languages::{self, Language};
 use crate::formatting::moment::{DateTimeParts, MomentPattern, Piece, ReadError, literal_text, needs_date, now};
-use crate::state::PromptDateDefaultKind;
+use crate::state::{PromptDateConfig, PromptDateDefaultKind, PromptDateTimeConfig, PromptTimeConfig, PromptTimeDefaultKind};
 
 /// What a prompt asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,11 +29,16 @@ impl PromptFormatKind {
 pub(crate) struct PromptFormat {
     kind: PromptFormatKind,
     pattern: MomentPattern,
+    /// The language of names, AM/PM, ordinals and the formats such as `LL`.
+    language: &'static Language,
+    /// Whether that is the language of this computer because the prompt has none of its own.
+    is_system: bool,
 }
 
 impl PromptFormat {
-    /// Checks a format. The error is a message for the user.
-    pub(crate) fn new(kind: PromptFormatKind, format: &str) -> Result<Self, String> {
+    /// Checks a format. `language` is the code of its language, or `None` for the one of this computer. The error is a
+    /// message for the user.
+    pub(crate) fn new(kind: PromptFormatKind, format: &str, language: Option<&str>) -> Result<Self, String> {
         let name = kind.name();
         if format.trim().is_empty() {
             return Err(format!("{name} format is required."));
@@ -43,16 +49,26 @@ impl PromptFormat {
         {
             return Err(format!("Time format cannot use {token}, because a time has no date."));
         }
-        let pieces = pattern
-            .readable_pieces()
-            .ok_or_else(|| format!("{name} format cannot use L, LT or LTS with the language and region of this system."))?;
+        let is_system = language.is_none();
+        let language = match language {
+            None => languages::system(),
+            Some(code) => match languages::find(code) {
+                Some(language) => language,
+                None if pattern.needs_language() => {
+                    return Err(format!("This version of Akhsia does not have the language {code}. Select another one."));
+                }
+                None => languages::english(),
+            },
+        };
+        let whole = pattern.expanded(Some(language));
+        let pieces = whole.pieces();
         if kind != PromptFormatKind::Time && !pieces.iter().any(says_date) {
             return Err(format!("{name} format must include a part of the date, such as YYYY, MM or DD."));
         }
         if kind != PromptFormatKind::Date && !pieces.iter().any(says_time) {
             return Err(format!("{name} format must include a part of the time, such as HH or mm."));
         }
-        Ok(Self { kind, pattern })
+        Ok(Self { kind, pattern, language, is_system })
     }
 
     /// The format as text.
@@ -70,13 +86,39 @@ impl PromptFormat {
             PromptFormatKind::Time => parts.clone(),
             PromptFormatKind::DateTime => DateTimeParts { has_date: true, ..parts.clone() },
         };
-        self.pattern.format(&parts).unwrap_or_default()
+        self.pattern.format_in(&parts, Some(self.language)).unwrap_or_default()
+    }
+
+    /// The current date and time in this format.
+    pub(crate) fn example(&self) -> String {
+        self.write(&current())
+    }
+
+    /// Whether the prompt has no language of its own, so that names depend on the computer that the report is used on.
+    pub(crate) fn depends_on_computer(&self) -> bool {
+        self.is_system && self.pattern.needs_language()
+    }
+
+    /// The language that a user has to know about: one that is not the language of this computer.
+    pub(crate) fn foreign_language(&self) -> Option<&'static Language> {
+        (self.pattern.needs_language() && self.language != languages::system()).then_some(self.language)
+    }
+
+    /// Reads a default that the author of the report typed. Without a language of its own, that was in the language of
+    /// the author, which can be any.
+    pub(crate) fn read_default(&self, value: &str) -> Result<(DateTimeParts, String), String> {
+        self.read(value).or_else(|error| {
+            let mut others = languages::all().iter().filter(|_| self.is_system && self.pattern.needs_language());
+            let (parts, _) = others.find_map(|language| Self { language, ..self.clone() }.read(value).ok()).ok_or(error)?;
+            let spelled = self.write(&parts);
+            Ok((parts, spelled))
+        })
     }
 
     /// Reads a value, and gives it with names and AM/PM spelled the way this format writes them.
     pub(crate) fn read(&self, value: &str) -> Result<(DateTimeParts, String), String> {
         let now = now(self.kind != PromptFormatKind::Time, self.kind != PromptFormatKind::Date);
-        self.pattern.read(value.trim(), &now).map_err(|error| match error {
+        self.pattern.read(value.trim(), &now, self.language).map_err(|error| match error {
             ReadError::Form => {
                 format!("{} value must match the format {}, such as {}.", self.kind.name(), self.text(), self.write(&now))
             }
@@ -91,13 +133,17 @@ impl PromptFormat {
     /// The formats of the date and of the time in a format for both, for the inputs that ask for only one of them. When
     /// the two are mixed, these are the usual formats.
     pub(crate) fn date_and_time(&self) -> (Self, Self) {
-        let pieces = self.pattern.readable_pieces().unwrap_or_default();
+        let whole = self.pattern.expanded(Some(self.language));
+        let pieces = whole.pieces();
         let part = |kind, says: fn(&Piece) -> bool, other: fn(&Piece) -> bool, usual: &str| {
             let first = pieces.iter().position(says);
             let last = pieces.iter().rposition(says);
             let part = first.zip(last).map(|(first, last)| &pieces[first..=last]).filter(|part| !part.iter().any(other));
-            part.map(|part| Self { kind, pattern: MomentPattern::from_pieces(part.to_vec()) })
-                .unwrap_or_else(|| Self { kind, pattern: MomentPattern::parse(usual).expect("the usual format is valid") })
+            let pattern = part.map_or_else(
+                || MomentPattern::parse(usual).expect("the usual format is valid"),
+                |part| MomentPattern::from_pieces(part.to_vec()),
+            );
+            Self { kind, pattern, ..self.clone() }
         };
         (
             part(PromptFormatKind::Date, says_date, says_time, "YYYY-MM-DD"),
@@ -116,8 +162,7 @@ impl PromptFormat {
     }
 
     fn has_token(&self, tokens: &[&str]) -> bool {
-        let pieces = self.pattern.readable_pieces();
-        pieces.as_deref().unwrap_or(self.pattern.pieces()).iter().any(|piece| matches!(piece, Piece::Token(token) if tokens.contains(token)))
+        self.pattern.expanded(Some(self.language)).pieces().iter().any(|piece| matches!(piece, Piece::Token(token) if tokens.contains(token)))
     }
 }
 
@@ -131,7 +176,7 @@ fn says_time(piece: &Piece) -> bool {
 }
 
 /// The date that a default such as Tomorrow stands for on a day. `None` for one that is typed in.
-pub(crate) fn default_date(kind: &PromptDateDefaultKind, today: &DateTimeParts) -> Option<DateTimeParts> {
+pub(crate) fn default_date(kind: PromptDateDefaultKind, today: &DateTimeParts) -> Option<DateTimeParts> {
     let weekday = i64::from(today.weekday());
     let days = match kind {
         PromptDateDefaultKind::TypeIn => return None,
@@ -142,6 +187,40 @@ pub(crate) fn default_date(kind: &PromptDateDefaultKind, today: &DateTimeParts) 
         PromptDateDefaultKind::EndOfWeek => 6 - weekday,
     };
     Some(today.clone().add_days(days))
+}
+
+/// The time that a default such as Noon stands for at a moment. `None` for one that is typed in.
+pub(crate) fn default_time(kind: PromptTimeDefaultKind, now: &DateTimeParts) -> Option<DateTimeParts> {
+    let at = |hour, minute, second, millis| DateTimeParts { hour, minute, second, millis, ..now.clone() }.in_local_zone();
+    match kind {
+        PromptTimeDefaultKind::TypeIn => None,
+        PromptTimeDefaultKind::StartOfDay => Some(at(0, 0, 0, 0)),
+        PromptTimeDefaultKind::Noon => Some(at(12, 0, 0, 0)),
+        PromptTimeDefaultKind::EndOfDay => Some(at(23, 59, 59, 999)),
+        PromptTimeDefaultKind::CurrentTime => Some(now.clone()),
+        PromptTimeDefaultKind::StartOfHour => Some(at(now.hour, 0, 0, 0)),
+    }
+}
+
+impl PromptDateConfig {
+    /// The format, or what is wrong with it.
+    pub(crate) fn format(&self) -> Result<PromptFormat, String> {
+        PromptFormat::new(PromptFormatKind::Date, &self.date_format, self.language.as_deref())
+    }
+}
+
+impl PromptTimeConfig {
+    /// The format, or what is wrong with it.
+    pub(crate) fn format(&self) -> Result<PromptFormat, String> {
+        PromptFormat::new(PromptFormatKind::Time, &self.time_format, self.language.as_deref())
+    }
+}
+
+impl PromptDateTimeConfig {
+    /// The format, or what is wrong with it.
+    pub(crate) fn format(&self) -> Result<PromptFormat, String> {
+        PromptFormat::new(PromptFormatKind::DateTime, &self.date_time_format, self.language.as_deref())
+    }
 }
 
 /// The current date and time.
@@ -215,7 +294,7 @@ mod tests {
             (DateTime, "LLLL"),
             (DateTime, "YYYY-MM-DD[T]HH:mm:ssZ"),
         ] {
-            assert!(PromptFormat::new(kind, format).is_ok(), "{format}");
+            assert!(PromptFormat::new(kind, format, Some("en-US")).is_ok(), "{format}");
         }
         for (kind, format, message) in [
             (Date, " ", "Date format is required."),
@@ -226,7 +305,7 @@ mod tests {
             (DateTime, "YYYY-MM-DD", "Date-time format must include a part of the time, such as HH or mm."),
             (DateTime, "HH:mm", "Date-time format must include a part of the date, such as YYYY, MM or DD."),
         ] {
-            assert_eq!(PromptFormat::new(kind, format).unwrap_err(), message);
+            assert_eq!(PromptFormat::new(kind, format, Some("en-US")).unwrap_err(), message);
         }
     }
 
@@ -234,12 +313,12 @@ mod tests {
     fn a_value_can_be_only_the_name_of_a_month() {
         let at = at("2026-01-15 13:45:06");
         for (format, value) in [("MMM", "Jan"), ("MMMM", "January")] {
-            let format = PromptFormat::new(Date, format).unwrap();
+            let format = PromptFormat::new(Date, format, Some("en-US")).unwrap();
             assert_eq!(format.write(&at), value);
             let (read, spelled) = format.read(&value.to_lowercase()).unwrap();
             assert_eq!((read.month, spelled.as_str()), (1, value));
         }
-        assert_eq!(PromptFormat::new(Date, "YYYY-MM-DD HH:mm").unwrap().write(&at), "2026-01-15 00:00");
+        assert_eq!(PromptFormat::new(Date, "YYYY-MM-DD HH:mm", Some("en-US")).unwrap().write(&at), "2026-01-15 00:00");
     }
 
     #[test]
@@ -252,7 +331,7 @@ mod tests {
             ("YYYY HH:mm MM", "YYYY-MM-DD", "HH:mm"),
             ("X", "YYYY-MM-DD", "HH:mm:ss"),
         ] {
-            let (date_format, time_format) = PromptFormat::new(DateTime, format).unwrap().date_and_time();
+            let (date_format, time_format) = PromptFormat::new(DateTime, format, Some("en-US")).unwrap().date_and_time();
             assert_eq!((date_format.text().as_str(), time_format.text().as_str()), (date, time), "{format}");
         }
     }
@@ -261,7 +340,7 @@ mod tests {
     fn default_dates_follow_the_day() {
         // A Tuesday.
         let today = at("2026-12-29 13:45:06");
-        let format = PromptFormat::new(Date, "YYYY-MM-DD").unwrap();
+        let format = PromptFormat::new(Date, "YYYY-MM-DD", Some("en-US")).unwrap();
         for (kind, date) in [
             (PromptDateDefaultKind::Today, "2026-12-29"),
             (PromptDateDefaultKind::Tomorrow, "2026-12-30"),
@@ -269,9 +348,9 @@ mod tests {
             (PromptDateDefaultKind::BeginningOfWeek, "2026-12-27"),
             (PromptDateDefaultKind::EndOfWeek, "2027-01-02"),
         ] {
-            assert_eq!(format.write(&default_date(&kind, &today).unwrap()), date);
+            assert_eq!(format.write(&default_date(kind, &today).unwrap()), date);
         }
-        assert_eq!(default_date(&PromptDateDefaultKind::TypeIn, &today), None);
+        assert_eq!(default_date(PromptDateDefaultKind::TypeIn, &today), None);
     }
 
     /// Old formats write exactly what they did before.
@@ -279,19 +358,60 @@ mod tests {
     fn old_formats_are_converted() {
         for (kind, old, new, value) in [
             (Date, "YYYY-MM-DD", "YYYY-MM-DD", "2026-01-05"),
-            (Date, "D de M de YY", "D[ de ]M[ de ]YY", "5 de 1 de 26"),
+            (Date, "D de M de YY", "D [de] M [de] YY", "5 de 1 de 26"),
             (Date, "Do/M/YYYY", "D[o/]M/YYYY", "5o/1/2026"),
-            (Date, "YYYY-MM-DD h", "YYYY-MM-DD[ h]", "2026-01-05 h"),
+            (Date, "YYYY-MM-DD h", "YYYY-MM-DD [h]", "2026-01-05 h"),
             (Date, "[YYYY]MM]DD", "[[]YYYY]MM]DD", "[2026]01]05"),
             (Time, "hh:mm aa", "hh:mm A", "03:04 PM"),
             (Time, "h:mm a", "h:mm a", "3:04 pm"),
             (Time, "HH h", "HH h", "15 3"),
-            (Time, "HH:mm Zulu", "HH:mm[ Zulu]", "15:04 Zulu"),
+            (Time, "HH:mm Zulu", "HH:mm [Zulu]", "15:04 Zulu"),
             (DateTime, "YYYY-MM-DDTHH:mm:ss", "YYYY-MM-DD[T]HH:mm:ss", "2026-01-05T15:04:09"),
             (DateTime, "MM/DD/YYYY hh:mm:ss aa", "MM/DD/YYYY hh:mm:ss A", "01/05/2026 03:04:09 PM"),
         ] {
             assert_eq!(from_old_format(kind, old), new);
-            assert_eq!(PromptFormat::new(kind, new).unwrap().write(&at("2026-01-05 15:04:09")), value);
+            assert_eq!(PromptFormat::new(kind, new, Some("en-US")).unwrap().write(&at("2026-01-05 15:04:09")), value);
         }
+    }
+
+    #[test]
+    fn default_times_are_standard_ones() {
+        let now = at("2026-12-29 13:45:06");
+        let format = PromptFormat::new(Time, "HH:mm:ss", None).unwrap();
+        for (kind, time) in [
+            (PromptTimeDefaultKind::StartOfDay, "00:00:00"),
+            (PromptTimeDefaultKind::Noon, "12:00:00"),
+            (PromptTimeDefaultKind::EndOfDay, "23:59:59"),
+            (PromptTimeDefaultKind::CurrentTime, "13:45:06"),
+            (PromptTimeDefaultKind::StartOfHour, "13:00:00"),
+        ] {
+            assert_eq!(format.write(&default_time(kind, &now).unwrap()), time);
+        }
+        assert_eq!(default_time(PromptTimeDefaultKind::TypeIn, &now), None);
+    }
+
+    #[test]
+    fn a_format_has_its_own_language() {
+        let at = at("2026-03-05 13:45:06");
+        let german = PromptFormat::new(Date, "LL", Some("de")).unwrap();
+        assert_eq!(german.write(&at), "5. März 2026");
+        assert_eq!(german.read("5. March 2026").unwrap().1, "5. März 2026");
+        assert!(!german.depends_on_computer());
+        // A language that this version does not know matters only when the format has names.
+        assert!(PromptFormat::new(Date, "YYYY", Some("xx")).is_ok());
+        assert!(PromptFormat::new(Date, "MMM", Some("xx")).unwrap_err().contains("language xx"));
+        assert!(PromptFormat::new(Date, "MMM", None).unwrap().depends_on_computer());
+        assert!(!PromptFormat::new(Date, "YYYY-MM-DD", None).unwrap().depends_on_computer());
+    }
+
+    /// The author may have another language than the user, when the prompt has none.
+    #[test]
+    fn a_typed_default_can_be_in_the_language_of_the_author() {
+        let system = PromptFormat::new(Date, "D MMMM", None).unwrap();
+        let (parts, spelled) = system.read_default("5 août").unwrap();
+        assert_eq!((parts.month, parts.day), (8, 5));
+        assert_eq!(spelled, system.write(&parts));
+        assert!(system.read_default("5 nothing").is_err());
+        assert!(PromptFormat::new(Date, "D MMMM", Some("de")).unwrap().read_default("5 août").is_err());
     }
 }
