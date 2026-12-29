@@ -3,6 +3,7 @@
 pub(crate) mod cairo_draw;
 pub(crate) mod chart_draw;
 pub(crate) mod chart_placeholder;
+mod chart_shapes;
 pub(crate) mod grid_viewer;
 mod page_stack;
 pub(crate) mod image_processing;

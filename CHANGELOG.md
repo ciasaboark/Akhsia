@@ -70,6 +70,8 @@ What has changed in each version of Akhsia.
 - The page minimap now fills in faster. It outlines each page first, and fades over to the page itself once you have been there.
 - Fixed a bug where the page set view flickered and briefly showed other pages while zooming.
 - Scrolling through a wide or long table is now smoother. When you scroll quickly, bars stand in for the text for a moment.
+- Fixed a bug where charts could look blurry in the page set view.
+- Charts are now sharp at every zoom level and in PDFs, and page sets with charts appear faster. Charts with thousands of points are still drawn from a picture.
 
 ## 1.0.2
 
