@@ -23,6 +23,9 @@ What has changed in each version of Akhsia.
 - Added an option to show how long the AI assistant's responses, tool calls and whole turns took.
 - Added an "Inspect database" permission that lets the AI assistant read a database's tables and columns for 2 minutes without asking each time.
 - The AI assistant can now see the types of columns, and tell tables from views, in SQLite databases.
+- The AI assistant can now read the tables and columns of databases other than SQLite.
+- The AI assistant can now read long lists of tables and columns page by page, instead of only the beginning.
+- The AI assistant can now search a database's table and column names.
 - Long conversations with the AI assistant now use less memory and stay responsive.
 - Fixed a bug where a number in a list could be split over two lines in the AI assistant's chat.
 - You can now select and copy text across several messages in the AI assistant's chat, your own included.
@@ -45,6 +48,23 @@ What has changed in each version of Akhsia.
 - Page numbers in the page set view's status line now count through the whole report, as they do when printing.
 - Zooming to fit in the page set view now makes a page as large as the window allows. It used to stop at 150% and leave a lot of space around the page.
 - Fixed a bug where the page set view could jump back to the first page when you clicked it.
+- The SQL editor now suggests the names of tables, fields, schemas and databases for ODBC connections too, once they are connected. While they are not, a line under the editor offers to connect.
+- The SQL editor now suggests names after `??schema??.`, after `database.schema.`, and for every table in a list such as `FROM a, b`.
+- The SQL editor now puts quotes around suggested names that need them.
+- The SQL editor's suggestions are no longer cut off after 12. Scroll the list, or use the arrow keys, Page Up and Page Down, to see the rest.
+- The SQL editor suggests the fields of a table as soon as the query names it, without waiting for the list of all tables. When names load slowly or cannot be loaded, a line under the editor says which.
+- The SQL editor now also suggests names that do not start with what you typed. For example, `foob`, `bar` and `fb` all find `foo_bar`. The names that fit best come first.
+- The SQL editor now finds names, keywords and functions despite small typing mistakes. For example, `ordres` finds `orders`, and `lft` finds `LEFT JOIN`.
+- Added a "Format SQL" button to the SQL editor. It lays a query out so that it is easy to read, and keeps comments and prompts.
+- Fixed a bug where the scrollbars could cover text in the SQL editor.
+- Fixed a bug where keyboard shortcuts such as Edit Report and Save did not work after opening a report and closing its prompt.
+- "Insert Prompt" in the SQL editor is now an icon button on the right, beside "Format SQL".
+- The SQL editor's suggestions now appear faster for databases with very many tables.
+- Added "Refresh Table and Field Names" to the SQL editor's right-click menu.
+- The SQL editor now suggests the functions that are built into the database, and shows the arguments of the most used ones while you type them.
+- The SQL editor now suggests keywords only where they fit, together with common combinations such as `LEFT JOIN` and `GROUP BY`.
+- The SQL editor now suggests tables before the query has a `FROM`.
+- Added SQL variants for MariaDB, Microsoft SQL Server, Azure SQL Database, Microsoft Fabric, Oracle Database, Apache Spark SQL, Databricks, Apache Hive, Google BigQuery, IBM Db2, IBM Informix, Teradata, SAP HANA, SAP Adaptive Server, Firebird, Microsoft Access and Claris FileMaker. A new query uses the one that matches its connection.
 - The page set view is much faster with long reports. Pages you scroll past quickly no longer hold up the ones you stop at, and adding a page set no longer makes the window wait.
 - Pages in the page set view are now drawn at the exact size they are shown.
 - The page minimap now fills in faster. It outlines each page first, and fades over to the page itself once you have been there.

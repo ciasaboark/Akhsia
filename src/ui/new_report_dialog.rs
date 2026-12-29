@@ -1,6 +1,8 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use relm4::gtk;
@@ -10,13 +12,13 @@ use relm4::gtk::pango;
 use relm4::gtk::prelude::*;
 use sourceview5::prelude::*;
 use sqlparser::ast::{Query, Select, SetExpr, Statement};
-use sqlparser::dialect::{
-    Dialect, GenericDialect, MySqlDialect, PostgreSqlDialect, SQLiteDialect, SnowflakeDialect,
-};
+use sqlparser::dialect::{Dialect, SQLiteDialect};
 use sqlparser::parser::Parser;
 use sqlparser::tokenizer::{Location, Span, Tokenizer};
 
-use crate::sql_completion::{SqlMetadata, complete_sql};
+use crate::sql_completion::{SqlCompletion, SqlCompletionRequest, SqlMetadata};
+use crate::sql_dialects;
+use crate::sql_names::SqlNames;
 use crate::state::{
     ConnectionProfile, ConnectionType, QueryPart, ReportDefinition, ReportPrompt, ReportQuery,
 };
@@ -25,20 +27,24 @@ use adw::prelude::*;
 
 
 use super::manage_prompts::build_prompt_manager_panel;
+use super::sql_argument_hint::ArgumentHint;
+use super::sql_suggestions::{Suggestion, Suggestions};
 use super::report_editor::query_tab::{
     QueryEditorState, QueryListBehavior, build_query_list_panel, initial_queries_for_dialog,
     install_query_list_handlers,
 };
+use crate::sql_format::{self, FormatOptions};
 use super::report_editor::query_validation::{first_duplicate_query_name, query_names_are_unique};
 
+/// Width of a scrollbar while the pointer is on it, in pixels.
+const SCROLLBAR_SPACE: i32 = 16;
+const FORMAT_SHORTCUT: &str = "<Primary><Shift>f";
 const SQL_ERROR_TAG_NAME: &str = "sql-validation-error";
 const SQL_FIND_HIGHLIGHT_TAG_NAME: &str = "sql-find-highlight";
 const SQL_PROMPT_TOKEN_TAG_NAME: &str = "sql-prompt-token";
 const VALIDATION_DEBOUNCE_DELAY_MS: u64 = 250;
 const VALIDATION_MAX_INTERVAL_MS: u64 = 1_500;
 const UNSAFE_SQL_EDITOR_CLASS: &str = "unsafe-sql-editor";
-const SQL_VARIANTS: [&str; 5] = ["Generic SQL", "Snowflake", "PostgreSQL", "MySQL", "SQLite"];
-
 /// Identifies which tab should be selected when the report editor opens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ReportDialogInitialTab {
@@ -49,9 +55,6 @@ pub(crate) enum ReportDialogInitialTab {
     /// Show the prompt manager page.
     Prompts,
 }
-
-/// Supplies completion metadata for the selected connection name.
-pub(crate) type SqlCompletionMetadataProvider = Rc<dyn Fn(Option<&str>) -> Option<SqlMetadata>>;
 
 /// Stores the draft values collected from the new report dialog.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -306,17 +309,37 @@ struct SqlKeywordCompletion {
     /// Floating keyword suggestion list anchored to the editor caret.
     popover: gtk::Popover,
     /// List of visible keyword choices in the floating popover.
-    listbox: gtk::ListBox,
+    list: Suggestions,
     /// Current SQL variant used to choose keyword proposals.
     sql_variant: Rc<RefCell<String>>,
     /// Current connection name used to load database metadata.
     connection_name: Rc<RefCell<Option<String>>>,
-    /// App-owned metadata provider with long-lived connection caching.
-    metadata_provider: SqlCompletionMetadataProvider,
+    /// The names of tables and columns, which the application keeps for each connection.
+    names: SqlNames,
+    /// The schema that the report uses where the SQL has `??schema??`.
+    selected_schema: Option<String>,
+    /// The characters that the chosen suggestion replaces.
+    replace: Rc<Cell<(i32, i32)>>,
+    /// Where the cursor was when suggestions were asked for that names may still be added to, and whether the user asked
+    /// for them with a key.
+    waiting: Rc<Cell<Option<(i32, bool)>>>,
+    /// Says under the editor why there are no names.
+    hint: gtk::Label,
+    arguments: ArgumentHint,
     /// Prompt variable names available to insert in the current report query.
     prompt_names: Rc<RefCell<Vec<String>>>,
     /// Whether the selected connection can provide a reserved schema token.
     schema_prompt_available: Rc<RefCell<bool>>,
+    /// Ends the search for names with typos that runs in the background.
+    stop_search: Rc<RefCell<Arc<AtomicBool>>>,
+}
+
+impl SqlKeywordCompletion {
+    /// Closes the list, also for what is still being searched.
+    fn hide(&self) {
+        self.stop_search.borrow().store(true, Ordering::Relaxed);
+        self.popover.popdown();
+    }
 }
 
 /// Distinguishes between create-report and edit-query dialog behavior.
@@ -336,7 +359,7 @@ enum ReportDialogMode {
 pub(crate) fn show_new_report_dialog<F>(
     parent: &gtk::ApplicationWindow,
     connection_profiles: &[ConnectionProfile],
-    metadata_provider: SqlCompletionMetadataProvider,
+    names: SqlNames,
     suggested_title: String,
     on_create: F,
 ) where
@@ -347,7 +370,7 @@ pub(crate) fn show_new_report_dialog<F>(
     show_report_query_dialog(
         parent,
         connection_profiles,
-        metadata_provider,
+        names,
         Some(NewReportDraft {
             title: suggested_title,
             description: None,
@@ -376,7 +399,7 @@ pub(crate) fn show_new_report_dialog<F>(
 pub(crate) fn show_imported_report_dialog<F>(
     parent: &gtk::ApplicationWindow,
     connection_profiles: &[ConnectionProfile],
-    metadata_provider: SqlCompletionMetadataProvider,
+    names: SqlNames,
     title: String,
     description: String,
     query_text: String,
@@ -389,7 +412,7 @@ pub(crate) fn show_imported_report_dialog<F>(
     show_report_query_dialog(
         parent,
         connection_profiles,
-        metadata_provider,
+        names,
         Some(draft),
         prompts,
         ReportDialogMode::Create(Rc::new(on_create)),
@@ -429,7 +452,7 @@ fn build_imported_report_draft(
 pub(crate) fn show_edit_query_dialog_at_tab<F>(
     parent: &gtk::ApplicationWindow,
     connection_profiles: &[ConnectionProfile],
-    metadata_provider: SqlCompletionMetadataProvider,
+    names: SqlNames,
     draft: EditReportDraft,
     prompts: Vec<ReportPrompt>,
     initial_tab: ReportDialogInitialTab,
@@ -443,7 +466,7 @@ pub(crate) fn show_edit_query_dialog_at_tab<F>(
     show_report_query_dialog(
         parent,
         connection_profiles,
-        metadata_provider,
+        names,
         Some(NewReportDraft {
             title: draft.title,
             description: draft.description,
@@ -485,15 +508,27 @@ pub(crate) fn sql_execution_review_reasons(sql_variant: &str, sql_text: &str) ->
 /// parsed again.
 fn remembered_unsafe_statements(sql_variant: &str, sql_text: &str) -> Option<Vec<String>> {
     super::sql_check_memo::remembered(sql_variant, sql_text, || {
-        find_unsafe_statements(dialect_from_name(sql_variant).as_ref(), sql_text)
+        classified_statements(sql_variant, sql_text)
     })
+}
+
+/// Returns the unsafe statements in SQL of one variant, or nothing when it cannot be parsed.
+fn classified_statements(sql_variant: &str, sql_text: &str) -> Option<Vec<String>> {
+    let checker = sql_dialects::named(sql_variant).checker;
+    let readable = checker.readable(sql_text);
+    let mut found = find_unsafe_statements(checker.dialect().as_ref(), &readable)?;
+    // What was replaced for the parser counts here as well.
+    if readable != sql_text {
+        collect_conservative_review_reasons(sql_text, &mut found);
+    }
+    Some(found)
 }
 
 /// Opens the shared report-query editor used by both create and edit flows.
 fn show_report_query_dialog(
     parent: &gtk::ApplicationWindow,
     connection_profiles: &[ConnectionProfile],
-    metadata_provider: SqlCompletionMetadataProvider,
+    names: SqlNames,
     initial_draft: Option<NewReportDraft>,
     available_prompts: Vec<ReportPrompt>,
     mode: ReportDialogMode,
@@ -564,18 +599,23 @@ fn show_report_query_dialog(
         .collect::<Vec<_>>();
     let prompt_names_state = Rc::new(RefCell::new(prompt_names));
     let prompt_insert_button = build_insert_prompt_button(&prompt_names_state.borrow());
+    let shortcut = gtk::accelerator_parse(FORMAT_SHORTCUT).map_or_else(String::new, |(key, modifiers)| gtk::accelerator_get_label(key, modifiers).to_string());
+    let format_button = build_editor_button(crate::icons::FORMAT_SQL_ICON_NAME, "Format SQL", &format!("Format SQL ({shortcut})"));
     let header_row = build_header_row(
         &connection_selector,
         &variant_selector,
         &prompt_insert_button,
+        &format_button,
     );
     let (editor, editor_buffer, editor_view) = build_sql_editor();
     let keyword_completion = install_keyword_completion(
         &editor_buffer,
         &editor_view,
-        metadata_provider,
+        names,
+        initial_draft.as_ref().and_then(|draft| draft.selected_schema.clone()),
         prompt_names_state.clone(),
     );
+    install_names_updates(&dialog, &editor_buffer, &editor_view, &keyword_completion);
     update_schema_prompt_completion_availability(
         &keyword_completion,
         connection_profiles,
@@ -616,9 +656,11 @@ fn show_report_query_dialog(
         &connection_selector,
         &keyword_completion,
         connection_profiles,
+        &editor_buffer,
     );
     update_editor_safe_mode_style(&editor_view, safe_mode_check.is_active());
     let validation_row = build_validation_row();
+    install_formatting(&format_button, &editor_buffer, &editor_view, &keyword_completion, &validation_row);
     let submit_button_holder = Rc::new(RefCell::new(None::<gtk::Button>));
     let prompt_panel = build_prompt_manager_panel(
         &dialog,
@@ -804,6 +846,7 @@ fn show_report_query_dialog(
         &header_row,
         &editor,
         &validation_row,
+        &keyword_completion.hint,
         &prompt_panel.root,
     );
     notebook.set_current_page(Some(notebook_page_for_initial_tab(initial_tab)));
@@ -1159,6 +1202,7 @@ fn build_dialog_notebook(
     header_row: &gtk::Box,
     editor: &gtk::Overlay,
     validation_row: &gtk::Label,
+    names_hint: &gtk::Label,
     prompt_panel: &gtk::Box,
 ) -> gtk::Notebook {
     let notebook = gtk::Notebook::new();
@@ -1186,6 +1230,7 @@ fn build_dialog_notebook(
     query_editor_area.append(header_row);
     query_editor_area.append(editor);
     query_editor_area.append(validation_row);
+    query_editor_area.append(names_hint);
     query_page.append(&query_editor_area);
 
     let prompts_page = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -1250,6 +1295,7 @@ fn build_header_row(
     connection_selector: &gtk::ComboBoxText,
     variant_selector: &gtk::ComboBoxText,
     prompt_insert_button: &gtk::Button,
+    format_button: &gtk::Button,
 ) -> gtk::Box {
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
 
@@ -1266,16 +1312,26 @@ fn build_header_row(
     row.append(connection_selector);
     row.append(&variant_label);
     row.append(variant_selector);
-    row.append(prompt_insert_button);
     row.append(&spacer);
+    row.append(prompt_insert_button);
+    row.append(format_button);
     row
 }
 
 /// Builds the prompt insertion button shown above the SQL editor.
 fn build_insert_prompt_button(prompt_names: &[String]) -> gtk::Button {
-    let button = gtk::Button::with_label("Insert Prompt");
+    let button = build_editor_button(crate::icons::PROMPT_INSERT_ICON_NAME, "Insert Prompt", "Insert Prompt");
     button.set_sensitive(!prompt_names.is_empty());
-    button.set_tooltip_text(Some("Insert one of this report's prompt variables."));
+    button
+}
+
+/// Builds a button with only an icon for the row above the SQL editor.
+fn build_editor_button(icon_name: &str, name: &str, tooltip: &str) -> gtk::Button {
+    let icon = gtk::Image::from_icon_name(icon_name);
+    icon.set_pixel_size(crate::icons::EDITOR_ICON_SIZE);
+    let button = gtk::Button::builder().child(&icon).tooltip_text(tooltip).build();
+    button.add_css_class("image-button");
+    button.update_property(&[gtk::accessible::Property::Label(name)]);
     button
 }
 
@@ -1317,8 +1373,8 @@ fn install_insert_prompt_button(
 /// Builds the SQL dialect selector used by validation and future save logic.
 fn build_variant_selector() -> gtk::ComboBoxText {
     let selector = gtk::ComboBoxText::new();
-    for variant_name in SQL_VARIANTS {
-        selector.append_text(variant_name);
+    for name in sql_dialects::names() {
+        selector.append_text(name);
     }
     selector.set_active(Some(0));
     selector.set_tooltip_text(Some("Select the SQL dialect used by this report."));
@@ -1327,9 +1383,9 @@ fn build_variant_selector() -> gtk::ComboBoxText {
 
 /// Selects one SQL dialect in the combo box when that dialect is available.
 fn set_variant_selector_value(selector: &gtk::ComboBoxText, sql_variant: &str) {
-    if let Some(index) = SQL_VARIANTS
+    if let Some(index) = sql_dialects::names()
         .iter()
-        .position(|candidate| *candidate == sql_variant)
+        .position(|name| *name == sql_variant)
     {
         selector.set_active(Some(index as u32));
     }
@@ -1401,6 +1457,8 @@ fn build_sql_editor() -> (gtk::Overlay, sourceview5::Buffer, sourceview5::View) 
     view.set_auto_indent(true);
     view.set_vexpand(true);
     view.set_hexpand(true);
+    view.add_css_class("sql-editor");
+    keep_text_off_scrollbars(&view);
 
     let scroller = gtk::ScrolledWindow::new();
     scroller.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Automatic);
@@ -1415,50 +1473,88 @@ fn build_sql_editor() -> (gtk::Overlay, sourceview5::Buffer, sourceview5::View) 
     (overlay, buffer, view)
 }
 
+/// Leaves the right and bottom edge of the editor blank, because the scrollbars are drawn on top of it there.
+///
+/// These are gutters, not margins: a margin scrolls with the text, so the bars would still cover the lines
+/// in the middle of a long query.
+fn keep_text_off_scrollbars(view: &sourceview5::View) {
+    let blank = |width, height| gtk::Box::builder().width_request(width).height_request(height).can_target(false).build();
+    view.set_gutter(gtk::TextWindowType::Right, Some(&blank(SCROLLBAR_SPACE, -1)));
+    view.set_gutter(gtk::TextWindowType::Bottom, Some(&blank(-1, SCROLLBAR_SPACE)));
+}
+
 /// Installs keyword completion on the SQL editor.
 fn install_keyword_completion(
     editor_buffer: &sourceview5::Buffer,
     editor_view: &sourceview5::View,
-    metadata_provider: SqlCompletionMetadataProvider,
+    names: SqlNames,
+    selected_schema: Option<String>,
     prompt_names: Rc<RefCell<Vec<String>>>,
 ) -> SqlKeywordCompletion {
-    let listbox = gtk::ListBox::new();
-    listbox.set_selection_mode(gtk::SelectionMode::Single);
-    listbox.add_css_class("sql-keyword-completion-list");
+    // Choosing needs the list, and the list what choosing does.
+    let chosen: Rc<RefCell<Option<Box<dyn Fn(&str)>>>> = Rc::default();
+    let list = Suggestions::new({
+        let chosen = chosen.clone();
+        move |name| {
+            if let Some(choose) = chosen.borrow().as_ref() {
+                choose(name);
+            }
+        }
+    });
 
     let popover = gtk::Popover::builder()
         .autohide(false)
         .has_arrow(false)
-        .child(&listbox)
+        .halign(gtk::Align::Start)
+        .child(&list.root)
         .build();
     popover.add_css_class("sql-keyword-completion-popover");
     popover.set_parent(editor_view);
     popover.set_visible(false);
 
+    let connection_name = Rc::new(RefCell::new(None::<String>));
+    let act = |act: fn(&SqlNames, Option<&str>)| {
+        let (names, connection_name) = (names.clone(), connection_name.clone());
+        move || {
+            let connection_name = connection_name.borrow().clone();
+            act(&names, connection_name.as_deref());
+        }
+    };
+    let hint = super::sql_names_hint::build(act(SqlNames::connect), act(SqlNames::retry));
+    let menu = gtk::gio::Menu::new();
+    let format = gtk::gio::MenuItem::new(Some("Format SQL"), Some("sql-editor.format"));
+    format.set_attribute_value("accel", Some(&FORMAT_SHORTCUT.to_variant()));
+    menu.append_item(&format);
+    menu.append(Some("Refresh Table and Field Names"), Some("sql-names.refresh"));
+    editor_view.set_extra_menu(Some(&menu));
+    let actions = gtk::gio::SimpleActionGroup::new();
+    let refresh_action = gtk::gio::SimpleAction::new("refresh", None);
+    let refresh = act(SqlNames::refresh);
+    refresh_action.connect_activate(move |_, _| refresh());
+    actions.add_action(&refresh_action);
+    editor_view.insert_action_group("sql-names", Some(&actions));
+
     let completion = SqlKeywordCompletion {
         popover,
-        listbox,
+        list,
         sql_variant: Rc::new(RefCell::new(String::from("Generic SQL"))),
-        connection_name: Rc::new(RefCell::new(None)),
-        metadata_provider,
+        connection_name,
+        names,
+        selected_schema,
+        replace: Rc::default(),
+        waiting: Rc::default(),
+        hint,
+        arguments: ArgumentHint::new(editor_view),
         prompt_names,
         schema_prompt_available: Rc::new(RefCell::new(false)),
+        stop_search: Rc::default(),
     };
 
     {
         let editor_buffer = editor_buffer.clone();
         let editor_view = editor_view.clone();
         let completion_for_rows = completion.clone();
-        completion.listbox.connect_row_activated(move |_, row| {
-            if let Some(keyword) = keyword_from_completion_row(row) {
-                insert_keyword_completion(
-                    &editor_buffer,
-                    &editor_view,
-                    &completion_for_rows,
-                    &keyword,
-                );
-            }
-        });
+        chosen.replace(Some(Box::new(move |name| insert_keyword_completion(&editor_buffer, &editor_view, &completion_for_rows, name))));
     }
 
     {
@@ -1475,8 +1571,127 @@ fn install_keyword_completion(
         });
     }
 
+    {
+        let (editor_view, completion) = (editor_view.clone(), completion.clone());
+        editor_buffer.connect_cursor_position_notify(move |editor_buffer| {
+            let call = with_completion_request(editor_buffer, &completion, None, |request| request.call());
+            completion.arguments.update(&editor_view, editor_buffer, call);
+        });
+    }
+
     install_keyword_completion_key_handling(editor_buffer, editor_view, &completion);
     completion
+}
+
+/// Lets the button, the editor's menu and Ctrl+Shift+F lay out the SQL in the editor.
+fn install_formatting(button: &gtk::Button, editor_buffer: &sourceview5::Buffer, editor_view: &sourceview5::View, completion: &SqlKeywordCompletion, status_label: &gtk::Label) {
+    let format: Rc<dyn Fn()> = {
+        let (editor_buffer, editor_view, completion, status_label) = (editor_buffer.clone(), editor_view.clone(), completion.clone(), status_label.clone());
+        Rc::new(move || format_editor(&editor_buffer, &editor_view, &completion, &status_label))
+    };
+    button.connect_clicked({
+        let (format, editor_view) = (format.clone(), editor_view.clone());
+        move |_| {
+            format();
+            editor_view.grab_focus();
+        }
+    });
+    let action = gtk::gio::SimpleAction::new("format", None);
+    action.connect_activate({
+        let format = format.clone();
+        move |_, _| format()
+    });
+    let actions = gtk::gio::SimpleActionGroup::new();
+    actions.add_action(&action);
+    editor_view.insert_action_group("sql-editor", Some(&actions));
+
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    keys.connect_key_pressed(move |_, key, _, state| {
+        let is_wanted = state.contains(crate::platform::primary_modifier() | gdk::ModifierType::SHIFT_MASK) && matches!(key, gdk::Key::f | gdk::Key::F);
+        if is_wanted {
+            format();
+            glib::Propagation::Stop
+        } else {
+            glib::Propagation::Proceed
+        }
+    });
+    editor_view.add_controller(keys);
+}
+
+fn format_editor(editor_buffer: &sourceview5::Buffer, editor_view: &sourceview5::View, completion: &SqlKeywordCompletion, status_label: &gtk::Label) {
+    completion.waiting.set(None);
+    completion.hide();
+    let sql = editor_buffer.text(&editor_buffer.start_iter(), &editor_buffer.end_iter(), false);
+    let dialect = crate::sql_dialects::named(&completion.sql_variant.borrow());
+    let formatted = match sql_format::format(&sql, dialect, &FormatOptions::default()) {
+        Ok(formatted) => formatted,
+        Err(error) => return status_label.set_label(&error.to_string()),
+    };
+    if formatted == sql.as_str() {
+        return;
+    }
+    let cursor = sql_format::same_place(&sql, editor_buffer.cursor_position().max(0) as usize, &formatted);
+    // One step for Undo.
+    editor_buffer.begin_user_action();
+    editor_buffer.delete(&mut editor_buffer.start_iter(), &mut editor_buffer.end_iter());
+    editor_buffer.insert(&mut editor_buffer.start_iter(), &formatted);
+    editor_buffer.place_cursor(&editor_buffer.iter_at_offset(cursor as i32));
+    editor_buffer.end_user_action();
+    // The new text is no reason to suggest something.
+    completion.waiting.set(None);
+    completion.hide();
+    editor_view.scroll_mark_onscreen(&editor_buffer.get_insert());
+}
+
+/// Follows the names that the application reads and the state of the connection for as long as the dialog is open.
+fn install_names_updates(dialog: &gtk::Window, editor_buffer: &sourceview5::Buffer, editor_view: &sourceview5::View, completion: &SqlKeywordCompletion) {
+    let editor = completion.names.open_editor({
+        let (editor_buffer, editor_view, completion) = (editor_buffer.clone(), editor_view.clone(), completion.clone());
+        move || {
+            request_missing_names(&editor_buffer, &completion);
+            // Suggestions that were asked for appear when their names arrive, unless the user went on.
+            if let Some((cursor, force_open)) = completion.waiting.get()
+                && cursor == editor_buffer.cursor_position()
+                && editor_view.has_focus()
+            {
+                update_keyword_completion_popup(&editor_buffer, &editor_view, &completion, force_open);
+            }
+        }
+    });
+    let names = completion.names.clone();
+    // The dialog's own parts keep it alive after it is closed, so that it is not destroyed then.
+    dialog.connect_unrealize(move |_| names.close_editor(editor));
+}
+
+/// Has the names read that the SQL in the editor has a use for, and says so under the editor when that is not possible.
+/// Returns whether names may still arrive.
+fn request_missing_names(editor_buffer: &sourceview5::Buffer, completion: &SqlKeywordCompletion) -> bool {
+    let connection_name = completion.connection_name.borrow().clone();
+    let connection_name = connection_name.as_deref();
+    let (metadata, _) = completion.names.of(connection_name);
+    let needed = with_completion_request(editor_buffer, completion, metadata.as_deref(), |request| request.names_needed());
+    let is_waiting = metadata.is_none() || !needed.is_empty();
+    completion.names.want(connection_name, needed);
+    let (_, status) = completion.names.of(connection_name);
+    super::sql_names_hint::show(&completion.hint, connection_name, &status);
+    is_waiting
+}
+
+fn with_completion_request<T>(
+    editor_buffer: &sourceview5::Buffer,
+    completion: &SqlKeywordCompletion,
+    metadata: Option<&SqlMetadata>,
+    work: impl FnOnce(SqlCompletionRequest) -> T,
+) -> T {
+    let sql_text = editor_buffer.text(&editor_buffer.start_iter(), &editor_buffer.end_iter(), false);
+    work(SqlCompletionRequest {
+        sql_variant: &completion.sql_variant.borrow(),
+        sql_text: &sql_text,
+        cursor: editor_buffer.cursor_position().max(0) as usize,
+        metadata,
+        selected_schema: completion.selected_schema.as_deref(),
+    })
 }
 
 /// Updates SQL keyword proposals whenever the selected SQL dialect changes.
@@ -1495,7 +1710,7 @@ fn install_keyword_completion_variant_updates(
             &completion,
             selector.active_text().as_deref().unwrap_or("Generic SQL"),
         );
-        completion.popover.popdown();
+        completion.hide();
     });
 }
 
@@ -1514,13 +1729,17 @@ fn install_keyword_completion_connection_updates(
     connection_selector: &gtk::ComboBoxText,
     completion: &SqlKeywordCompletion,
     connection_profiles: &[ConnectionProfile],
+    editor_buffer: &sourceview5::Buffer,
 ) {
+    request_missing_names(editor_buffer, completion);
+    let editor_buffer = editor_buffer.clone();
     let completion = completion.clone();
     let connection_profiles = connection_profiles.to_vec();
     connection_selector.connect_changed(move |selector| {
         update_keyword_completion_connection(&completion, selector);
         update_schema_prompt_completion_availability(&completion, &connection_profiles, selector);
-        completion.popover.popdown();
+        request_missing_names(&editor_buffer, &completion);
+        completion.hide();
     });
 }
 
@@ -1572,17 +1791,34 @@ fn install_keyword_completion_key_handling(
         }
 
         if !completion.popover.is_visible() {
+            if key == gdk::Key::Escape && completion.arguments.close() {
+                return glib::Propagation::Stop;
+            }
             return glib::Propagation::Proceed;
         }
 
         match key {
             gdk::Key::Down => {
-                move_keyword_completion_selection(&completion, 1);
+                completion.list.move_by(1);
                 glib::Propagation::Stop
             }
             gdk::Key::Up => {
-                move_keyword_completion_selection(&completion, -1);
+                completion.list.move_by(-1);
                 glib::Propagation::Stop
+            }
+            gdk::Key::Page_Down | gdk::Key::KP_Page_Down => {
+                completion.list.move_page(1);
+                glib::Propagation::Stop
+            }
+            gdk::Key::Page_Up | gdk::Key::KP_Page_Up => {
+                completion.list.move_page(-1);
+                glib::Propagation::Stop
+            }
+            // With nothing selected these keys do what they always do.
+            gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::Tab if completion.list.selected().is_none() => {
+                completion.waiting.set(None);
+                completion.hide();
+                glib::Propagation::Proceed
             }
             gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::Tab => {
                 insert_selected_keyword_completion(
@@ -1593,7 +1829,8 @@ fn install_keyword_completion_key_handling(
                 glib::Propagation::Stop
             }
             gdk::Key::Escape => {
-                completion.popover.popdown();
+                completion.waiting.set(None);
+                completion.hide();
                 glib::Propagation::Stop
             }
             _ => glib::Propagation::Proceed,
@@ -1710,8 +1947,11 @@ fn update_keyword_completion_popup(
     completion: &SqlKeywordCompletion,
     force_open: bool,
 ) {
+    let may_get_names = request_missing_names(editor_buffer, completion);
+    completion.waiting.set(None);
+    completion.stop_search.borrow().store(true, Ordering::Relaxed);
     if !editor_can_show_completion_popup(editor_view) {
-        completion.popover.popdown();
+        completion.hide();
         return;
     }
 
@@ -1729,59 +1969,87 @@ fn update_keyword_completion_popup(
                     .to_ascii_lowercase()
                     .starts_with(&prompt_prefix.to_ascii_lowercase())
             })
-            .map(|prompt_name| format!("??{prompt_name}??"))
+            .map(|prompt_name| Suggestion::from(format!("??{prompt_name}??")))
             .collect::<Vec<_>>();
         if matches.is_empty() {
-            completion.popover.popdown();
+            completion.hide();
             return;
         }
 
-        populate_keyword_completion_rows(&completion.listbox, &matches);
-        if let Some(first_row) = completion.listbox.row_at_index(0) {
-            completion.listbox.select_row(Some(&first_row));
-        }
+        completion.list.show(&matches, true, false);
         point_keyword_completion_at_cursor(editor_buffer, editor_view, completion);
         completion.popover.popup();
         return;
     }
 
-    let prefix = current_completion_prefix(editor_buffer).unwrap_or_default();
-    let follows_dot = cursor_follows_completion_dot(editor_buffer);
-
-    if !force_open && prefix.len() < 2 && !follows_dot {
-        completion.popover.popdown();
+    let (metadata, _) = completion.names.of(completion.connection_name.borrow().as_deref());
+    let found = with_completion_request(editor_buffer, completion, metadata.as_deref(), |request| request.complete());
+    if !force_open && !found.is_begun {
+        completion.hide();
         return;
     }
+    if may_get_names {
+        completion.waiting.set(Some((editor_buffer.cursor_position(), force_open)));
+    }
+    completion.replace.set((found.replace.start as i32, found.replace.end as i32));
+    if found.is_partial && let Some(metadata) = metadata {
+        search_with_typos(editor_buffer, editor_view, completion, metadata);
+        if found.items.is_empty() && completion.popover.is_visible() {
+            // What is there stays until the result is, as the list would flicker with each letter otherwise.
+            completion.list.unselect();
+            return;
+        }
+    }
+    show_found_names(editor_buffer, editor_view, completion, found);
+}
 
-    let sql_text = editor_buffer
-        .text(
-            &editor_buffer.start_iter(),
-            &editor_buffer.end_iter(),
-            false,
-        )
-        .to_string();
-    let connection_name = completion.connection_name.borrow().clone();
-    let metadata = (completion.metadata_provider)(connection_name.as_deref());
-    let matches = complete_sql(
-        &completion.sql_variant.borrow(),
-        &sql_text,
-        editor_buffer.cursor_position().max(0) as usize,
-        metadata.as_ref(),
-    )
-    .into_iter()
-    .map(|item| item.insert_text)
-    .collect::<Vec<_>>();
+fn show_found_names(editor_buffer: &sourceview5::Buffer, editor_view: &sourceview5::View, completion: &SqlKeywordCompletion, found: SqlCompletion) {
+    let matches = found.items.into_iter().map(|item| Suggestion { name: item.insert_text, detail: item.detail }).collect::<Vec<_>>();
     if matches.is_empty() {
+        // Names with typos may still follow.
         completion.popover.popdown();
         return;
     }
 
-    populate_keyword_completion_rows(&completion.listbox, &matches);
-    if let Some(first_row) = completion.listbox.row_at_index(0) {
-        completion.listbox.select_row(Some(&first_row));
-    }
+    // The names may have come while the user was choosing already.
+    completion.list.show(&matches, found.is_close, completion.popover.is_visible());
     point_keyword_completion_at_cursor(editor_buffer, editor_view, completion);
     completion.popover.popup();
+}
+
+/// Looks for names with typos in the background, and shows them with the others unless the user went on.
+fn search_with_typos(editor_buffer: &sourceview5::Buffer, editor_view: &sourceview5::View, completion: &SqlKeywordCompletion, metadata: Arc<SqlMetadata>) {
+    let stop = Arc::<AtomicBool>::default();
+    completion.stop_search.replace(stop.clone());
+    let cursor = editor_buffer.cursor_position();
+    let sql_text = editor_buffer.text(&editor_buffer.start_iter(), &editor_buffer.end_iter(), false).to_string();
+    let (sql_variant, selected_schema) = (completion.sql_variant.borrow().clone(), completion.selected_schema.clone());
+    let search = gtk::gio::spawn_blocking({
+        let stop = stop.clone();
+        move || {
+            let request = SqlCompletionRequest {
+                sql_variant: &sql_variant,
+                sql_text: &sql_text,
+                cursor: cursor.max(0) as usize,
+                metadata: Some(&metadata),
+                selected_schema: selected_schema.as_deref(),
+            };
+            request.complete_with_typos(&stop)
+        }
+    });
+    let (editor_buffer, editor_view, completion) = (editor_buffer.clone(), editor_view.clone(), completion.clone());
+    glib::spawn_future_local(async move {
+        let found = search.await;
+        if stop.load(Ordering::Relaxed) {
+            return;
+        }
+        match found {
+            Ok(found) if cursor == editor_buffer.cursor_position() && editor_view.has_focus() && editor_can_show_completion_popup(&editor_view) => {
+                show_found_names(&editor_buffer, &editor_view, &completion, found);
+            }
+            _ => completion.popover.popdown(),
+        }
+    });
 }
 
 /// Returns whether the SQL editor is attached deeply enough for popup windows.
@@ -1796,40 +2064,12 @@ fn editor_can_show_completion_popup(editor_view: &sourceview5::View) -> bool {
     editor_view.root().is_some() && editor_view.is_mapped()
 }
 
-/// Returns whether the cursor is immediately after a qualifier dot.
-fn cursor_follows_completion_dot(editor_buffer: &sourceview5::Buffer) -> bool {
-    let cursor = editor_buffer.iter_at_offset(editor_buffer.cursor_position());
-    let mut previous = cursor;
-    previous.backward_char() && previous.char() == '.'
-}
-
 /// Returns the selected saved connection name from a combo box.
 fn active_connection_name(connection_selector: &gtk::ComboBoxText) -> Option<String> {
     connection_selector
         .active_id()
         .map(|value| value.to_string())
         .filter(|value| !value.trim().is_empty())
-}
-
-/// Returns the identifier prefix immediately before the editor cursor.
-fn current_completion_prefix(editor_buffer: &sourceview5::Buffer) -> Option<String> {
-    let cursor = editor_buffer.iter_at_offset(editor_buffer.cursor_position());
-    let mut start = cursor;
-
-    while start.backward_char() {
-        let current_char = start.char();
-        if !is_sql_completion_identifier_char(current_char) {
-            start.forward_char();
-            break;
-        }
-    }
-
-    let prefix = editor_buffer.text(&start, &cursor, false).to_string();
-    if prefix.is_empty() {
-        None
-    } else {
-        Some(prefix)
-    }
 }
 
 /// Returns the prompt variable prefix when the cursor follows a `??` prompt marker.
@@ -1924,34 +2164,13 @@ fn point_keyword_completion_at_cursor(
     completion.popover.set_pointing_to(Some(&pointing_to));
 }
 
-/// Moves the selected completion row by one signed step.
-fn move_keyword_completion_selection(completion: &SqlKeywordCompletion, direction: i32) {
-    let Some(selected_row) = completion.listbox.selected_row() else {
-        if let Some(first_row) = completion.listbox.row_at_index(0) {
-            completion.listbox.select_row(Some(&first_row));
-        }
-        return;
-    };
-
-    let next_index = (selected_row.index() + direction).max(0);
-    if let Some(next_row) = completion.listbox.row_at_index(next_index) {
-        completion.listbox.select_row(Some(&next_row));
-    }
-}
-
 /// Inserts the currently selected keyword completion.
 fn insert_selected_keyword_completion(
     editor_buffer: &sourceview5::Buffer,
     editor_view: &sourceview5::View,
     completion: &SqlKeywordCompletion,
 ) {
-    let Some(selected_row) = completion.listbox.selected_row() else {
-        return;
-    };
-    let Some(keyword) = keyword_from_completion_row(&selected_row) else {
-        return;
-    };
-
+    let Some(keyword) = completion.list.selected() else { return };
     insert_keyword_completion(editor_buffer, editor_view, completion, &keyword);
 }
 
@@ -1975,22 +2194,14 @@ fn insert_keyword_completion(
         return;
     }
 
-    let cursor = editor_buffer.iter_at_offset(editor_buffer.cursor_position());
-    let mut start = cursor;
-
-    while start.backward_char() {
-        if !is_sql_completion_identifier_char(start.char()) {
-            start.forward_char();
-            break;
-        }
-    }
-
-    let mut delete_start = start;
-    let mut delete_end = cursor;
-    editor_buffer.delete(&mut delete_start, &mut delete_end);
-    let mut insert_at = editor_buffer.iter_at_offset(delete_start.offset());
-    editor_buffer.insert(&mut insert_at, keyword);
-    completion.popover.popdown();
+    let (start, end) = completion.replace.get();
+    editor_buffer.begin_user_action();
+    editor_buffer.delete(&mut editor_buffer.iter_at_offset(start), &mut editor_buffer.iter_at_offset(end));
+    editor_buffer.insert(&mut editor_buffer.iter_at_offset(start), keyword);
+    editor_buffer.end_user_action();
+    // The names that this choice has read are not to open the list again.
+    completion.waiting.set(None);
+    completion.hide();
     editor_view.grab_focus();
 }
 
@@ -2004,7 +2215,7 @@ fn insert_prompt_completion(
     let Some((start_offset, end_offset)) = prompt_completion_range_before_cursor(editor_buffer)
     else {
         insert_prompt_token_at_cursor(editor_buffer, editor_view, token_text.trim_matches('?'));
-        completion.popover.popdown();
+        completion.hide();
         return;
     };
 
@@ -2013,7 +2224,7 @@ fn insert_prompt_completion(
     editor_buffer.delete(&mut start, &mut end);
     let mut insert_at = editor_buffer.iter_at_offset(start.offset());
     editor_buffer.insert(&mut insert_at, token_text);
-    completion.popover.popdown();
+    completion.hide();
     editor_view.grab_focus();
 }
 
@@ -2342,7 +2553,8 @@ fn install_find_replace_shortcuts(
         }
 
         match key {
-            gdk::Key::f | gdk::Key::F => {
+            // With Shift it formats the SQL.
+            gdk::Key::f | gdk::Key::F if !state.contains(gdk::ModifierType::SHIFT_MASK) => {
                 show_find_replace_bar(&bar_for_shortcuts, false);
                 refresh_find_matches(&editor_buffer_for_shortcuts, &bar_for_shortcuts);
                 glib::Propagation::Stop
@@ -2712,6 +2924,12 @@ fn install_sql_editor_css() {
             color: rgba(0, 0, 0, 0.8);
         }
 
+        /* The blank edges look like the text area. */
+        textview.sql-editor border.right,
+        textview.sql-editor border.bottom {
+            background: none;
+        }
+
         textview.unsafe-sql-editor,
         textview.unsafe-sql-editor text,
         sourceview.unsafe-sql-editor,
@@ -2740,8 +2958,14 @@ fn install_sql_editor_css() {
             min-width: 160px;
         }
 
+        .sql-keyword-completion-list {
+            background: none;
+        }
+
         .sql-keyword-completion-list row {
             border-radius: 4px;
+            min-height: 0;
+            padding: 0;
         }
 
         .report-description-editor {
@@ -3717,6 +3941,7 @@ enum ValidationErrorKind {
 /// Validates SQL text against the currently selected dialect.
 fn validate_sql(sql_variant: &str, sql_text: &str) -> Result<String, ValidationError> {
     let dialect = dialect_from_name(sql_variant);
+    let sql_text = &*sql_dialects::named(sql_variant).checker.readable(sql_text);
 
     let mut tokenizer = Tokenizer::new(dialect.as_ref(), sql_text);
     let tokens = tokenizer
@@ -3737,13 +3962,13 @@ fn validate_sql(sql_variant: &str, sql_text: &str) -> Result<String, ValidationE
         kind: ValidationErrorKind::Syntax,
     })?;
 
-    Ok(format!("{sql_variant} SQL is valid."))
+    Ok(format!("{} SQL is valid.", sql_variant.trim_end_matches(" SQL")))
 }
 
 /// Validates that safe mode can allow the supplied SQL text.
 fn validate_sql_safety(sql_variant: &str, sql_text: &str) -> Result<(), ValidationError> {
     let dialect = dialect_from_name(sql_variant);
-    validate_sql_safety_with_dialect(dialect.as_ref(), sql_text)
+    validate_sql_safety_with_dialect(dialect.as_ref(), &sql_dialects::named(sql_variant).checker.readable(sql_text))
 }
 
 /// Validates that the parsed SQL consists only of safe SELECT statements.
@@ -3821,6 +4046,22 @@ fn collect_conservative_review_reasons(sql: &str, reasons: &mut Vec<String>) {
 
 #[cfg(test)]
 mod safety_audit_regressions {
+    /// The queries that go with each dialect: those that only read are allowed, the others are not.
+    #[test]
+    fn sql_samples_of_every_dialect_are_told_apart() {
+        let samples: serde_json::Value = serde_json::from_str(include_str!("../sql_dialects/samples.json")).unwrap();
+        for dialect in crate::sql_dialects::all() {
+            let of = |kind: &str| samples[&dialect.name][kind].as_array().cloned().unwrap_or_default();
+            let reasons = |sql: &serde_json::Value| super::sql_execution_review_reasons(&dialect.name, sql.as_str().unwrap());
+            for sql in of("valid") {
+                assert_eq!(reasons(&sql), Vec::<String>::new(), "{}: {sql}", dialect.name);
+            }
+            for sql in of("changes").iter().chain(&of("not_understood")) {
+                assert!(!reasons(sql).is_empty(), "{}: {sql}", dialect.name);
+            }
+        }
+    }
+
     /// Replays every recorded audit input under all five dialects. Expectations
     /// identify previously missed operations explicitly rather than snapshotting
     /// the new checker. Conditional effects and SQLite-invalid probes retain
@@ -3862,6 +4103,25 @@ mod safety_audit_regressions {
             std::fs::write(path, serde_json::to_vec_pretty(&results).unwrap()).unwrap();
         }
         assert!(failures.is_empty(), "Audit regressions:\n{}", failures.join("\n"));
+    }
+
+    /// The dialects that came after the audit have to stop at least what all of the audited ones stop.
+    #[test]
+    fn sql_safety_audit_corpus_holds_for_every_dialect() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!("../../tests/fixtures/sql_safety_audit.json")).unwrap();
+        let mut failures = Vec::new();
+        for case in fixture["cases"].as_array().unwrap() {
+            let sql = case["audit_prepared_sql"].as_str().unwrap();
+            let is_required = sql.contains('\0') || case["expected_review"].as_object().unwrap().values().all(|value| value == true);
+            let is_harmless = matches!(case["category"].as_str(), Some("read-only-control" | "bound-parameter-control"));
+            for dialect in crate::sql_dialects::all().iter().filter(|dialect| case["expected_review"].get(&dialect.name).is_none()) {
+                let reasons = super::sql_execution_review_reasons(&dialect.name, sql);
+                if (is_required && reasons.is_empty()) || (is_harmless && !is_required && !reasons.is_empty()) {
+                    failures.push(format!("{} {}: {sql:?} {reasons:?}", case["id"], dialect.name));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
     }
 
     /// Exercise the AST collector directly so token-level fallback cannot hide
@@ -3989,13 +4249,7 @@ fn statement_name(statement: &Statement) -> String {
 
 /// Returns the sqlparser dialect that matches the currently selected variant.
 fn dialect_from_name(name: &str) -> Box<dyn Dialect> {
-    match name {
-        "PostgreSQL" => Box::new(PostgreSqlDialect {}),
-        "MySQL" => Box::new(MySqlDialect {}),
-        "SQLite" => Box::new(SQLiteDialect {}),
-        "Snowflake" => Box::new(SnowflakeDialect {}),
-        _ => Box::new(GenericDialect {}),
-    }
+    sql_dialects::named(name).checker.dialect()
 }
 
 /// Applies a best-effort SQL variant inferred from the selected connection.
@@ -4032,23 +4286,8 @@ fn infer_sql_variant_for_connection(profile: &ConnectionProfile) -> &'static str
         return "SQLite";
     }
 
-    infer_sql_variant_for_driver_name(&profile.driver_name).unwrap_or("Generic SQL")
-}
-
-/// Infers an ODBC SQL variant from the driver name when possible.
-fn infer_sql_variant_for_driver_name(driver_name: &str) -> Option<&'static str> {
-    let lower = driver_name.to_ascii_lowercase();
-    if lower.contains("sqlite") {
-        Some("SQLite")
-    } else if lower.contains("snowflake") {
-        Some("Snowflake")
-    } else if lower.contains("postgresql") || lower.contains("postgres") || lower.contains("psql") {
-        Some("PostgreSQL")
-    } else if lower.contains("mysql") || lower.contains("mariadb") {
-        Some("MySQL")
-    } else {
-        None
-    }
+    let server = profile.fields.iter().find(|field| field.key == "server").map_or("", |field| field.value.as_str());
+    sql_dialects::of_connection(&profile.driver_name, server).map_or(sql_dialects::GENERIC, |dialect| dialect.name.as_str())
 }
 
 /// Formats a parser error message using the best token location available.
@@ -4245,7 +4484,7 @@ mod tests {
         build_imported_report_draft, build_validation_choice_dialog,
         compute_report_editor_query_diff, compute_report_editor_query_diff_by_uuid,
         infer_sql_variant_for_connection, infer_sql_variant_for_connection_name,
-        infer_sql_variant_for_driver_name, prompt_completion_prefix_at,
+        prompt_completion_prefix_at,
         query_parts_from_rendered_text, sql_for_validation, validate_report_queries,
         validate_sql_safety,
     };
@@ -4968,40 +5207,6 @@ mod tests {
             infer_sql_variant_for_connection(&profile),
             "SQLite",
             "SQLite profiles should select the SQLite SQL variant."
-        );
-    }
-
-    #[test]
-    fn sql_variant_inference_guesses_common_odbc_driver_names() {
-        /*
-         * ODBC drivers expose vendor-specific names rather than a normalized
-         * database family. These checks keep the lightweight heuristic honest
-         * for the driver names users are likely to see in the dialog.
-         */
-        assert_eq!(
-            infer_sql_variant_for_driver_name("SnowflakeDSIIDriver"),
-            Some("Snowflake"),
-            "Snowflake driver names should map to the Snowflake dialect."
-        );
-        assert_eq!(
-            infer_sql_variant_for_driver_name("PostgreSQL Unicode"),
-            Some("PostgreSQL"),
-            "PostgreSQL driver names should map to the PostgreSQL dialect."
-        );
-        assert_eq!(
-            infer_sql_variant_for_driver_name("psqlODBC"),
-            Some("PostgreSQL"),
-            "psqlODBC should map to the PostgreSQL dialect."
-        );
-        assert_eq!(
-            infer_sql_variant_for_driver_name("MariaDB ODBC 3.1 Driver"),
-            Some("MySQL"),
-            "MariaDB should use the MySQL-compatible dialect."
-        );
-        assert_eq!(
-            infer_sql_variant_for_driver_name("MySQL ODBC 8.0 Unicode Driver"),
-            Some("MySQL"),
-            "MySQL driver names should map to the MySQL dialect."
         );
     }
 

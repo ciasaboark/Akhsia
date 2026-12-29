@@ -90,11 +90,7 @@ fn schema_identifier(name: &str, variant: &str) -> String {
     let bare = chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
     if bare { return name.to_string(); }
-    if variant == "MySQL" {
-        format!("`{}`", name.replace('`', "``"))
-    } else {
-        format!("\"{}\"", name.replace('"', "\"\""))
-    }
+    crate::sql_dialects::named(variant).enclose(name)
 }
 
 #[cfg(test)]
@@ -208,7 +204,7 @@ mod tests {
             }
             let values = case["prompt_value"].as_str().map(|value|
                 HashMap::from([(String::from("p"), value.to_string())])).unwrap_or_default();
-            for variant in ["SQLite", "Generic SQL", "PostgreSQL", "MySQL", "Snowflake"] {
+            for variant in crate::sql_dialects::names() {
                 report.sql_variant = variant.to_string();
                 let prepared = build_executable_query(&report, &values);
                 if let Some(schema) = report.selected_schema.as_deref() {
