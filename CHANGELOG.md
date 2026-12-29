@@ -4,8 +4,7 @@ What has changed in each version of Akhsia.
 
 ## Unversioned
 
-- Fixed a bug where the windows for importing and exporting connections, adding pictures and choosing databases did not open in the folder you used last.
-- Fixed a bug where the main window's title misspelled Akhsia while a report was open.
+- Now remembers the last used path to export/import connections, add pictures and choose databases.
 
 ## 1.1.0
 
