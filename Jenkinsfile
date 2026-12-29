@@ -5,7 +5,8 @@
 // give it to cargo-packager.
 //
 // The packages are kept with the build: Akhsia-<version>-linux-amd64.AppImage and the Windows
-// Akhsia-<version>-windows-amd64-portable.zip and -setup.exe.
+// Akhsia-<version>-windows-amd64-portable.zip and -setup.exe. They are in dist/, and nothing else is. The website of
+// the same version is kept beside them, as website/Akhsia-<version>-website.tar.gz.
 //
 // If Jenkins sets AKHSIA_RELEASE_JOB (Manage Jenkins > System > Global properties) to a job's full name, that job may
 // copy this build's packages, and a successful build starts it with RELEASE_BRANCH and BUILD naming this build.
@@ -57,6 +58,20 @@ pipeline {
                     post {
                         success {
                             archiveArtifacts artifacts: 'dist/*.AppImage', fingerprint: true
+                        }
+                        cleanup {
+                            cleanWs()
+                        }
+                    }
+                }
+                stage('Website') {
+                    agent { label 'linux-x64 && docker' }
+                    steps {
+                        sh 'ci/website/build.sh'
+                    }
+                    post {
+                        success {
+                            archiveArtifacts artifacts: 'website/*-website.tar.gz', fingerprint: true
                         }
                         cleanup {
                             cleanWs()

@@ -30,8 +30,9 @@ src/generated/
 # Settings written to the working folder when the per-user path cannot be opened.
 /preferences.json
 
-# Built website (docs/build.sh)
+# Built website (docs/build.sh, ci/website/build.sh)
 docs/site/
+/website/
 __pycache__/
 
 # Stale output from before the website moved to docs/ (safe to delete)
