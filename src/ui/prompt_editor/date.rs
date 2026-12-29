@@ -1,8 +1,8 @@
 use relm4::gtk;
-use relm4::gtk::glib;
 use relm4::gtk::prelude::*;
 
 use crate::state::{PromptDateConfig, PromptDateDefaultKind};
+use crate::ui::date_picker;
 
 /// Owns the date-specific prompt configuration controls.
 #[derive(Clone)]
@@ -163,9 +163,6 @@ impl DatePromptConfigWidgets {
     /// Installs a small GTK calendar popover on the date selector button.
     fn install_calendar_popover(&self) {
         let calendar = gtk::Calendar::new();
-        if let Ok(today) = glib::DateTime::now_local() {
-            calendar.select_day(&today);
-        }
         let popover = gtk::Popover::builder()
             .autohide(true)
             .has_arrow(true)
@@ -175,7 +172,12 @@ impl DatePromptConfigWidgets {
 
         {
             let popover = popover.clone();
+            let calendar = calendar.clone();
+            let entry = self.default_value_entry.clone();
+            let format_entry = self.date_format_entry.clone();
             self.calendar_button.connect_clicked(move |_| {
+                let date = parse_date_with_format(entry.text().trim(), format_entry.text().trim()).ok();
+                date_picker::show_date(&calendar, date.map(|date| (date.year, date.month, date.day)));
                 popover.popup();
             });
         }
@@ -183,7 +185,7 @@ impl DatePromptConfigWidgets {
             let default_value_entry = self.default_value_entry.clone();
             let date_format_entry = self.date_format_entry.clone();
             let popover = popover.clone();
-            calendar.connect_day_selected(move |calendar| {
+            date_picker::connect_day_chosen(&calendar, move |calendar| {
                 let selected = calendar.date();
                 let formatted = format_date(
                     selected.year(),

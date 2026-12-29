@@ -4,12 +4,13 @@
 //! popover for picking a date, and reports its raw text value plus validity
 //! back to the prompt shell.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use relm4::gtk::{self, TemplateChild, glib, prelude::*, subclass::prelude::*};
 
 use crate::state::{PromptDateConfig, PromptDateDefaultKind};
+use crate::ui::date_picker;
 
 /// Private module containing the Blueprint-backed widget subclass.
 pub(crate) mod imp {
@@ -74,6 +75,8 @@ impl AkhDatePromptInputContent {
 pub(crate) struct AkhDatePromptInput {
     content: AkhDatePromptInputContent,
     date_format: String,
+    /// The last date that the box held, for the calendar to start on.
+    last_date: Rc<Cell<Option<DateReference>>>,
     value_changed_callbacks: Rc<RefCell<Vec<Box<dyn Fn(String)>>>>,
     validity_changed_callbacks: Rc<RefCell<Vec<Box<dyn Fn(bool)>>>>,
     content_changed_callbacks: Rc<RefCell<Vec<Box<dyn Fn()>>>>,
@@ -86,6 +89,7 @@ impl AkhDatePromptInput {
         let input = Self {
             content,
             date_format: config.date_format.clone(),
+            last_date: Rc::default(),
             value_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
             validity_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
             content_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
@@ -114,6 +118,7 @@ impl AkhDatePromptInput {
         let input = Self {
             content,
             date_format: config.date_format.clone(),
+            last_date: Rc::default(),
             value_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
             validity_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
             content_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
@@ -234,6 +239,9 @@ impl AkhDatePromptInput {
 
     /// Keeps the inline error label aligned with the current validation state.
     fn sync_validation_feedback(&self) {
+        if let Ok(date) = parse_date_with_format(self.raw_value().trim(), &self.date_format) {
+            self.last_date.set(Some(date));
+        }
         let message = self.validation_message();
         self.content
             .imp()
@@ -263,12 +271,16 @@ impl AkhDatePromptInput {
         }
         {
             let input = self.clone();
-            self.content
-                .imp()
-                .prompt_calendar
-                .connect_day_selected(move |calendar| {
-                    input.apply_calendar_selection(calendar);
-                });
+            date_picker::connect_day_chosen(&self.content.imp().prompt_calendar, move |calendar| {
+                input.apply_calendar_selection(calendar);
+            });
+        }
+        {
+            let calendar = self.content.imp().prompt_calendar.clone();
+            let last_date = self.last_date.clone();
+            self.content.imp().calendar_popover.connect_show(move |_| {
+                date_picker::show_date(&calendar, last_date.get().map(DateReference::parts));
+            });
         }
         self.sync_validation_feedback();
     }
@@ -335,6 +347,11 @@ impl DateReference {
     /// Builds a reference date from the supplied calendar fields.
     pub(super) fn new(year: i32, month: i32, day: i32) -> Self {
         Self { year, month, day }
+    }
+
+    /// The year, month and day.
+    pub(super) fn parts(self) -> (i32, i32, i32) {
+        (self.year, self.month, self.day)
     }
 
     /// Returns the reference date moved forward or backward by the supplied number of days.
@@ -469,7 +486,7 @@ pub(super) fn validate_date_format(format: &str) -> Result<(), String> {
 }
 
 /// Parses a date according to the configured prompt date format.
-pub(super) fn parse_date_with_format(value: &str, format: &str) -> Result<(), String> {
+pub(super) fn parse_date_with_format(value: &str, format: &str) -> Result<DateReference, String> {
     let tokens = parse_date_format(format)?;
     let parsed = parse_tokens(&tokens, value, 0, 0, ParsedDate::default())
         .ok_or_else(|| format!("Date value must match the expected date format: {format}."))?;
@@ -479,7 +496,7 @@ pub(super) fn parse_date_with_format(value: &str, format: &str) -> Result<(), St
     if parsed.day < 1 || parsed.day > days_in_month(parsed.year, parsed.month) {
         return Err(String::from("Date day is out of range."));
     }
-    Ok(())
+    Ok(DateReference::new(parsed.year, parsed.month, parsed.day))
 }
 
 /// Parsed date accumulator used by the format parser.
@@ -734,6 +751,46 @@ mod tests {
         );
     }
 
+    /// The calendar opens on the prompt's default at first, then on whatever was in the box last.
+    #[gtk::test]
+    fn the_calendar_opens_on_the_date_used_last() {
+        let config = |default_kind| PromptDateConfig {
+            default_kind,
+            default_value: None,
+            date_format: String::from("DD/MM/YYYY"),
+        };
+        let day = |offset: i32| {
+            let date = glib::DateTime::now_local().unwrap().add_days(offset).unwrap();
+            (date.year(), date.month(), date.day_of_month())
+        };
+        let window = gtk::Window::new();
+        let opens_on = |widget: &AkhDatePromptInput| {
+            window.set_child(Some(widget.widget()));
+            window.present();
+            let before = widget.raw_value();
+            let imp = widget.content().imp();
+            imp.calendar_popover.popup();
+            let date = imp.prompt_calendar.date();
+            imp.calendar_popover.popdown();
+            assert_eq!(widget.raw_value(), before, "opening the calendar changes nothing");
+            (date.year(), date.month(), date.day_of_month())
+        };
+
+        let widget = AkhDatePromptInput::from_config(&config(PromptDateDefaultKind::Tomorrow), None);
+        assert_eq!(opens_on(&widget), day(1));
+        widget.set_text("29/02/2024");
+        assert_eq!(opens_on(&widget), (2024, 2, 29));
+        for unusable in ["", "29/02/20"] {
+            widget.set_text(unusable);
+            assert_eq!(opens_on(&widget), (2024, 2, 29), "the last date that could be used");
+        }
+        let answered = AkhDatePromptInput::from_config(&config(PromptDateDefaultKind::Tomorrow), Some("05/03/2025"));
+        assert_eq!(opens_on(&answered), (2025, 3, 5), "the last answer goes before the default");
+        let blank = AkhDatePromptInput::from_config(&config(PromptDateDefaultKind::TypeIn), None);
+        assert_eq!(opens_on(&blank), day(0));
+        window.destroy();
+    }
+
     /// Verifies the calendar popover writes the selected date back into the entry.
     #[gtk::test]
     fn date_prompt_widget_applies_calendar_selection() {
@@ -749,6 +806,7 @@ mod tests {
         let calendar = widget.content().imp().prompt_calendar.clone();
         calendar
             .select_day(&glib::DateTime::from_local(2026, 7, 4, 0, 0, 0.0).expect("valid date"));
+        widget.apply_calendar_selection(&calendar);
 
         assert_eq!(
             widget.raw_value(),

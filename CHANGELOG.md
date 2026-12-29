@@ -6,6 +6,8 @@ What has changed in each version of Akhsia.
 
 - Now remembers the last used path to export/import connections, add pictures and choose databases.
 - Fixed a bug where pressing Tab in a long list of prompts could hide the title and description of the prompt you moved to.
+- Fixed a bug where the date and time pickers of prompts did not start on the date and time already entered, and could replace your date with today's.
+- Fixed a bug where prompts with a time format such as `h:mm a` or `H:mm` did not accept valid times.
 
 ## 1.1.0
 
