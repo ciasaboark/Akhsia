@@ -5,11 +5,13 @@ mod batch;
 mod connection_manager;
 pub(crate) mod connection_test;
 pub(crate) mod odbc;
+mod odbc_structure;
 mod odbc_text;
 mod parameters;
 mod schedule;
 pub(crate) mod select_sources;
 pub(crate) mod sqlite;
+pub(crate) mod structure;
 
 pub(crate) use approval::{ApprovedQuery, QueryCancellation};
 pub(crate) use batch::{

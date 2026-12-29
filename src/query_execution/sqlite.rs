@@ -8,6 +8,7 @@ use super::ReportExecutionUpdate;
 use super::{QueryExecutionFailurePolicyV1, QueryParameter};
 use crate::sql_completion::{SqlMetadata, SqlSchemaMetadata, SqlTableMetadata};
 use crate::formatting::DataKind;
+use super::structure::{TableStructure, Wanted};
 use crate::state::{ConnectionProfile, ResultCell, ResultColumn, ResultRow};
 
 const SQLITE_ROW_CHUNK_SIZE: usize = 100;
@@ -325,19 +326,9 @@ pub(crate) fn inspect_metadata(
     })
 }
 
-/// A table or view of a database, with its columns when those were asked for.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct TableStructure {
-    pub(crate) name: String,
-    /// `table` or `view`.
-    pub(crate) kind: String,
-    /// Each column's name and the type it was declared with, which is empty when it has none.
-    pub(crate) columns: Vec<(String, String)>,
-}
-
-/// Reads which tables and views there are, and the columns of those that `with_columns` picks. The database is opened
-/// for reading only, whatever the connection allows.
-pub(crate) fn read_structure(profile: &ConnectionProfile, with_columns: impl Fn(&str) -> bool) -> Result<Vec<TableStructure>, String> {
+/// Reads which tables and views there are, or the columns of those asked for. The database is opened for reading only,
+/// whatever the connection allows.
+pub(super) fn read_structure(profile: &ConnectionProfile, wanted: &Wanted) -> Result<Vec<TableStructure>, String> {
     let path = field_value(profile, "database_file").ok_or("The SQLite connection is missing its database file path.")?;
     let failed = |error: rusqlite::Error| format!("The database's structure could not be read: {error}");
     let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(failed)?;
@@ -349,13 +340,14 @@ pub(crate) fn read_structure(profile: &ConnectionProfile, with_columns: impl Fn(
     let listed = "select name, type from sqlite_schema where type in ('table', 'view') and name not like 'sqlite_%' order by name collate nocase";
     let columns = "select name, coalesce(type, '') from pragma_table_info(?1) order by cid";
     let tables = pairs(listed, &[]).map_err(failed)?;
-    tables
-        .into_iter()
-        .map(|(name, kind)| {
-            let columns = if with_columns(&name) { pairs(columns, &[&name]).map_err(failed)? } else { Vec::new() };
-            Ok(TableStructure { name, kind, columns })
-        })
-        .collect()
+    let tables = tables.into_iter().map(|(name, kind)| TableStructure { schema: Some(String::from("main")), name, kind, columns: Vec::new() });
+    let mut tables = wanted.chosen(tables.collect())?;
+    if !wanted.tables.is_empty() {
+        for table in &mut tables {
+            table.columns = pairs(columns, &[&table.name]).map_err(failed)?;
+        }
+    }
+    Ok(tables)
 }
 
 /// Returns the first saved field value matching the supplied key.
