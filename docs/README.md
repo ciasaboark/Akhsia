@@ -13,6 +13,10 @@ mkdocs build -f docs/mkdocs.yml            # writes the site to docs/site
 
 Icons are written as `:material-download:`; Material's icon search lists the names.
 
+`docs/build.sh` builds the whole website, with the home page and the features page. `ci/website/build.sh` does the same in
+a container with fixed versions of the tools, checks the keyboard shortcuts, and packs the result into `website/`; every
+release build runs it. After changing `requirements.txt`, make `ci/website/requirements.txt` again (its first lines say how).
+
 The build is strict: a broken link, a missing page or an unknown keyboard shortcut stops it.
 
 ## Layout

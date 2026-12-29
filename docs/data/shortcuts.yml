@@ -30,4 +30,5 @@
 - { id: show-prompt,    action: accel-show-prompt,          menu: Report, label: Show Prompt,           accelerator: "<Primary><Shift>p" }
 - { id: refresh,        action: accel-refresh-data,         menu: Report, label: Refresh,               accelerator: "F5" }
 - { id: next-report,    action: accel-cycle-next-report,    menu: Window, label: Switch to the next report, accelerator: "<Primary>Tab" }
+- { id: assistant-halt, action: assistant-halt,            menu: AI assistant, label: Stop the response from any window, accelerator: "F12" }
 - { id: about,          action: accel-about,                menu: Help,   label: About Akhsia,          accelerator: "F1" }
