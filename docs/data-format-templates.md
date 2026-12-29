@@ -160,7 +160,11 @@ are not tokens are printed as they are; put literal text in `[brackets]`.
 | Locale | `L` `LT` `LTS` (from the system locale), `LL` (`March 5, 2024`), `LLL`, `LLLL` |
 
 Month and weekday names come from the system locale. `Do` writes English ordinals (`1st`).
-The locale week tokens (`w`, `gg`) are not supported.
+`Qo`, `Mo`, `DDDo`, `do` and `Wo` add an English ordinal, `GG` is the short form of `GGGG`, and
+`SSSS` to `SSSSSSSSS` write more digits of a second. Date, time and date-time prompts use the same
+tokens.
+
+Not supported: the locale week tokens (`w`, `gg`, `e`), eras (`N`, `y`), `Y`, `YYYYYY` and `l` to `llll`.
 
 The tokens, what each writes, and a live example are listed in the **Date and Time Format
 Reference** window. Press the **?** button beside any custom date, time or date-time pattern (in

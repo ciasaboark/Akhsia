@@ -24,21 +24,23 @@ To print text that contains letters, put it in square brackets: `YYYY-MM-DD[T]HH
 
 | Part | Tokens |
 | --- | --- |
-| Year and quarter | `YYYY` `YY` `Q` |
-| Month | `M` `MM` (number), `MMM` (short name), `MMMM` (full name) |
-| Day of the month, and of the year | `D` `DD` `Do` (1st, 2nd) `DDD` `DDDD` |
-| Day of the week | `d` (0 to 6, Sunday is 0) `dd` `ddd` `dddd` (name) `E` (1 to 7, Monday is 1) |
-| Week of the year | `W` `WW` `GGGG` |
+| Year and quarter | `YYYY` `YY` `Q` `Qo` (1st) |
+| Month | `M` `MM` (number), `Mo` (3rd), `MMM` (short name), `MMMM` (full name) |
+| Day of the month, and of the year | `D` `DD` `Do` (1st, 2nd) `DDD` `DDDD` `DDDo` (65th) |
+| Day of the week | `d` (0 to 6, Sunday is 0) `do` (0th) `dd` `ddd` `dddd` (name) `E` (1 to 7, Monday is 1) |
+| Week of the year | `W` `WW` `Wo` (10th), `GGGG` `GG` (the year that the week belongs to) |
 | Hour | `H` `HH` (0 to 23) `h` `hh` (1 to 12) `k` `kk` (1 to 24) |
 | Minute and second | `m` `mm` `s` `ss` |
-| Fraction of a second | `S` `SS` `SSS` |
+| Fraction of a second | `S` `SS` `SSS`, up to `SSSSSSSSS` |
 | AM or PM | `A` (AM) `a` (am) |
 | Time zone | `Z` (`+05:30`) `ZZ` (`+0530`) `z` (`UTC`, `EST`) |
 | Unix time | `X` (seconds) `x` (milliseconds) |
 | Your language and region | `L` `LT` `LTS` (as your system writes them), `LL` (`March 5, 2024`) `LLL` `LLLL` |
 
-Names of months and days come from your system's language. `Do` always writes English ordinals. The tokens for week numbers that depend on
-the locale (`w` and `gg`) are not supported. The tokens follow [Moment.js](https://momentjs.com/docs/#/displaying/).
+Names of months and days come from your system's language. `Do` and the other
+ordinals are always English. The tokens follow [Moment.js](https://momentjs.com/docs/#/displaying/). These tokens of Moment.js are not supported:
+the week numbers that depend on the locale (`w` `ww` `wo` `gg` `gggg` `e`), eras (`N` `y`), years of other lengths (`Y` `YYYYYY`), and the short locale
+formats (`l` to `llll`). The [formats of prompts](../reports/prompts.md#date) use the same tokens.
 
 ### The reference window
 

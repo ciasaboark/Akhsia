@@ -5,6 +5,10 @@
 
 use relm4::gtk::glib;
 
+mod reading;
+
+pub(crate) use reading::{ReadError, now};
+
 /// Date and time components read from result text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DateTimeParts {
@@ -33,9 +37,10 @@ const WEEKDAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursd
 
 /// Tokens in the order they must be tried, so longer tokens win over their prefixes.
 const TOKENS: &[&str] = &[
-    "LLLL", "LLL", "LTS", "LL", "LT", "L", "YYYY", "YY", "MMMM", "MMM", "MM", "M", "DDDD", "DDD", "DD",
-    "Do", "D", "dddd", "ddd", "dd", "d", "E", "Q", "WW", "W", "GGGG", "HH", "H", "hh", "h", "kk", "k",
-    "mm", "m", "ss", "s", "SSS", "SS", "S", "A", "a", "ZZ", "Z", "z", "X", "x",
+    "LLLL", "LLL", "LTS", "LL", "LT", "L", "YYYY", "YY", "MMMM", "MMM", "MM", "Mo", "M", "DDDD", "DDDo", "DDD", "DD",
+    "Do", "D", "dddd", "ddd", "dd", "do", "d", "E", "Qo", "Q", "WW", "Wo", "W", "GGGG", "GG", "HH", "H", "hh", "h", "kk", "k",
+    "mm", "m", "ss", "s", "SSSSSSSSS", "SSSSSSSS", "SSSSSSS", "SSSSSS", "SSSSS", "SSSS", "SSS", "SS", "S", "A", "a", "ZZ", "Z",
+    "z", "X", "x",
 ];
 
 /// Which table of the format reference a token is listed in.
@@ -71,8 +76,10 @@ pub(crate) const TOKEN_DOCS: &[TokenDoc] = &[
     doc("YYYY", "Year, four digits", TokenSection::Date),
     doc("YY", "Year, two digits", TokenSection::Date),
     doc("Q", "Quarter, 1 to 4", TokenSection::Date),
+    doc("Qo", "Quarter, with ordinal (1st)", TokenSection::Date),
     doc("M", "Month number, 1 to 12", TokenSection::Date),
     doc("MM", "Month number, two digits", TokenSection::Date),
+    doc("Mo", "Month number, with ordinal (3rd)", TokenSection::Date),
     doc("MMM", "Month name, abbreviated", TokenSection::Date),
     doc("MMMM", "Month name", TokenSection::Date),
     doc("D", "Day of the month, 1 to 31", TokenSection::Date),
@@ -80,14 +87,18 @@ pub(crate) const TOKEN_DOCS: &[TokenDoc] = &[
     doc("Do", "Day of the month, with ordinal (1st)", TokenSection::Date),
     doc("DDD", "Day of the year, 1 to 366", TokenSection::Date),
     doc("DDDD", "Day of the year, three digits", TokenSection::Date),
+    doc("DDDo", "Day of the year, with ordinal (65th)", TokenSection::Date),
     doc("d", "Day of the week, 0 (Sunday) to 6", TokenSection::Date),
+    doc("do", "Day of the week, with ordinal (0th is Sunday)", TokenSection::Date),
     doc("dd", "Weekday, two letters", TokenSection::Date),
     doc("ddd", "Weekday name, abbreviated", TokenSection::Date),
     doc("dddd", "Weekday name", TokenSection::Date),
     doc("E", "ISO day of the week, 1 (Monday) to 7", TokenSection::Date),
     doc("W", "ISO week of the year, 1 to 53", TokenSection::Date),
     doc("WW", "ISO week of the year, two digits", TokenSection::Date),
+    doc("Wo", "ISO week of the year, with ordinal (10th)", TokenSection::Date),
     doc("GGGG", "ISO week-numbering year", TokenSection::Date),
+    doc("GG", "ISO week-numbering year, two digits", TokenSection::Date),
     doc("H", "Hour, 0 to 23", TokenSection::Time),
     doc("HH", "Hour, 00 to 23", TokenSection::Time),
     doc("h", "Hour on a 12-hour clock, 1 to 12", TokenSection::Time),
@@ -101,6 +112,12 @@ pub(crate) const TOKEN_DOCS: &[TokenDoc] = &[
     doc("S", "Tenths of a second", TokenSection::Time),
     doc("SS", "Hundredths of a second", TokenSection::Time),
     doc("SSS", "Milliseconds, three digits", TokenSection::Time),
+    doc("SSSS", "Ten-thousandths of a second; the digits after the third are zeros", TokenSection::Time),
+    doc("SSSSS", "Hundred-thousandths of a second; the digits after the third are zeros", TokenSection::Time),
+    doc("SSSSSS", "Millionths of a second; the digits after the third are zeros", TokenSection::Time),
+    doc("SSSSSSS", "Ten-millionths of a second; the digits after the third are zeros", TokenSection::Time),
+    doc("SSSSSSSS", "Hundred-millionths of a second; the digits after the third are zeros", TokenSection::Time),
+    doc("SSSSSSSSS", "Billionths of a second; the digits after the third are zeros", TokenSection::Time),
     doc("A", "AM or PM", TokenSection::Time),
     doc("a", "am or pm", TokenSection::Time),
     doc("Z", "Offset from UTC with a colon, when the value has one", TokenSection::Time),
@@ -146,7 +163,7 @@ pub(crate) fn token_example(token: &str) -> String {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Piece {
+pub(crate) enum Piece {
     Literal(String),
     Token(&'static str),
 }
@@ -182,6 +199,52 @@ impl MomentPattern {
         }
         Some(output)
     }
+
+    /// A pattern of these pieces.
+    pub(crate) fn from_pieces(pieces: Vec<Piece>) -> Self {
+        Self { pieces }
+    }
+
+    pub(crate) fn pieces(&self) -> &[Piece] {
+        &self.pieces
+    }
+
+    /// The first token that needs a date.
+    pub(crate) fn token_with_date(&self) -> Option<&'static str> {
+        self.pieces.iter().find_map(|piece| match piece {
+            Piece::Token(token) if needs_date(token) => Some(*token),
+            _ => None,
+        })
+    }
+
+    /// The pattern as text. Literal text with letters is in brackets.
+    pub(crate) fn text(&self) -> String {
+        self.pieces
+            .iter()
+            .map(|piece| match piece {
+                Piece::Token(token) => (*token).to_string(),
+                Piece::Literal(text) => literal_text(text),
+            })
+            .collect()
+    }
+}
+
+/// How to write a text in a pattern so that it stays as it is.
+pub(crate) fn literal_text(text: &str) -> String {
+    if !text.contains(|ch: char| ch.is_alphabetic() || ch == '[') {
+        return text.to_string();
+    }
+    // A ] ends the brackets, but means nothing outside of them.
+    text.split(']').map(|part| if part.is_empty() { String::new() } else { format!("[{part}]") }).collect::<Vec<_>>().join("]")
+}
+
+/// Whether a token cannot be written for a time of day alone.
+pub(crate) fn needs_date(token: &str) -> bool {
+    matches!(
+        token,
+        "L" | "YYYY" | "YY" | "Q" | "MMMM" | "MMM" | "MM" | "M" | "DDDD" | "DDD" | "DD" | "Do" | "D"
+            | "dddd" | "ddd" | "dd" | "d" | "E" | "WW" | "W" | "GGGG" | "GG" | "Qo" | "Mo" | "DDDo" | "do" | "Wo" | "X" | "x"
+    )
 }
 
 /// Appends the pieces of `pattern`, expanding the multi-part localized tokens.
@@ -225,12 +288,7 @@ fn compile(pattern: &str, pieces: &mut Vec<Piece>) -> Result<(), String> {
 
 /// Renders one token; `None` means the value cannot supply what the token needs.
 fn render_token(token: &str, parts: &DateTimeParts) -> Option<String> {
-    let needs_date = matches!(
-        token,
-        "L" | "YYYY" | "YY" | "Q" | "MMMM" | "MMM" | "MM" | "M" | "DDDD" | "DDD" | "DD" | "Do" | "D"
-            | "dddd" | "ddd" | "dd" | "d" | "E" | "WW" | "W" | "GGGG"
-    );
-    if needs_date && !parts.has_date {
+    if needs_date(token) && !parts.has_date {
         return None;
     }
     let weekday = || weekday_index(parts.year, parts.month, parts.day);
@@ -239,7 +297,9 @@ fn render_token(token: &str, parts: &DateTimeParts) -> Option<String> {
         "YYYY" => format!("{:04}", parts.year),
         "YY" => format!("{:02}", parts.year.rem_euclid(100)),
         "Q" => ((parts.month - 1) / 3 + 1).to_string(),
+        "Qo" => ordinal((parts.month - 1) / 3 + 1),
         "M" => parts.month.to_string(),
+        "Mo" => ordinal(parts.month),
         "MM" => format!("{:02}", parts.month),
         "MMM" => month_name(parts, true),
         "MMMM" => month_name(parts, false),
@@ -248,13 +308,17 @@ fn render_token(token: &str, parts: &DateTimeParts) -> Option<String> {
         "Do" => ordinal(parts.day),
         "DDD" => day_of_year(parts.year, parts.month, parts.day).to_string(),
         "DDDD" => format!("{:03}", day_of_year(parts.year, parts.month, parts.day)),
+        "DDDo" => ordinal(day_of_year(parts.year, parts.month, parts.day)),
         "d" => weekday().to_string(),
+        "do" => ordinal(weekday()),
         "dd" => weekday_name(parts, true).chars().take(2).collect(),
         "ddd" => weekday_name(parts, true),
         "dddd" => weekday_name(parts, false),
         "E" => (if weekday() == 0 { 7 } else { weekday() }).to_string(),
         "W" => iso_week(parts.year, parts.month, parts.day).0.to_string(),
         "WW" => format!("{:02}", iso_week(parts.year, parts.month, parts.day).0),
+        "Wo" => ordinal(iso_week(parts.year, parts.month, parts.day).0),
+        "GG" => format!("{:02}", iso_week(parts.year, parts.month, parts.day).1.rem_euclid(100)),
         "GGGG" => format!("{:04}", iso_week(parts.year, parts.month, parts.day).1),
         "H" => parts.hour.to_string(),
         "HH" => format!("{:02}", parts.hour),
@@ -269,6 +333,7 @@ fn render_token(token: &str, parts: &DateTimeParts) -> Option<String> {
         "S" => (parts.millis / 100).to_string(),
         "SS" => format!("{:02}", parts.millis / 10),
         "SSS" => format!("{:03}", parts.millis),
+        fraction if fraction.starts_with('S') => format!("{:03}{}", parts.millis, "0".repeat(fraction.len() - 3)),
         "A" => (if parts.hour < 12 { "AM" } else { "PM" }).to_string(),
         "a" => (if parts.hour < 12 { "am" } else { "pm" }).to_string(),
         "Z" => parts.offset_minutes.map(|offset| format_offset(offset, true)).unwrap_or_default(),
@@ -368,6 +433,19 @@ fn days_from_civil(year: i32, month: u32, day: u32) -> i64 {
     era * 146_097 + day_of_era - 719_468
 }
 
+/// The date that is a number of days since 1970-01-01.
+fn civil_from_days(days: i64) -> (i32, u32, u32) {
+    let days = days + 719_468;
+    let era = days.div_euclid(146_097);
+    let day_of_era = days - era * 146_097;
+    let year_of_era = (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * day_of_year + 2) / 153;
+    let day = (day_of_year - (153 * month_index + 2) / 5 + 1) as u32;
+    let month = if month_index < 10 { month_index + 3 } else { month_index - 9 } as u32;
+    ((year_of_era + era * 400 + i64::from(month <= 2)) as i32, month, day)
+}
+
 /// Weekday with Sunday as 0.
 fn weekday_index(year: i32, month: u32, day: u32) -> u32 {
     (days_from_civil(year, month, day) + 4).rem_euclid(7) as u32
@@ -423,20 +501,53 @@ pub(crate) const DEFAULT_CURRENT_DATE_PATTERN: &str = "YYYY-MM-DD HH:mm";
 
 /// The current local time as date and time parts, with the local offset and zone name.
 fn now_parts() -> Option<DateTimeParts> {
-    let now = glib::DateTime::now_local().ok()?;
-    Some(DateTimeParts {
-        year: now.year(),
-        month: now.month() as u32,
-        day: now.day_of_month() as u32,
-        hour: now.hour() as u32,
-        minute: now.minute() as u32,
-        second: now.second() as u32,
-        millis: (now.microsecond() / 1000) as u32,
-        offset_minutes: Some((now.utc_offset().as_microseconds() / 60_000_000) as i32),
-        zone_name: Some(now.timezone_abbreviation().to_string()),
+    glib::DateTime::now_local().ok().map(|now| parts_of(&now))
+}
+
+/// A moment as date and time parts, with its offset and zone name.
+pub(crate) fn parts_of(moment: &glib::DateTime) -> DateTimeParts {
+    DateTimeParts {
+        year: moment.year(),
+        month: moment.month() as u32,
+        day: moment.day_of_month() as u32,
+        hour: moment.hour() as u32,
+        minute: moment.minute() as u32,
+        second: moment.second() as u32,
+        millis: (moment.microsecond() / 1000) as u32,
+        offset_minutes: Some((moment.utc_offset().as_microseconds() / 60_000_000) as i32),
+        zone_name: Some(moment.timezone_abbreviation().to_string()),
         has_date: true,
         has_time: true,
-    })
+    }
+}
+
+impl DateTimeParts {
+    /// The same date and time with the offset and zone name that this place has then.
+    pub(crate) fn in_local_zone(self) -> Self {
+        let zone = glib::DateTime::from_local(
+            self.year,
+            self.month as i32,
+            self.day as i32,
+            self.hour as i32,
+            self.minute as i32,
+            f64::from(self.second),
+        )
+        .ok()
+        .map(|moment| parts_of(&moment));
+        let (offset_minutes, zone_name) = zone.map_or((None, None), |zone| (zone.offset_minutes, zone.zone_name));
+        Self { offset_minutes, zone_name, ..self }
+    }
+
+    /// The date a number of days later, or earlier.
+    pub(crate) fn add_days(self, days: i64) -> Self {
+        let (year, month, day) = civil_from_days(days_from_civil(self.year, self.month, self.day) + days);
+        Self { year, month, day, ..self }.in_local_zone()
+    }
+
+    /// The day of the week, with Sunday as 0.
+    pub(crate) fn weekday(&self) -> u32 {
+        weekday_index(self.year, self.month, self.day)
+    }
 }
 
 /// Formats the current local time with a Moment pattern.

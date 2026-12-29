@@ -1,17 +1,115 @@
-//! What the calendars and time pickers next to date and time inputs have in common.
+//! The calendars and time pickers next to date and time inputs.
 
 use relm4::gtk;
 use relm4::gtk::glib;
 use relm4::gtk::prelude::*;
 
-/// Selects a date, given as year, month and day, or today's when there is none.
-pub(crate) fn show_date(calendar: &gtk::Calendar, date: Option<(i32, i32, i32)>) {
+use crate::formatting::moment::DateTimeParts;
+use crate::prompt_format::{PromptFormat, current, date_with_time};
+
+/// Selects a date, or today's when there is none.
+pub(crate) fn show_date(calendar: &gtk::Calendar, date: Option<&DateTimeParts>) {
     let date = date
-        .and_then(|(year, month, day)| glib::DateTime::from_local(year, month, day, 0, 0, 0.0).ok())
+        .and_then(|date| glib::DateTime::from_local(date.year, date.month as i32, date.day as i32, 0, 0, 0.0).ok())
         .or_else(|| glib::DateTime::now_local().ok());
     if let Some(date) = date {
         calendar.select_day(&date);
     }
+}
+
+/// The date that is selected in a calendar, at midnight.
+pub(crate) fn shown_date(calendar: &gtk::Calendar) -> DateTimeParts {
+    let date = calendar.date();
+    DateTimeParts {
+        year: date.year(),
+        month: date.month() as u32,
+        day: date.day_of_month() as u32,
+        hour: 0,
+        minute: 0,
+        second: 0,
+        millis: 0,
+        ..current()
+    }
+    .in_local_zone()
+}
+
+/// Opens a picker for a time of day when `button` is selected.
+///
+/// `opening` gives the format and the time to start on, or nothing to not open. Without a time it starts on the current
+/// one. `chosen` gets the time that the user applies.
+pub(crate) fn connect_time_picker(
+    button: &gtk::Button,
+    opening: impl Fn() -> Option<(PromptFormat, Option<DateTimeParts>)> + 'static,
+    chosen: impl Fn(DateTimeParts) + 'static,
+) {
+    let spin = |last: f64| gtk::SpinButton::builder().adjustment(&gtk::Adjustment::new(0.0, 0.0, last, 1.0, 10.0, 0.0)).width_chars(4).build();
+    let field = |label: &str, input: &gtk::Widget| {
+        let field = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        field.append(&gtk::Label::builder().label(label).xalign(0.0).build());
+        field.append(input);
+        field
+    };
+    let (hour, minute, second) = (spin(23.0), spin(59.0), spin(59.0));
+    let half = gtk::ComboBoxText::new();
+    half.append(Some("am"), "AM");
+    half.append(Some("pm"), "PM");
+    let second_field = field("Second", second.upcast_ref());
+    let half_field = field("AM/PM", half.upcast_ref());
+    let fields = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    fields.append(&field("Hour", hour.upcast_ref()));
+    fields.append(&field("Minute", minute.upcast_ref()));
+    fields.append(&second_field);
+    fields.append(&half_field);
+    let apply = gtk::Button::builder().label("Apply").halign(gtk::Align::End).css_classes(["suggested-action"]).build();
+    let content = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(10)
+        .margin_top(8)
+        .margin_bottom(8)
+        .margin_start(8)
+        .margin_end(8)
+        .build();
+    content.append(&fields);
+    content.append(&apply);
+    let popover = gtk::Popover::builder().child(&content).build();
+    popover.set_parent(button);
+
+    button.connect_clicked({
+        let (hour, minute, second, half, popover) = (hour.clone(), minute.clone(), second.clone(), half.clone(), popover.clone());
+        let half_field = half_field.clone();
+        move |_| {
+            let Some((format, time)) = opening() else { return };
+            let time = time.unwrap_or_else(current);
+            let twelve_hours = format.uses_twelve_hours();
+            let (first, last) = if twelve_hours { (1.0, 12.0) } else { (0.0, 23.0) };
+            hour.set_range(first, last);
+            hour.set_value(f64::from(clock_hour(time.hour, twelve_hours)));
+            minute.set_value(f64::from(time.minute));
+            // Seconds that the format does not write would be lost.
+            second_field.set_visible(format.shows_seconds());
+            second.set_value(if format.shows_seconds() { f64::from(time.second) } else { 0.0 });
+            half_field.set_visible(twelve_hours);
+            half.set_active_id(Some(if time.hour < 12 { "am" } else { "pm" }));
+            popover.popup();
+        }
+    });
+    apply.connect_clicked(move |_| {
+        let shown = hour.value_as_int() as u32;
+        let hour = match half_field.get_visible() {
+            true => shown % 12 + if half.active_id().as_deref() == Some("pm") { 12 } else { 0 },
+            false => shown,
+        };
+        let time = DateTimeParts {
+            hour,
+            minute: minute.value_as_int() as u32,
+            second: second.value_as_int() as u32,
+            millis: 0,
+            ..current()
+        };
+        popover.popdown();
+        // With the offset from UTC that this place has at that time.
+        chosen(date_with_time(&time, &time));
+    });
 }
 
 /// Calls `chosen` when the user chooses a day with the mouse or the space bar.
@@ -53,7 +151,7 @@ pub(crate) fn connect_day_chosen(calendar: &gtk::Calendar, chosen: impl Fn(&gtk:
 }
 
 /// An hour of the day, from 0 to 23, as it is shown on a clock of 12 or 24 hours.
-pub(crate) fn clock_hour(hour: i32, twelve_hours: bool) -> i32 {
+fn clock_hour(hour: u32, twelve_hours: bool) -> u32 {
     if twelve_hours { (hour + 11) % 12 + 1 } else { hour }
 }
 
@@ -82,12 +180,11 @@ pub(crate) mod tests {
     fn a_calendar_shows_the_date_or_today() {
         let calendar = gtk::Calendar::new();
         let shown = || (calendar.date().year(), calendar.date().month(), calendar.date().day_of_month());
-        show_date(&calendar, Some((2024, 2, 29)));
+        show_date(&calendar, Some(&DateTimeParts { year: 2024, month: 2, day: 29, ..current() }));
         assert_eq!(shown(), (2024, 2, 29));
+        assert_eq!(shown_date(&calendar).day, 29);
         let today = glib::DateTime::now_local().unwrap();
-        for unusable in [None, Some((2023, 2, 29))] {
-            show_date(&calendar, unusable);
-            assert_eq!(shown(), (today.year(), today.month(), today.day_of_month()));
-        }
+        show_date(&calendar, None);
+        assert_eq!(shown(), (today.year(), today.month(), today.day_of_month()));
     }
 }

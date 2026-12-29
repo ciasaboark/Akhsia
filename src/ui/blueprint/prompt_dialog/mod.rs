@@ -49,15 +49,15 @@ pub(crate) enum PromptWidgetWrapper {
 }
 
 impl PromptWidgetWrapper {
-    /// Returns the current value as a string.
+    /// Returns the current value as the query gets it.
     pub(crate) fn value(&self) -> String {
         match self {
-            PromptWidgetWrapper::String(w) => w.raw_value(),
-            PromptWidgetWrapper::Number(w) => w.raw_value(),
-            PromptWidgetWrapper::Date(w) => w.raw_value(),
-            PromptWidgetWrapper::Time(w) => w.raw_value(),
-            PromptWidgetWrapper::DateTime(w) => w.raw_value(),
-            PromptWidgetWrapper::PredefinedValues(w) => w.raw_value(),
+            PromptWidgetWrapper::String(w) => w.value(),
+            PromptWidgetWrapper::Number(w) => w.value(),
+            PromptWidgetWrapper::Date(w) => w.value(),
+            PromptWidgetWrapper::Time(w) => w.value(),
+            PromptWidgetWrapper::DateTime(w) => w.value(),
+            PromptWidgetWrapper::PredefinedValues(w) => w.value(),
         }
     }
 
@@ -98,6 +98,39 @@ impl PromptWidgetWrapper {
             PromptWidgetWrapper::PredefinedValues(w) => {
                 w.connect_content_changed_listener(callback)
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use relm4::gtk;
+
+    use super::*;
+    use crate::state::{PromptDateConfig, PromptDateDefaultKind, PromptDateTimeConfig, PromptTimeConfig};
+
+    /// The prompt window and the scheduler read the answers here, so names must already be spelled as the format does.
+    #[gtk::test]
+    fn answers_are_spelled_as_their_format_writes_them() {
+        let default_kind = PromptDateDefaultKind::TypeIn;
+        let date = PromptDateConfig { default_kind: default_kind.clone(), default_value: None, date_format: "MMMM".into() };
+        let time = PromptTimeConfig { default_value: None, time_format: "h:mm A".into() };
+        let date_time = PromptDateTimeConfig {
+            date_default_kind: default_kind,
+            default_date: None,
+            default_time: None,
+            date_time_format: "D MMM YYYY h:mm a".into(),
+        };
+        for (input, value) in [
+            (PromptWidgetWrapper::Date(AkhDatePromptInput::from_config(&date, Some("january"))), "January"),
+            (PromptWidgetWrapper::Time(AkhTimePromptInput::from_config(&time, Some("11:05 pm"))), "11:05 PM"),
+            (
+                PromptWidgetWrapper::DateTime(AkhDateTimePromptInput::from_config(&date_time, Some("5 MAR 2026 3:20 PM"))),
+                "5 Mar 2026 3:20 pm",
+            ),
+            (PromptWidgetWrapper::Date(AkhDatePromptInput::from_config(&date, Some("Marsh"))), "Marsh"),
+        ] {
+            assert_eq!(input.value(), value);
         }
     }
 }

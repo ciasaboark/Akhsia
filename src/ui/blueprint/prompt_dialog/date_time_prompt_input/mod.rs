@@ -4,21 +4,15 @@
 //! calendar/time popover, and reports its raw text value plus validity back to
 //! the prompt shell.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use relm4::gtk::{self, TemplateChild, glib, prelude::*, subclass::prelude::*};
 
+use crate::formatting::moment::DateTimeParts;
+use crate::prompt_format::{PromptFormat, PromptFormatKind, current, date_with_time, default_date};
 use crate::state::PromptDateTimeConfig;
 use crate::ui::date_picker;
-
-use super::date_prompt_input::{
-    DateReference, default_initial_value, format_date_value, parse_date_with_format, validate_date_format,
-};
-use super::time_prompt_input::{
-    SelectedTime, current_time, format_time, parse_time_with_format, time_format_uses_12_hour,
-    validate_time_format,
-};
 
 /// Private module containing the Blueprint-backed widget subclass.
 pub(crate) mod imp {
@@ -80,11 +74,10 @@ impl AkhDateTimePromptInputContent {
 #[derive(Clone)]
 pub(crate) struct AkhDateTimePromptInput {
     content: AkhDateTimePromptInputContent,
-    date_time_format: String,
-    /// The last date that the box held, or the prompt's default, for the picker to start on.
-    last_date: Rc<Cell<Option<DateReference>>>,
-    /// The same for the time, as text.
-    last_time: Rc<RefCell<Option<String>>>,
+    /// The compiled format, or what is wrong with it.
+    format: Result<PromptFormat, String>,
+    /// The last value that the box held, or the prompt's default, for the picker to start on.
+    last: Rc<RefCell<Option<DateTimeParts>>>,
     value_changed_callbacks: Rc<RefCell<Vec<Box<dyn Fn(String)>>>>,
     validity_changed_callbacks: Rc<RefCell<Vec<Box<dyn Fn(bool)>>>>,
     content_changed_callbacks: Rc<RefCell<Vec<Box<dyn Fn()>>>>,
@@ -96,22 +89,19 @@ impl AkhDateTimePromptInput {
         let content = AkhDateTimePromptInputContent::new();
         let input = Self {
             content,
-            date_time_format: config.date_time_format.clone(),
-            last_date: Rc::default(),
-            last_time: Rc::default(),
+            format: PromptFormat::new(PromptFormatKind::DateTime, &config.date_time_format),
+            last: Rc::default(),
             value_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
             validity_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
             content_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
         };
         // A default for only one of the two leaves the box empty, but the picker still starts on it.
-        if let Ok(parts) = split_date_time_format(&config.date_time_format) {
-            input.remember_date(default_date(config, &parts).as_deref().unwrap_or_default(), &parts);
-            input.remember_time(config.default_time.as_deref().unwrap_or_default(), &parts);
-        }
+        let default = default_date_time(config);
+        input.last.replace(default.start);
         input.set_text(
             current_value
                 .map(str::to_string)
-                .or_else(|| default_date_time_value(config))
+                .or_else(|| default.text)
                 .unwrap_or_default()
                 .as_str(),
         );
@@ -131,9 +121,8 @@ impl AkhDateTimePromptInput {
         let content = AkhDateTimePromptInputContent::new();
         let input = Self {
             content,
-            date_time_format: config.date_time_format.clone(),
-            last_date: Rc::default(),
-            last_time: Rc::default(),
+            format: PromptFormat::new(PromptFormatKind::DateTime, &config.date_time_format),
+            last: Rc::default(),
             value_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
             validity_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
             content_changed_callbacks: Rc::new(RefCell::new(Vec::new())),
@@ -151,14 +140,12 @@ impl AkhDateTimePromptInput {
             input.content.imp().prompt_help_label.set_visible(false);
         }
         // A default for only one of the two leaves the box empty, but the picker still starts on it.
-        if let Ok(parts) = split_date_time_format(&config.date_time_format) {
-            input.remember_date(default_date(config, &parts).as_deref().unwrap_or_default(), &parts);
-            input.remember_time(config.default_time.as_deref().unwrap_or_default(), &parts);
-        }
+        let default = default_date_time(config);
+        input.last.replace(default.start);
         input.set_text(
             current_value
                 .map(str::to_string)
-                .or_else(|| default_date_time_value(config))
+                .or_else(|| default.text)
                 .unwrap_or_default()
                 .as_str(),
         );
@@ -241,57 +228,46 @@ impl AkhDateTimePromptInput {
 
     /// Returns the inline validation message for the current text, if any.
     fn validation_message(&self) -> Option<String> {
-        let date_time_format = self.date_time_format();
-        if let Err(error) = split_date_time_format(&date_time_format) {
-            return Some(error);
-        }
-
+        let format = match &self.format {
+            Ok(format) => format,
+            Err(error) => return Some(error.clone()),
+        };
         let text = self.raw_value();
-        let trimmed = text.trim();
-        if trimmed.is_empty() {
-            return Some(format!(
-                "Date-time value is required. Expected format: {date_time_format}."
-            ));
+        if text.trim().is_empty() {
+            return Some(format!("Date-time value is required. Expected format: {}.", format.text()));
         }
-
-        parse_date_time(trimmed, &date_time_format).err()
+        format.read(&text).err()
     }
 
-    /// Keeps a date for the picker to start on, when it can be used.
-    fn remember_date(&self, text: &str, parts: &DateTimeFormatParts) {
-        if let Ok(date) = parse_date_with_format(text.trim(), &parts.date_format) {
-            self.last_date.set(Some(date));
+    /// Keeps the value of the box for the picker, unless it is what the last one was written as: a format such as MMM
+    /// says less than the picker knows.
+    fn remember_value(&self) {
+        let Ok(format) = &self.format else { return };
+        let text = self.raw_value();
+        if self.last.borrow().as_ref().is_some_and(|last| format.write(last) == text.trim()) {
+            return;
+        }
+        if let Ok((value, _)) = format.read(&text) {
+            self.last.replace(Some(value));
         }
     }
 
-    /// Keeps a time for the picker to start on, when it can be used.
-    fn remember_time(&self, text: &str, parts: &DateTimeFormatParts) {
-        if parse_time_with_format(text.trim(), &parts.time_format).is_ok() {
-            self.last_time.replace(Some(text.trim().to_string()));
-        }
+    /// Puts a value in the box that the user chose with the picker.
+    fn choose(&self, value: DateTimeParts) {
+        let Ok(format) = &self.format else { return };
+        let text = format.write(&value);
+        self.last.replace(Some(value));
+        self.set_text(&text);
     }
 
     /// Keeps the inline error label aligned with the current validation state.
     fn sync_validation_feedback(&self) {
-        if let Ok(parts) = split_date_time_format(&self.date_time_format) {
-            let text = self.raw_value();
-            let (date, time) = text.trim().split_once(&parts.separator).unwrap_or((text.trim(), ""));
-            self.remember_date(date, &parts);
-            self.remember_time(time, &parts);
-        }
+        self.remember_value();
+        let imp = self.content.imp();
         let message = self.validation_message();
-        self.content
-            .imp()
-            .prompt_error_label
-            .set_visible(message.is_some());
-        self.content
-            .imp()
-            .prompt_error_label
-            .set_text(message.as_deref().unwrap_or(""));
-        self.content
-            .imp()
-            .date_time_popover_button
-            .set_sensitive(split_date_time_format(&self.date_time_format()).is_ok());
+        imp.prompt_error_label.set_visible(message.is_some());
+        imp.prompt_error_label.set_text(message.as_deref().unwrap_or(""));
+        imp.date_time_popover_button.set_sensitive(self.format.is_ok());
         self.emit_value_changed();
         self.emit_validity_changed();
         self.emit_content_changed();
@@ -299,6 +275,9 @@ impl AkhDateTimePromptInput {
 
     /// Installs internal listeners that keep the widget state synchronized.
     fn install_internal_handlers(&self) {
+        if let Ok(format) = &self.format {
+            self.content.imp().prompt_value_entry.set_placeholder_text(Some(&format.text()));
+        }
         {
             let input = self.clone();
             self.content
@@ -342,173 +321,71 @@ impl AkhDateTimePromptInput {
             .build();
         popover.set_parent(&*self.content().imp().date_time_popover_button);
 
+        let Ok((_, time_format)) = self.format.as_ref().map(PromptFormat::date_and_time) else { return };
+        time_entry.set_placeholder_text(Some(&time_format.text()));
+        time_entry.connect_changed(|entry| entry.remove_css_class("error"));
+        time_button.set_tooltip_text(Some("Select time"));
         {
-            let calendar = calendar.clone();
-            let last_date = self.last_date.clone();
-            let last_time = self.last_time.clone();
-            let time_entry = time_entry.clone();
-            let date_time_format = self.date_time_format();
-            let popover = popover.clone();
-            self.content()
-                .imp()
-                .date_time_popover_button
-                .connect_clicked(move |_| {
-                    if let Ok(parts) = split_date_time_format(&date_time_format) {
-                        date_picker::show_date(&calendar, last_date.get().map(DateReference::parts));
-                        let time = last_time.borrow().clone().unwrap_or_else(|| current_time_text(&parts.time_format));
-                        time_entry.set_text(&time);
-                        time_entry.set_placeholder_text(Some(&parts.time_format));
-                    }
-                    popover.popup();
-                });
+            let (format, entry) = (time_format.clone(), time_entry.clone());
+            let (read, write, written) = (time_format.clone(), time_format.clone(), time_entry.clone());
+            date_picker::connect_time_picker(
+                &time_button,
+                move || Some((format.clone(), read.read(&entry.text()).ok().map(|(time, _)| time))),
+                move |time| written.set_text(&write.write(&time)),
+            );
         }
         {
-            let entry = self.content().imp().prompt_value_entry.clone();
-            let time_entry = time_entry.clone();
-            let date_time_format = self.date_time_format();
-            let popover = popover.clone();
-            apply_button.connect_clicked(move |_| {
-                let Ok(parts) = split_date_time_format(&date_time_format) else {
-                    return;
-                };
-                let selected = calendar.date();
-                let date_value = format_date_value(
-                    selected.year(),
-                    selected.month(),
-                    selected.day_of_month(),
-                    &parts.date_format,
-                );
-                let time_value = if time_entry.text().trim().is_empty() {
-                    current_time_text(&parts.time_format)
-                } else {
-                    time_entry.text().trim().to_string()
-                };
-                entry.set_text(&format!("{}{}{}", date_value, parts.separator, time_value));
-                popover.popdown();
+            let (calendar, last, time_entry) = (calendar.clone(), self.last.clone(), time_entry.clone());
+            let (time_format, popover) = (time_format.clone(), popover.clone());
+            self.content().imp().date_time_popover_button.connect_clicked(move |_| {
+                let last = last.borrow().clone();
+                date_picker::show_date(&calendar, last.as_ref());
+                time_entry.set_text(&time_format.write(&last.unwrap_or_else(current)));
+                popover.popup();
             });
         }
-    }
-
-    /// Returns the current trimmed date-time format text.
-    fn date_time_format(&self) -> String {
-        self.date_time_format.clone()
-    }
-
-    /// Applies a picker selection directly for tests and internal updates.
-    pub(super) fn apply_date_time_selection(&self, selection: SelectedDateTime) {
-        self.content.imp().prompt_value_entry.set_text(&format!(
-            "{}{}{}",
-            format_date_value(
-                selection.year,
-                selection.month,
-                selection.day,
-                &selection.date_format,
-            ),
-            selection.separator,
-            format_time(selection.time, &selection.time_format)
-        ));
-        self.sync_validation_feedback();
+        let input = self.clone();
+        apply_button.connect_clicked(move |_| {
+            let time = if time_entry.text().trim().is_empty() {
+                current()
+            } else {
+                // What the format does not write, such as the seconds, stays as it was.
+                let last = input.last.borrow().clone().filter(|last| time_format.write(last) == time_entry.text().trim());
+                match last.map(Ok).unwrap_or_else(|| time_format.read(&time_entry.text()).map(|(time, _)| time)) {
+                    Ok(time) => time,
+                    Err(_) => {
+                        time_entry.add_css_class("error");
+                        time_entry.grab_focus();
+                        return;
+                    }
+                }
+            };
+            popover.popdown();
+            input.choose(date_with_time(&date_picker::shown_date(&calendar), &time));
+        });
     }
 }
 
-/// Resolves the initial text shown by the widget when no current value exists.
-fn default_date_time_value(config: &PromptDateTimeConfig) -> Option<String> {
-    let parts = split_date_time_format(&config.date_time_format).ok()?;
-    let time_value = config.default_time.as_deref()?.trim();
-    if time_value.is_empty() {
-        return None;
-    }
-    let date_value = default_date(config, &parts)?;
-    Some(format!("{}{}{}", date_value, parts.separator, time_value))
+/// What a new prompt starts with.
+struct Default {
+    /// The text of the box, when there is a default for both the date and the time.
+    text: Option<String>,
+    /// Where the picker starts, when there is a default for either.
+    start: Option<DateTimeParts>,
 }
 
-/// The prompt's default date, as text in its format.
-fn default_date(config: &PromptDateTimeConfig, parts: &DateTimeFormatParts) -> Option<String> {
-    default_initial_value(&crate::state::PromptDateConfig {
-        default_kind: config.date_default_kind.clone(),
-        default_value: config.default_date.clone(),
-        date_format: parts.date_format.clone(),
-    })
-}
-
-/// The current time, as text in the given format.
-fn current_time_text(time_format: &str) -> String {
-    format_time(current_time(time_format_uses_12_hour(time_format)), time_format)
-}
-
-/// Stores the split date-time format portions.
-struct DateTimeFormatParts {
-    date_format: String,
-    separator: String,
-    time_format: String,
-}
-
-/// Splits a date-time format into date, separator, and time portions.
-fn split_date_time_format(format: &str) -> Result<DateTimeFormatParts, String> {
-    let format = format.trim();
-    if format.is_empty() {
-        return Err(String::from("Date-time format is required."));
-    }
-
-    let Some(time_start) = format
-        .char_indices()
-        .find(|(_, character)| matches!(character, 'h' | 'H' | 'm' | 's' | 'a'))
-        .map(|(index, _)| index)
-    else {
-        return Err(String::from("Date-time format must include a time format."));
+/// Works out the default of a prompt.
+fn default_date_time(config: &PromptDateTimeConfig) -> Default {
+    let Ok(format) = PromptFormat::new(PromptFormatKind::DateTime, &config.date_time_format) else {
+        return Default { text: None, start: None };
     };
-    let separator_start = format[..time_start]
-        .char_indices()
-        .rev()
-        .find(|(_, character)| matches!(character, 'Y' | 'M' | 'D'))
-        .map(|(index, character)| index + character.len_utf8())
-        .unwrap_or(time_start);
-
-    let date_format = format[..separator_start].to_string();
-    let separator = format[separator_start..time_start].to_string();
-    let time_format = format[time_start..].to_string();
-    validate_date_format(&date_format)?;
-    validate_time_format(&time_format)?;
-    if time_format
-        .chars()
-        .any(|character| matches!(character, 'Y' | 'M' | 'D'))
-    {
-        return Err(String::from(
-            "Date-time format must place all date fields before time fields.",
-        ));
-    }
-    Ok(DateTimeFormatParts {
-        date_format,
-        separator,
-        time_format,
-    })
-}
-
-/// Parses a complete date-time string using the configured date-time format.
-fn parse_date_time(value: &str, format: &str) -> Result<(), String> {
-    let parts = split_date_time_format(format)?;
-    let Some(separator_index) = value.find(&parts.separator) else {
-        return Err(format!(
-            "Value must match the expected date-time format: {format}."
-        ));
-    };
-    let date_value = &value[..separator_index];
-    let time_value = &value[separator_index + parts.separator.len()..];
-    parse_date_with_format(date_value, &parts.date_format)?;
-    parse_time_with_format(time_value, &parts.time_format)
-        .map(|_| ())
-        .map_err(|error| error)
-}
-
-/// Stores a selected date-time value for tests and helper updates.
-pub(super) struct SelectedDateTime {
-    pub year: i32,
-    pub month: i32,
-    pub day: i32,
-    pub date_format: String,
-    pub separator: String,
-    pub time: SelectedTime,
-    pub time_format: String,
+    let (date_format, time_format) = format.date_and_time();
+    let typed = |format: &PromptFormat, text: &Option<String>| Some(format.read(text.as_deref()?).ok()?.0);
+    let date = default_date(&config.date_default_kind, &current()).or_else(|| typed(&date_format, &config.default_date));
+    let time = typed(&time_format, &config.default_time);
+    let start = (date.is_some() || time.is_some())
+        .then(|| date_with_time(date.as_ref().unwrap_or(&current()), time.as_ref().unwrap_or(&current())));
+    Default { text: start.as_ref().filter(|_| date.is_some() && time.is_some()).map(|start| format.write(start)), start }
 }
 
 #[cfg(test)]
@@ -541,7 +418,7 @@ mod tests {
             let time = descendants::<gtk::Entry>(button.upcast_ref()).remove(0);
             let apply = descendants::<gtk::Button>(button.upcast_ref())
                 .into_iter()
-                .find(|button| button.label().as_deref() == Some("Apply"))
+                .rfind(|button| button.label().as_deref() == Some("Apply"))
                 .unwrap();
             (calendar.date().format("%Y-%m-%d").unwrap().to_string(), time, apply)
         };
@@ -566,9 +443,43 @@ mod tests {
         assert_eq!(date_only.raw_value(), "");
         let (date, time, _) = open(&date_only);
         assert_eq!(date, day(1));
-        assert!(parse_time_with_format(&time.text(), "HH:mm").is_ok(), "the current time");
+        assert!(PromptFormat::new(PromptFormatKind::Time, "HH:mm").unwrap().read(&time.text()).is_ok(), "the current time");
         let blank = AkhDateTimePromptInput::from_config(&config(PromptDateDefaultKind::TypeIn, None), None);
         assert_eq!(open(&blank).0, day(0));
+        window.destroy();
+    }
+
+    /// The parts can be in any order, with names, and a time that cannot be read is not applied.
+    #[gtk::test]
+    fn the_picker_writes_any_format() {
+        use crate::ui::date_picker::tests::descendants;
+        let config = PromptDateTimeConfig {
+            date_default_kind: PromptDateDefaultKind::TypeIn,
+            default_date: Some("January 5th".into()),
+            default_time: Some("3:20 pm".into()),
+            date_time_format: "h:mm A [on] MMMM Do".into(),
+        };
+        let widget = AkhDateTimePromptInput::from_config(&config, None);
+        assert_eq!(widget.raw_value(), "3:20 PM on January 5th");
+        let window = gtk::Window::builder().child(widget.widget()).build();
+        window.present();
+        let button = widget.content().imp().date_time_popover_button.clone();
+        button.emit_clicked();
+        let calendar = descendants::<gtk::Calendar>(button.upcast_ref()).remove(0);
+        let time = descendants::<gtk::Entry>(button.upcast_ref()).remove(0);
+        let apply = descendants::<gtk::Button>(button.upcast_ref())
+            .into_iter()
+            .rfind(|button| button.label().as_deref() == Some("Apply"))
+            .unwrap();
+        assert_eq!((calendar.date().month(), calendar.date().day_of_month(), time.text().as_str()), (1, 5, "3:20 PM"));
+        date_picker::show_date(&calendar, Some(&DateTimeParts { year: 2027, month: 3, day: 2, ..current() }));
+        time.set_text("half past");
+        apply.emit_clicked();
+        assert!(time.has_css_class("error"));
+        assert_eq!(widget.raw_value(), "3:20 PM on January 5th");
+        time.set_text("11:05 am");
+        apply.emit_clicked();
+        assert_eq!(widget.raw_value(), "11:05 AM on March 2nd");
         window.destroy();
     }
 
@@ -659,20 +570,7 @@ mod tests {
             Some("2026-06-27 13:45:30"),
         );
 
-        widget.apply_date_time_selection(SelectedDateTime {
-            year: 2026,
-            month: 7,
-            day: 4,
-            date_format: String::from("YYYY-MM-DD"),
-            separator: String::from(" "),
-            time: SelectedTime {
-                hour: 8,
-                minute: 5,
-                second: 7,
-                is_pm: false,
-            },
-            time_format: String::from("HH:mm:ss"),
-        });
+        widget.choose(DateTimeParts { year: 2026, month: 7, day: 4, hour: 8, minute: 5, second: 7, ..current() });
 
         assert_eq!(
             widget.raw_value(),
@@ -719,7 +617,7 @@ mod tests {
                 .prompt_error_label
                 .text()
                 .to_string()
-                .contains("must match the expected date-time format"),
+                .contains("must match the format YYYY-MM-DD HH:mm:ss"),
             "The error message should indicate the format mismatch."
         );
     }
@@ -757,8 +655,8 @@ mod tests {
         );
         assert_eq!(
             widget.content().imp().prompt_error_label.text().to_string(),
-            "Date day is out of range.",
-            "The error message should indicate the date day is out of range."
+            "There is no such date and time.",
+            "The error message should say that the date does not exist."
         );
     }
 
@@ -795,8 +693,8 @@ mod tests {
         );
         assert_eq!(
             widget.content().imp().prompt_error_label.text().to_string(),
-            "Time hour must be between 0 and 23.",
-            "The error message should indicate the time hour is out of range."
+            "There is no such date and time.",
+            "The error message should say that the time does not exist."
         );
     }
 
@@ -848,7 +746,12 @@ impl super::PromptWidgetValidity for AkhDateTimePromptInput {
     }
 
     fn value(&self) -> String {
-        self.raw_value()
+        // Names and AM/PM may be typed in any case, but the query gets them as the format writes them.
+        let value = self.raw_value();
+        match &self.format {
+            Ok(format) => format.read(&value).map_or(value, |(_, spelled)| spelled),
+            Err(_) => value,
+        }
     }
 
     fn connect_validity_changed<F: Fn(bool) + 'static>(&self, callback: F) {
