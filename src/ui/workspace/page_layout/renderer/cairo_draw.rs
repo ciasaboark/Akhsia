@@ -1426,7 +1426,7 @@ fn draw_page_rect(
 }
 
 /// The pixels of a finished picture, which can go to another thread.
-fn bitmap_of(mut surface: cairo::ImageSurface, incomplete: bool) -> Result<PageBitmapV1, String> {
+pub(super) fn bitmap_of(mut surface: cairo::ImageSurface, incomplete: bool) -> Result<PageBitmapV1, String> {
     surface.flush();
     let (width, height, stride) = (surface.width(), surface.height(), surface.stride() as usize);
     let pixels = surface

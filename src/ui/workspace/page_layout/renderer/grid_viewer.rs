@@ -1148,7 +1148,7 @@ impl Viewer {
 }
 
 /// Wraps a rendered bitmap in a surface scaled to its logical size.
-fn bitmap_surface(bitmap: PageBitmapV1) -> Option<cairo::ImageSurface> {
+pub(super) fn bitmap_surface(bitmap: PageBitmapV1) -> Option<cairo::ImageSurface> {
     cairo::ImageSurface::create_for_data(
         bitmap.pixels,
         cairo::Format::ARgb32,
