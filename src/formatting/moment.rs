@@ -5,6 +5,12 @@
 
 use relm4::gtk::glib;
 
+use super::languages::{Language, system};
+
+mod reading;
+
+pub(crate) use reading::{ReadError, now};
+
 /// Date and time components read from result text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DateTimeParts {
@@ -33,9 +39,10 @@ const WEEKDAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursd
 
 /// Tokens in the order they must be tried, so longer tokens win over their prefixes.
 const TOKENS: &[&str] = &[
-    "LLLL", "LLL", "LTS", "LL", "LT", "L", "YYYY", "YY", "MMMM", "MMM", "MM", "M", "DDDD", "DDD", "DD",
-    "Do", "D", "dddd", "ddd", "dd", "d", "E", "Q", "WW", "W", "GGGG", "HH", "H", "hh", "h", "kk", "k",
-    "mm", "m", "ss", "s", "SSS", "SS", "S", "A", "a", "ZZ", "Z", "z", "X", "x",
+    "LLLL", "LLL", "LTS", "LL", "LT", "L", "YYYY", "YY", "MMMM", "MMM", "MM", "Mo", "M", "DDDD", "DDDo", "DDD", "DD",
+    "Do", "D", "dddd", "ddd", "dd", "do", "d", "E", "Qo", "Q", "WW", "Wo", "W", "GGGG", "GG", "HH", "H", "hh", "h", "kk", "k",
+    "mm", "m", "ss", "s", "SSSSSSSSS", "SSSSSSSS", "SSSSSSS", "SSSSSS", "SSSSS", "SSSS", "SSS", "SS", "S", "A", "a", "ZZ", "Z",
+    "z", "X", "x", "llll", "lll", "ll", "l", "gggg", "gg", "ww", "wo", "w", "e",
 ];
 
 /// Which table of the format reference a token is listed in.
@@ -71,8 +78,10 @@ pub(crate) const TOKEN_DOCS: &[TokenDoc] = &[
     doc("YYYY", "Year, four digits", TokenSection::Date),
     doc("YY", "Year, two digits", TokenSection::Date),
     doc("Q", "Quarter, 1 to 4", TokenSection::Date),
+    doc("Qo", "Quarter, with ordinal (1st)", TokenSection::Date),
     doc("M", "Month number, 1 to 12", TokenSection::Date),
     doc("MM", "Month number, two digits", TokenSection::Date),
+    doc("Mo", "Month number, with ordinal (3rd)", TokenSection::Date),
     doc("MMM", "Month name, abbreviated", TokenSection::Date),
     doc("MMMM", "Month name", TokenSection::Date),
     doc("D", "Day of the month, 1 to 31", TokenSection::Date),
@@ -80,14 +89,24 @@ pub(crate) const TOKEN_DOCS: &[TokenDoc] = &[
     doc("Do", "Day of the month, with ordinal (1st)", TokenSection::Date),
     doc("DDD", "Day of the year, 1 to 366", TokenSection::Date),
     doc("DDDD", "Day of the year, three digits", TokenSection::Date),
+    doc("DDDo", "Day of the year, with ordinal (65th)", TokenSection::Date),
     doc("d", "Day of the week, 0 (Sunday) to 6", TokenSection::Date),
+    doc("do", "Day of the week, with ordinal (0th is Sunday)", TokenSection::Date),
     doc("dd", "Weekday, two letters", TokenSection::Date),
     doc("ddd", "Weekday name, abbreviated", TokenSection::Date),
     doc("dddd", "Weekday name", TokenSection::Date),
     doc("E", "ISO day of the week, 1 (Monday) to 7", TokenSection::Date),
     doc("W", "ISO week of the year, 1 to 53", TokenSection::Date),
     doc("WW", "ISO week of the year, two digits", TokenSection::Date),
+    doc("Wo", "ISO week of the year, with ordinal (10th)", TokenSection::Date),
     doc("GGGG", "ISO week-numbering year", TokenSection::Date),
+    doc("GG", "ISO week-numbering year, two digits", TokenSection::Date),
+    doc("e", "Day of the week in your region, 0 to 6", TokenSection::Date),
+    doc("w", "Week of the year in your region, 1 to 53", TokenSection::Date),
+    doc("ww", "Week of the year in your region, two digits", TokenSection::Date),
+    doc("wo", "Week of the year in your region, with ordinal (10th)", TokenSection::Date),
+    doc("gggg", "Year of the week in your region", TokenSection::Date),
+    doc("gg", "Year of the week in your region, two digits", TokenSection::Date),
     doc("H", "Hour, 0 to 23", TokenSection::Time),
     doc("HH", "Hour, 00 to 23", TokenSection::Time),
     doc("h", "Hour on a 12-hour clock, 1 to 12", TokenSection::Time),
@@ -101,6 +120,12 @@ pub(crate) const TOKEN_DOCS: &[TokenDoc] = &[
     doc("S", "Tenths of a second", TokenSection::Time),
     doc("SS", "Hundredths of a second", TokenSection::Time),
     doc("SSS", "Milliseconds, three digits", TokenSection::Time),
+    doc("SSSS", "Ten-thousandths of a second; the digits after the third are zeros", TokenSection::Time),
+    doc("SSSSS", "Hundred-thousandths of a second; the digits after the third are zeros", TokenSection::Time),
+    doc("SSSSSS", "Millionths of a second; the digits after the third are zeros", TokenSection::Time),
+    doc("SSSSSSS", "Ten-millionths of a second; the digits after the third are zeros", TokenSection::Time),
+    doc("SSSSSSSS", "Hundred-millionths of a second; the digits after the third are zeros", TokenSection::Time),
+    doc("SSSSSSSSS", "Billionths of a second; the digits after the third are zeros", TokenSection::Time),
     doc("A", "AM or PM", TokenSection::Time),
     doc("a", "am or pm", TokenSection::Time),
     doc("Z", "Offset from UTC with a colon, when the value has one", TokenSection::Time),
@@ -114,6 +139,10 @@ pub(crate) const TOKEN_DOCS: &[TokenDoc] = &[
     doc("LL", "Long date", TokenSection::Combined),
     doc("LLL", "Long date with time", TokenSection::Combined),
     doc("LLLL", "Long date with weekday and time", TokenSection::Combined),
+    doc("l", "Date in your locale's format, without leading zeros", TokenSection::Combined),
+    doc("ll", "Long date with the month abbreviated", TokenSection::Combined),
+    doc("lll", "Long date with time, with the month abbreviated", TokenSection::Combined),
+    doc("llll", "Long date with weekday and time, with names abbreviated", TokenSection::Combined),
     doc(LITERAL_TOKEN, "Text between square brackets is written as it is", TokenSection::Combined),
 ];
 
@@ -146,8 +175,9 @@ pub(crate) fn token_example(token: &str) -> String {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Piece {
-    Literal(String),
+pub(crate) enum Piece {
+    /// Text that is written as it is, and how the pattern has it, such as `[at]`.
+    Literal { text: String, source: String },
     Token(&'static str),
 }
 
@@ -171,52 +201,172 @@ impl MomentPattern {
         Ok(Self { pieces })
     }
 
-    /// Formats the parts, or returns `None` when the pattern needs a date the value lacks.
+    /// Formats the parts, or returns `None` when the pattern needs a date the value lacks. Names come from this computer.
     pub(crate) fn format(&self, parts: &DateTimeParts) -> Option<String> {
-        let mut output = String::new();
+        self.format_in(parts, None)
+    }
+
+    /// Like `format`, with the names, ordinals and formats of a language.
+    pub(crate) fn format_in(&self, parts: &DateTimeParts, language: Option<&Language>) -> Option<String> {
+        let whole = self.expanded(language);
+        // Some languages write a name differently next to a day.
+        let text = if language.is_some() { whole.source() } else { String::new() };
+        whole.pieces.iter().map(|piece| piece.write(parts, language, &text)).collect()
+    }
+
+    /// The pattern with the tokens for a whole date or time replaced by what they stand for.
+    pub(crate) fn expanded(&self, language: Option<&Language>) -> Self {
+        let mut pieces = Vec::new();
         for piece in &self.pieces {
             match piece {
-                Piece::Literal(text) => output.push_str(text),
-                Piece::Token(token) => output.push_str(&render_token(token, parts)?),
+                Piece::Token(token) if token.starts_with(['L', 'l']) => expand(token, language, 0, &mut pieces),
+                piece => pieces.push(piece.clone()),
             }
         }
-        Some(output)
+        Self { pieces }
+    }
+
+    /// Whether what the pattern writes depends on the language.
+    pub(crate) fn needs_language(&self) -> bool {
+        self.pieces.iter().any(|piece| matches!(piece, Piece::Token(token) if needs_language(token)))
+    }
+
+    /// A pattern of these pieces.
+    pub(crate) fn from_pieces(pieces: Vec<Piece>) -> Self {
+        Self { pieces }
+    }
+
+    pub(crate) fn pieces(&self) -> &[Piece] {
+        &self.pieces
+    }
+
+    /// The first token that needs a date.
+    pub(crate) fn token_with_date(&self) -> Option<&'static str> {
+        self.pieces.iter().find_map(|piece| match piece {
+            Piece::Token(token) if needs_date(token) => Some(*token),
+            _ => None,
+        })
+    }
+
+    /// The pattern as text. Literal text with letters is in brackets.
+    pub(crate) fn text(&self) -> String {
+        self.pieces
+            .iter()
+            .map(|piece| match piece {
+                Piece::Token(token) => (*token).to_string(),
+                Piece::Literal { text, .. } => literal_text(text),
+            })
+            .collect()
+    }
+
+    /// The pattern as it was typed. The form of a name can depend on whether the text next to it is in brackets.
+    fn source(&self) -> String {
+        self.pieces
+            .iter()
+            .map(|piece| match piece {
+                Piece::Token(token) => *token,
+                Piece::Literal { source, .. } => source,
+            })
+            .collect()
     }
 }
 
-/// Appends the pieces of `pattern`, expanding the multi-part localized tokens.
+impl Piece {
+    /// `pattern` is the whole pattern that this is a piece of.
+    fn write(&self, parts: &DateTimeParts, language: Option<&Language>, pattern: &str) -> Option<String> {
+        match self {
+            Self::Literal { text, .. } => Some(text.clone()),
+            Self::Token(token) => render_token(token, parts, language, pattern),
+        }
+    }
+}
+
+/// Appends what a token for a whole date or time stands for.
+fn expand(token: &'static str, language: Option<&Language>, depth: u8, pieces: &mut Vec<Piece>) {
+    let format = match (language, token) {
+        // The formats of a language can use its other formats. Moment.js goes no deeper than this either.
+        (Some(language), _) => language.format(token).filter(|_| depth < 5).map(String::from),
+        (None, "LL") => Some(String::from("MMMM D, YYYY")),
+        (None, "LLL") => Some(String::from("MMMM D, YYYY h:mm A")),
+        (None, "LLLL") => Some(String::from("dddd, MMMM D, YYYY h:mm A")),
+        (None, "ll") => Some(String::from("MMM D, YYYY")),
+        (None, "lll") => Some(String::from("MMM D, YYYY h:mm A")),
+        (None, "llll") => Some(String::from("ddd, MMM D, YYYY h:mm A")),
+        (None, "l") => locale_date_pattern().map(|pattern| pattern.replace("MM", "M").replace("DD", "D")),
+        _ => None,
+    };
+    let mut parts = Vec::new();
+    match format {
+        Some(format) if compile(&format, &mut parts).is_ok() => {
+            for part in parts {
+                match part {
+                    Piece::Token(token) if token.starts_with(['L', 'l']) => expand(token, language, depth + 1, pieces),
+                    part => pieces.push(part),
+                }
+            }
+        }
+        // The date as the computer writes it is the best there is.
+        _ => pieces.push(Piece::Token(if token == "l" { "L" } else { token })),
+    }
+}
+
+/// How to write a text in a pattern so that it stays as it is.
+pub(crate) fn literal_text(text: &str) -> String {
+    // Spaces around the text stay out of the brackets. A [ is in brackets of its own, which it would end otherwise.
+    let bracketed = |part: &str| {
+        let core = part.trim_matches(' ');
+        let needs_brackets = core.contains(|ch: char| ch.is_alphabetic() || ch == ']');
+        if needs_brackets { part.replacen(core, &format!("[{core}]"), 1) } else { part.to_string() }
+    };
+    text.split('[').map(bracketed).collect::<Vec<_>>().join("[[]")
+}
+
+/// Whether a token writes something else in another language or region.
+fn needs_language(token: &str) -> bool {
+    matches!(token, "MMM" | "MMMM" | "dd" | "ddd" | "dddd" | "A" | "a" | "w" | "ww" | "gg" | "gggg" | "e")
+        || token.ends_with('o')
+        || token.starts_with(['L', 'l'])
+}
+
+/// Whether a token cannot be written for a time of day alone.
+pub(crate) fn needs_date(token: &str) -> bool {
+    matches!(
+        token,
+        "L" | "YYYY" | "YY" | "Q" | "MMMM" | "MMM" | "MM" | "M" | "DDDD" | "DDD" | "DD" | "Do" | "D"
+            | "dddd" | "ddd" | "dd" | "d" | "E" | "WW" | "W" | "GGGG" | "GG" | "Qo" | "Mo" | "DDDo" | "do" | "Wo" | "X" | "x"
+            | "LL" | "LLL" | "LLLL" | "l" | "ll" | "lll" | "llll" | "w" | "ww" | "wo" | "gg" | "gggg" | "e"
+    )
+}
+
+/// Appends the pieces of `pattern`.
 fn compile(pattern: &str, pieces: &mut Vec<Piece>) -> Result<(), String> {
     let mut rest = pattern;
-    let mut literal = String::new();
-    let flush = |literal: &mut String, pieces: &mut Vec<Piece>| {
-        if !literal.is_empty() {
-            pieces.push(Piece::Literal(std::mem::take(literal)));
+    // The text since the last token, and how the pattern has it.
+    let mut literal = (String::new(), String::new());
+    let flush = |(text, source): &mut (String, String), pieces: &mut Vec<Piece>| {
+        if !source.is_empty() {
+            pieces.push(Piece::Literal { text: std::mem::take(text), source: std::mem::take(source) });
         }
     };
     while !rest.is_empty() {
         if let Some(inner) = rest.strip_prefix('[') {
-            let end = inner.find(']').ok_or("a [ has no closing ]")?;
-            literal.push_str(&inner[..end]);
+            // As in Moment.js, the text goes on to the last ] before another [. Only `[[]` has a [ inside.
+            let until_next = &inner[..inner.find('[').unwrap_or(inner.len())];
+            let end = until_next.rfind(']').or_else(|| inner.find(']')).ok_or("a [ has no closing ]")?;
+            literal.0.push_str(&inner[..end]);
+            literal.1.push_str(&rest[..end + 2]);
             rest = &inner[end + 1..];
             continue;
         }
         if let Some(token) = TOKENS.iter().find(|token| rest.starts_with(**token)) {
             rest = &rest[token.len()..];
-            let expansion = match *token {
-                "LL" => Some("MMMM D, YYYY"),
-                "LLL" => Some("MMMM D, YYYY h:mm A"),
-                "LLLL" => Some("dddd, MMMM D, YYYY h:mm A"),
-                _ => None,
-            };
             flush(&mut literal, pieces);
-            match expansion {
-                Some(expansion) => compile(expansion, pieces)?,
-                None => pieces.push(Piece::Token(token)),
-            }
+            pieces.push(Piece::Token(token));
             continue;
         }
         let ch = rest.chars().next().unwrap_or(' ');
-        literal.push(ch);
+        literal.0.push(ch);
+        literal.1.push(ch);
         rest = &rest[ch.len_utf8()..];
     }
     flush(&mut literal, pieces);
@@ -224,38 +374,63 @@ fn compile(pattern: &str, pieces: &mut Vec<Piece>) -> Result<(), String> {
 }
 
 /// Renders one token; `None` means the value cannot supply what the token needs.
-fn render_token(token: &str, parts: &DateTimeParts) -> Option<String> {
-    let needs_date = matches!(
-        token,
-        "L" | "YYYY" | "YY" | "Q" | "MMMM" | "MMM" | "MM" | "M" | "DDDD" | "DDD" | "DD" | "Do" | "D"
-            | "dddd" | "ddd" | "dd" | "d" | "E" | "WW" | "W" | "GGGG"
-    );
-    if needs_date && !parts.has_date {
+///
+/// Names come from `language`, or from this computer without one. `pattern` is the whole pattern, for names that depend on
+/// what is next to them.
+fn render_token(token: &str, parts: &DateTimeParts, language: Option<&Language>, pattern: &str) -> Option<String> {
+    if needs_date(token) && !parts.has_date {
         return None;
     }
     let weekday = || weekday_index(parts.year, parts.month, parts.day);
     let hour12 = if parts.hour % 12 == 0 { 12 } else { parts.hour % 12 };
+    let ordinal = |token, number| language.map_or_else(|| ordinal(number), |language| language.ordinal(token, number));
+    // This computer has names, but does not say how its region counts weeks.
+    let week = || local_week(parts.year, parts.month, parts.day, language.map_or_else(|| system().week(), Language::week));
+    let half = |lower| match language {
+        Some(language) => language.half(parts.hour * 60 + parts.minute, lower).to_string(),
+        None => String::from(match (parts.hour < 12, lower) {
+            (true, true) => "am",
+            (true, false) => "AM",
+            (false, true) => "pm",
+            (false, false) => "PM",
+        }),
+    };
     Some(match token {
         "YYYY" => format!("{:04}", parts.year),
         "YY" => format!("{:02}", parts.year.rem_euclid(100)),
         "Q" => ((parts.month - 1) / 3 + 1).to_string(),
+        "Qo" => ordinal("Q", (parts.month - 1) / 3 + 1),
         "M" => parts.month.to_string(),
+        "Mo" => ordinal("M", parts.month),
         "MM" => format!("{:02}", parts.month),
-        "MMM" => month_name(parts, true),
-        "MMMM" => month_name(parts, false),
+        "MMM" => language.map_or_else(|| month_name(parts, true), |language| language.months_short.get(parts.month - 1, pattern).into()),
+        "MMMM" => language.map_or_else(|| month_name(parts, false), |language| language.months.get(parts.month - 1, pattern).into()),
         "D" => parts.day.to_string(),
         "DD" => format!("{:02}", parts.day),
-        "Do" => ordinal(parts.day),
+        "Do" => ordinal("D", parts.day),
         "DDD" => day_of_year(parts.year, parts.month, parts.day).to_string(),
         "DDDD" => format!("{:03}", day_of_year(parts.year, parts.month, parts.day)),
+        "DDDo" => ordinal("DDD", day_of_year(parts.year, parts.month, parts.day)),
         "d" => weekday().to_string(),
-        "dd" => weekday_name(parts, true).chars().take(2).collect(),
-        "ddd" => weekday_name(parts, true),
-        "dddd" => weekday_name(parts, false),
+        "do" => ordinal("d", weekday()),
+        "dd" => match language {
+            Some(language) => language.weekdays_min[weekday() as usize].clone(),
+            None => weekday_name(parts, true).chars().take(2).collect(),
+        },
+        "ddd" => language.map_or_else(|| weekday_name(parts, true), |language| language.weekdays_short[weekday() as usize].clone()),
+        "dddd" => language.map_or_else(|| weekday_name(parts, false), |language| language.weekdays.get(weekday(), pattern).into()),
         "E" => (if weekday() == 0 { 7 } else { weekday() }).to_string(),
         "W" => iso_week(parts.year, parts.month, parts.day).0.to_string(),
         "WW" => format!("{:02}", iso_week(parts.year, parts.month, parts.day).0),
+        "Wo" => ordinal("W", iso_week(parts.year, parts.month, parts.day).0),
+        "GG" => format!("{:02}", iso_week(parts.year, parts.month, parts.day).1.rem_euclid(100)),
         "GGGG" => format!("{:04}", iso_week(parts.year, parts.month, parts.day).1),
+        "w" => week().0.to_string(),
+        "ww" => format!("{:02}", week().0),
+        "wo" => ordinal("w", week().0),
+        "gg" => format!("{:02}", week().1.rem_euclid(100)),
+        "gggg" => format!("{:04}", week().1),
+        "e" => (weekday() as i32 - language.map_or_else(|| system().week(), Language::week).0).rem_euclid(7).to_string(),
         "H" => parts.hour.to_string(),
         "HH" => format!("{:02}", parts.hour),
         "h" => hour12.to_string(),
@@ -269,8 +444,9 @@ fn render_token(token: &str, parts: &DateTimeParts) -> Option<String> {
         "S" => (parts.millis / 100).to_string(),
         "SS" => format!("{:02}", parts.millis / 10),
         "SSS" => format!("{:03}", parts.millis),
-        "A" => (if parts.hour < 12 { "AM" } else { "PM" }).to_string(),
-        "a" => (if parts.hour < 12 { "am" } else { "pm" }).to_string(),
+        fraction if fraction.starts_with('S') => format!("{:03}{}", parts.millis, "0".repeat(fraction.len() - 3)),
+        "A" => half(false),
+        "a" => half(true),
         "Z" => parts.offset_minutes.map(|offset| format_offset(offset, true)).unwrap_or_default(),
         "ZZ" => parts.offset_minutes.map(|offset| format_offset(offset, false)).unwrap_or_default(),
         "z" => match (&parts.zone_name, parts.offset_minutes) {
@@ -328,6 +504,38 @@ fn locale_text(parts: &DateTimeParts, format: &str) -> Option<String> {
     glib_text(&parts, format)
 }
 
+/// The pattern of the computer's own format for dates, found by looking at what it writes. `None` when that cannot be told.
+fn locale_date_pattern() -> Option<String> {
+    let written = |parts: &DateTimeParts| locale_text(parts, "%x");
+    // Every number in these is different, and has one digit where it can.
+    let sample = DateTimeParts { year: 2033, month: 4, day: 5, ..example_moment() };
+    let others = [
+        DateTimeParts { year: 2044, month: 11, day: 22, ..example_moment() },
+        DateTimeParts { year: 2009, month: 8, day: 31, ..example_moment() },
+    ];
+    let text = written(&sample)?;
+    let mut rest = text.as_str();
+    let mut pattern = String::new();
+    while let Some(character) = rest.chars().next() {
+        let token = ["YYYY", "YY", "MMMM", "MMM", "dddd", "ddd", "MM", "DD", "M", "D"].into_iter().find_map(|token| {
+            let text = render_token(token, &sample, None, "")?;
+            (!text.is_empty()).then(|| rest.strip_prefix(text.as_str()))?.map(|rest| (token, rest))
+        });
+        match token {
+            Some((token, after)) => {
+                pattern.push_str(token);
+                rest = after;
+            }
+            None => {
+                pattern.push_str(&literal_text(&character.to_string()));
+                rest = &rest[character.len_utf8()..];
+            }
+        }
+    }
+    let found = MomentPattern::parse(&pattern).ok()?;
+    others.iter().all(|parts| found.format(parts) == written(parts)).then_some(pattern)
+}
+
 /// Removes the seconds from a locale time such as `3:04:05 PM`.
 fn without_seconds(text: &str) -> String {
     let bytes = text.as_bytes();
@@ -366,6 +574,19 @@ fn days_from_civil(year: i32, month: u32, day: u32) -> i64 {
     let day_of_year = (153 * month_index + 2) / 5 + i64::from(day) - 1;
     let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
     era * 146_097 + day_of_era - 719_468
+}
+
+/// The date that is a number of days since 1970-01-01.
+fn civil_from_days(days: i64) -> (i32, u32, u32) {
+    let days = days + 719_468;
+    let era = days.div_euclid(146_097);
+    let day_of_era = days - era * 146_097;
+    let year_of_era = (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * day_of_year + 2) / 153;
+    let day = (day_of_year - (153 * month_index + 2) / 5 + 1) as u32;
+    let month = if month_index < 10 { month_index + 3 } else { month_index - 9 } as u32;
+    ((year_of_era + era * 400 + i64::from(month <= 2)) as i32, month, day)
 }
 
 /// Weekday with Sunday as 0.
@@ -408,6 +629,26 @@ fn iso_week(year: i32, month: u32, day: u32) -> (u32, i32) {
     }
 }
 
+/// The week and the year that it belongs to, by the rules of a region.
+fn local_week(year: i32, month: u32, day: u32, (first_weekday, first_week): (i32, i32)) -> (u32, i32) {
+    let days_in = |year: i32| if is_leap_year(year) { 366 } else { 365 };
+    // How many days before the first week the year starts, as Moment.js works it out.
+    let offset = |year: i32| {
+        let forward = 7 + first_weekday - first_week;
+        let weekday = (days_from_civil(year, 1, 1) + i64::from(forward) - 1 + 4).rem_euclid(7) as i32;
+        forward - (7 + weekday - first_weekday) % 7 - 1
+    };
+    let weeks_in = |year: i32| (days_in(year) - offset(year) + offset(year + 1)) / 7;
+    let week = (day_of_year(year, month, day) as i32 - offset(year) - 1).div_euclid(7) + 1;
+    if week < 1 {
+        ((week + weeks_in(year - 1)) as u32, year - 1)
+    } else if week > weeks_in(year) {
+        ((week - weeks_in(year)) as u32, year + 1)
+    } else {
+        (week as u32, year)
+    }
+}
+
 /// Seconds since the Unix epoch; a value without an offset is read as UTC.
 fn unix_seconds(parts: &DateTimeParts) -> Option<i64> {
     if !parts.has_date {
@@ -423,20 +664,53 @@ pub(crate) const DEFAULT_CURRENT_DATE_PATTERN: &str = "YYYY-MM-DD HH:mm";
 
 /// The current local time as date and time parts, with the local offset and zone name.
 fn now_parts() -> Option<DateTimeParts> {
-    let now = glib::DateTime::now_local().ok()?;
-    Some(DateTimeParts {
-        year: now.year(),
-        month: now.month() as u32,
-        day: now.day_of_month() as u32,
-        hour: now.hour() as u32,
-        minute: now.minute() as u32,
-        second: now.second() as u32,
-        millis: (now.microsecond() / 1000) as u32,
-        offset_minutes: Some((now.utc_offset().as_microseconds() / 60_000_000) as i32),
-        zone_name: Some(now.timezone_abbreviation().to_string()),
+    glib::DateTime::now_local().ok().map(|now| parts_of(&now))
+}
+
+/// A moment as date and time parts, with its offset and zone name.
+pub(crate) fn parts_of(moment: &glib::DateTime) -> DateTimeParts {
+    DateTimeParts {
+        year: moment.year(),
+        month: moment.month() as u32,
+        day: moment.day_of_month() as u32,
+        hour: moment.hour() as u32,
+        minute: moment.minute() as u32,
+        second: moment.second() as u32,
+        millis: (moment.microsecond() / 1000) as u32,
+        offset_minutes: Some((moment.utc_offset().as_microseconds() / 60_000_000) as i32),
+        zone_name: Some(moment.timezone_abbreviation().to_string()),
         has_date: true,
         has_time: true,
-    })
+    }
+}
+
+impl DateTimeParts {
+    /// The same date and time with the offset and zone name that this place has then.
+    pub(crate) fn in_local_zone(self) -> Self {
+        let zone = glib::DateTime::from_local(
+            self.year,
+            self.month as i32,
+            self.day as i32,
+            self.hour as i32,
+            self.minute as i32,
+            f64::from(self.second),
+        )
+        .ok()
+        .map(|moment| parts_of(&moment));
+        let (offset_minutes, zone_name) = zone.map_or((None, None), |zone| (zone.offset_minutes, zone.zone_name));
+        Self { offset_minutes, zone_name, ..self }
+    }
+
+    /// The date a number of days later, or earlier.
+    pub(crate) fn add_days(self, days: i64) -> Self {
+        let (year, month, day) = civil_from_days(days_from_civil(self.year, self.month, self.day) + days);
+        Self { year, month, day, ..self }.in_local_zone()
+    }
+
+    /// The day of the week, with Sunday as 0.
+    pub(crate) fn weekday(&self) -> u32 {
+        weekday_index(self.year, self.month, self.day)
+    }
 }
 
 /// Formats the current local time with a Moment pattern.
@@ -758,5 +1032,98 @@ mod tests {
         }
         assert!(parse_temporal("2024-02-29").is_some());
         assert!(parse_temporal("2023-02-29").is_none());
+    }
+
+    /// Every pattern and moment in the checks is written as Moment.js does, in every language.
+    #[test]
+    fn languages_write_what_moment_js_writes() {
+        #[derive(serde::Deserialize)]
+        struct Checks {
+            patterns: Vec<String>,
+            moments: Vec<(i32, u32, u32, u32, u32, u32)>,
+            checksums: std::collections::HashMap<String, String>,
+        }
+        let checks: Checks = serde_json::from_str(include_str!("languages/checks.json")).unwrap();
+        let patterns: Vec<_> = checks.patterns.iter().map(|pattern| MomentPattern::parse(pattern).unwrap()).collect();
+        let languages = crate::formatting::languages::all();
+        assert_eq!(checks.checksums.len(), languages.len());
+        let mut written = String::new();
+        let mut wrong = Vec::new();
+        for language in languages {
+            let mut lines = Vec::new();
+            for &(year, month, day, hour, minute, second) in &checks.moments {
+                let parts = super::DateTimeParts { year, month, day, hour, minute, second, ..super::example_moment() };
+                lines.extend(patterns.iter().map(|pattern| pattern.format_in(&parts, Some(language)).unwrap()));
+            }
+            let checksum = lines.join("\n").bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+                (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
+            });
+            if checks.checksums[&language.code] != format!("{checksum:016x}") {
+                wrong.push(&language.code);
+            }
+            for (index, line) in lines.iter().enumerate() {
+                written += &format!("{}\t{}\t{line}\n", language.code, checks.patterns[index % checks.patterns.len()]);
+            }
+        }
+        // To see the differences, compare this with the third file of tools/languages/generate.js.
+        if let Ok(path) = std::env::var("LANGUAGE_TEXTS") {
+            std::fs::write(path, written).unwrap();
+        }
+        assert!(wrong.is_empty(), "different from Moment.js: {wrong:?}");
+    }
+
+    #[test]
+    fn region_and_short_tokens() {
+        let language = |code| crate::formatting::languages::find(code);
+        let parts = parse_temporal("2026-12-29 15:55:00").unwrap();
+        for (code, pattern, text) in [
+            ("en-US", "w ww wo gg gggg e", "1 01 1st 27 2027 2"),
+            ("de", "w gggg e", "53 2026 1"),
+            ("en-US", "l | ll | lll | llll", "12/29/2026 | Dec 29, 2026 | Dec 29, 2026 3:55 PM | Tue, Dec 29, 2026 3:55 PM"),
+            ("de", "LL", "29. Dezember 2026"),
+            ("ru", "MMMM, D MMMM", "декабря, 29 декабря"),
+            ("ru", "MMMM", "декабрь"),
+        ] {
+            assert_eq!(MomentPattern::parse(pattern).unwrap().format_in(&parts, language(code)).as_deref(), Some(text), "{code} {pattern}");
+        }
+        assert!(MomentPattern::parse("D MMM").unwrap().needs_language());
+        assert!(MomentPattern::parse("h:mm A").unwrap().needs_language());
+        assert!(!MomentPattern::parse("YYYY-MM-DD[T]HH:mm:ssZ [week] W").unwrap().needs_language());
+    }
+
+    /// Cases in which a comparison with Moment.js found differences.
+    #[test]
+    fn plain_text_and_brackets_are_taken_as_in_moment_js() {
+        let write = |code, pattern: &str| {
+            let parts = parse_temporal("2026-12-29 11:55:00").unwrap();
+            MomentPattern::parse(pattern).unwrap().format_in(&parts, crate::formatting::languages::find(code)).unwrap()
+        };
+        for (code, pattern, text) in [
+            // A name has another form after a day, but not with letters between them that are not in brackets.
+            ("hr", "D MMMM", "29 prosinca"),
+            ("hr", "D [od] MMMM", "29 od prosinca"),
+            ("hr", "DTMMMM", "29Tprosinac"),
+            ("uk", "[у] dddd", "у вівторок"),
+            // In Greek only a day before the first name counts.
+            ("el", "D MMMM", "29 Δεκεμβρίου"),
+            ("el", "MMMM D MMMM", "Δεκέμβριος 29 Δεκέμβριος"),
+            ("en-US", "[]h]", "]h"),
+            ("en-US", "[]h[]", "11"),
+            ("en-US", "[a] h] [b] h", "a] h b 11"),
+            ("en-US", "[[]h[]]", "[11]"),
+        ] {
+            assert_eq!(write(code, pattern), text, "{code} {pattern}");
+        }
+    }
+
+    /// The text of a pattern can be read as a pattern again.
+    #[test]
+    fn literal_text_stays_as_it_is() {
+        let parts = parse_temporal("2026-12-29 11:55:00").unwrap();
+        for text in ["at", " at ", "]", "[", "a]b", "a[b]c", "[YYYY]", "] a [", " - ", "a] ]", "[[", "]["] {
+            let pattern = format!("{}YYYY{}D{}", super::literal_text(text), super::literal_text(text), super::literal_text(text));
+            let written = MomentPattern::parse(&pattern).unwrap().format(&parts).unwrap();
+            assert_eq!(written, format!("{text}2026{text}29{text}"), "{pattern}");
+        }
     }
 }

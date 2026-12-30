@@ -72,53 +72,97 @@ Asks for a date. The **Default Date Type** decides what the box starts with:
 The calendar button beside the box opens a calendar to choose from. The **Date Format** decides how a date is written and read:
 by default `YYYY-MM-DD`, as in `2025-03-01`.
 
-#### Writing a date format
+#### Writing a format
 
-A date format is made of three **blocks**, one each for the year, the month and the day, and any text between them:
+Prompts use the same **tokens** as the rest of Akhsia: letters that stand for a part of a date or time, as in
+[Moment.js](https://momentjs.com/docs/#/displaying/). [Date and time formats](../preferences/formats-dates-and-times.md#patterns) lists
+them all. Some examples for May 2, 2026:
 
-| Block | Meaning | Example |
-| --- | --- | --- |
-| `YYYY` or `YY` | The year, in four digits or two | `2026`, `26` |
-| `MM` or `M` | The month, with or without a leading zero | `05`, `5` |
-| `DD` or `D` | The day, with or without a leading zero | `02`, `2` |
+| Date Format | Value |
+| --- | --- |
+| `MM/DD/YYYY` | `05/02/2026` |
+| `D.M.YY` | `2.5.26` |
+| `YYYYMMDD` | `20260502` |
+| `D MMM YYYY` | `2 May 2026` |
+| `MMMM` | `May` |
+| `[Week] W` | `Week 18` |
 
-Anything that is not one of these letters is kept as it is, so you can use any separator: `MM/DD/YYYY` is `05/02/2026`, `D.M.YY` is
-`2.5.26`, and `YYYYMMDD` is `20260502`. Each block must appear exactly once. A format that does not follow the rules is not accepted,
-and the window says which rule it breaks, such as **Month block must be M or MM**.
+The value goes into the query exactly as the format writes it. Use a format of only `MMM` or `MMMM` when the query needs `Jan` or `January`. Put
+plain text that contains letters in square brackets.
 
-The same format is used to read a value that you type, so the **Default Value** must match it. A value that does not, such as `13/45/2026`,
-is refused.
+Below the format is an example: the current date and time as the format writes them. The question-mark button opens the
+[reference of all tokens](../preferences/formats-dates-and-times.md#the-reference-window).
+
+A date format needs at least one token for a part of the date. The time tokens can be used too, and write midnight.
+
+The same format is used to read a value that you type, so the **Default Value** must match it. Names and AM/PM can be typed in upper or
+lower case, and numbers with a zero in front: `01/05/2026` is used as `1/5/2026` when the format is `M/D/YYYY`. A value that does not match, or a date that does not exist, such as `13/45/2026`, is refused. When a format leaves out the
+year, Akhsia takes a date that you type to be in the current year.
+
+#### Language
+
+The button beside the format, with the code of a language such as `en-US` or `de`, chooses the language of everything in the format that depends on
+one: names of months and days, AM and PM, ordinals such as `Do`, the first day of the week, and the `L` tokens.
+
+| Language | What it does |
+| --- | --- |
+| A language, such as **German** | Everyone who uses the report gets names in this language. Use this when the query compares with names in the database. New prompts start with your own language. |
+| **System** | Everyone gets names in the language of their own computer. Prompts from before this choice existed are set to this. |
+
+Akhsia has the names of all these languages itself, so a language does not have to be installed on any computer. The button cannot be used
+while the format writes only numbers, as `YYYY-MM-DD` does, because that is the same in every language.
+
+When you answer a prompt, you can type a name in the prompt's language, in the language of your computer or in English, and you can leave out accents. The query
+always gets the name in the prompt's language. A line below the box shows it when it is not what you typed.
 
 ![The New Prompt window for a date](images/prompt-type-date.png)
 
 ### Time
 
-Asks for a time of day. You can give it a **Default Value**, and set the **Time Format**, which is `HH:mm:ss` by default.
+Asks for a time of day. The **Default Time Type** decides what the box starts with:
 
-A time format is made of these blocks:
+| Default Time Type | The box starts with |
+| --- | --- |
+| **Type In** | The **Default Value** that you enter, or nothing. |
+| **Start of Day** | `00:00:00` |
+| **Noon** | `12:00:00` |
+| **End of Day** | `23:59:59` |
+| **Current Time** | The time at which the prompt is shown. |
+| **Start of Current Hour** | The current time without its minutes and seconds. |
 
-| Block | Meaning |
+The **Time Format** is `HH:mm:ss` by default.
+
+It is written with the same tokens as a date format:
+
+| Token | Meaning |
 | --- | --- |
 | `HH` or `H` | The hour on a 24-hour clock |
 | `hh` or `h` | The hour on a 12-hour clock |
 | `mm` or `m` | The minute |
-| `ss` or `s` | The second. It is optional. |
-| `a` or `aa` | AM or PM |
+| `ss` or `s` | The second |
+| `A` | AM or PM |
+| `a` | am or pm |
 
-Use exactly one hour block and one minute block. The second block is optional. A format with a 12-hour clock (`hh:mm a`) must also have an AM/PM
-block, and a 24-hour format must not. As with dates, any other text is kept as it is.
+With a 12-hour clock, add `A` or `a`, as in `h:mm A`. Without it, a time that you type is taken to be before noon. Tokens that need a date, such as `YYYY` or
+`dddd`, cannot be used in a time format.
 
 ![The New Prompt window for a time](images/prompt-type-time.png)
 
 ### Date-Time
 
-Asks for a date and a time together. It has the **Default Date Type** and **Default Date** of a date prompt, a **Default
-Time**, and a **Date-Time Format**, which is `YYYY-MM-DD HH:mm:ss` by default.
+Asks for a date and a time together. The **Date Portion** has the defaults of a date prompt, and the **Time Portion** those of a time
+prompt. The box starts empty unless both have a default. The **Date-Time Format** below them is `YYYY-MM-DD HH:mm:ss` by default.
 
-The date-time format is a date format followed by a time format, as in `MM/DD/YYYY hh:mm a`. All of the date blocks must come before the time
-blocks.
+The format needs at least one token for the date and one for the time, in any order, as in `MM/DD/YYYY hh:mm A` or
+`h:mm A [on] MMMM D`. The **Default Date** and the **Default Time** are each written in their own part of it. When the two parts are mixed, write them as
+`YYYY-MM-DD` and `HH:mm:ss`.
 
 ![The New Prompt window for a date and time](images/prompt-type-datetime.png)
+
+#### Reports from version 1.1.0 and before
+
+Prompts used to have tokens of their own. When you open an older report, Akhsia converts its formats, and they keep writing the same values. The one
+difference that you may notice is that `aa`, for AM or PM, is now `A`.
 
 ### Predefined Values
 
@@ -155,4 +199,4 @@ A report that is run by a [schedule](../scheduling/index.md) has nobody there to
 
 - **A fixed value**, which is used on every run.
 - **Automatic**, for date, time and date-time prompts, which works the value out again for each run from the prompt's default
-  date type. A prompt whose **Default Date Type** is **Yesterday**, for instance, is answered with the day before each run.
+  date type and default time type. A prompt whose **Default Date Type** is **Yesterday**, for instance, is answered with the day before each run.

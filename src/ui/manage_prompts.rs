@@ -549,40 +549,32 @@ fn append_data_type_details(detail_area: &gtk::Box, prompt: &ReportPrompt) {
             ));
         }
         PromptDataType::Date(config) => {
-            detail_area.append(&build_detail_label(
-                "Default Date Type",
-                config.default_kind.label(),
-            ));
-            detail_area.append(&build_detail_label(
-                "Default Value",
-                config.default_value.as_deref().unwrap_or(""),
-            ));
+            detail_area.append(&build_detail_label("Default Date Type", config.default_kind.label()));
+            if config.default_kind.uses_typed_value() {
+                detail_area.append(&build_detail_label("Default Value", config.default_value.as_deref().unwrap_or("")));
+            }
             detail_area.append(&build_detail_label("Date Format", &config.date_format));
+            append_language(&detail_area, &config.date_format, config.language.as_deref());
         }
         PromptDataType::Time(config) => {
-            detail_area.append(&build_detail_label(
-                "Default Value",
-                config.default_value.as_deref().unwrap_or(""),
-            ));
+            detail_area.append(&build_detail_label("Default Time Type", config.default_kind.label()));
+            if config.default_kind.uses_typed_value() {
+                detail_area.append(&build_detail_label("Default Value", config.default_value.as_deref().unwrap_or("")));
+            }
             detail_area.append(&build_detail_label("Time Format", &config.time_format));
+            append_language(&detail_area, &config.time_format, config.language.as_deref());
         }
         PromptDataType::DateTime(config) => {
-            detail_area.append(&build_detail_label(
-                "Default Date Type",
-                config.date_default_kind.label(),
-            ));
-            detail_area.append(&build_detail_label(
-                "Default Date",
-                config.default_date.as_deref().unwrap_or(""),
-            ));
-            detail_area.append(&build_detail_label(
-                "Default Time",
-                config.default_time.as_deref().unwrap_or(""),
-            ));
-            detail_area.append(&build_detail_label(
-                "Date-Time Format",
-                &config.date_time_format,
-            ));
+            detail_area.append(&build_detail_label("Default Date Type", config.date_default_kind.label()));
+            if config.date_default_kind.uses_typed_value() {
+                detail_area.append(&build_detail_label("Default Date", config.default_date.as_deref().unwrap_or("")));
+            }
+            detail_area.append(&build_detail_label("Default Time Type", config.time_default_kind.label()));
+            if config.time_default_kind.uses_typed_value() {
+                detail_area.append(&build_detail_label("Default Time", config.default_time.as_deref().unwrap_or("")));
+            }
+            detail_area.append(&build_detail_label("Date-Time Format", &config.date_time_format));
+            append_language(&detail_area, &config.date_time_format, config.language.as_deref());
         }
         PromptDataType::PredefinedValues(config) => {
             detail_area.append(&build_detail_label(
@@ -639,6 +631,18 @@ fn build_prompt_row(prompt: &ReportPrompt, is_invalid: bool) -> gtk::ListBoxRow 
     content.append(&title);
     row.set_child(Some(&content));
     row
+}
+
+/// Shows the language of a date or time format, if the format needs one.
+fn append_language(detail_area: &gtk::Box, format: &str, language: Option<&str>) {
+    use crate::formatting::{languages, moment::MomentPattern};
+    if MomentPattern::parse(format).is_ok_and(|pattern| pattern.needs_language()) {
+        let name = match language {
+            None => String::from("System"),
+            Some(code) => languages::find(code).map_or_else(|| code.to_string(), |language| language.english.clone()),
+        };
+        detail_area.append(&build_detail_label("Language", &name));
+    }
 }
 
 /// Builds one label/value row in the detail pane.

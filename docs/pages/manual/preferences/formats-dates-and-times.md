@@ -24,21 +24,24 @@ To print text that contains letters, put it in square brackets: `YYYY-MM-DD[T]HH
 
 | Part | Tokens |
 | --- | --- |
-| Year and quarter | `YYYY` `YY` `Q` |
-| Month | `M` `MM` (number), `MMM` (short name), `MMMM` (full name) |
-| Day of the month, and of the year | `D` `DD` `Do` (1st, 2nd) `DDD` `DDDD` |
-| Day of the week | `d` (0 to 6, Sunday is 0) `dd` `ddd` `dddd` (name) `E` (1 to 7, Monday is 1) |
-| Week of the year | `W` `WW` `GGGG` |
+| Year and quarter | `YYYY` `YY` `Q` `Qo` (1st) |
+| Month | `M` `MM` (number), `Mo` (3rd), `MMM` (short name), `MMMM` (full name) |
+| Day of the month, and of the year | `D` `DD` `Do` (1st, 2nd) `DDD` `DDDD` `DDDo` (65th) |
+| Day of the week | `d` (0 to 6, Sunday is 0) `do` (0th) `dd` `ddd` `dddd` (name) `E` (1 to 7, Monday is 1) |
+| Week of the year | `W` `WW` `Wo` (10th), `GGGG` `GG` (the year that the week belongs to) |
+| Week in your region | `w` `ww` `wo` (10th), `gggg` `gg` (the year that the week belongs to), `e` (day of the week, 0 is the first day) |
 | Hour | `H` `HH` (0 to 23) `h` `hh` (1 to 12) `k` `kk` (1 to 24) |
 | Minute and second | `m` `mm` `s` `ss` |
-| Fraction of a second | `S` `SS` `SSS` |
+| Fraction of a second | `S` `SS` `SSS`, up to `SSSSSSSSS` |
 | AM or PM | `A` (AM) `a` (am) |
 | Time zone | `Z` (`+05:30`) `ZZ` (`+0530`) `z` (`UTC`, `EST`) |
 | Unix time | `X` (seconds) `x` (milliseconds) |
-| Your language and region | `L` `LT` `LTS` (as your system writes them), `LL` (`March 5, 2024`) `LLL` `LLLL` |
+| Your language and region | `L` `LT` `LTS` (as your system writes them), `LL` (`March 5, 2024`) `LLL` `LLLL`, and shorter: `l` `ll` (`Mar 5, 2024`) `lll` `llll` |
 
-Names of months and days come from your system's language. `Do` always writes English ordinals. The tokens for week numbers that depend on
-the locale (`w` and `gg`) are not supported. The tokens follow [Moment.js](https://momentjs.com/docs/#/displaying/).
+Names of months and days come from your system's language. `Do` and the other
+ordinals are always English. The tokens follow [Moment.js](https://momentjs.com/docs/#/displaying/). These tokens of Moment.js are not supported:
+eras (`N` `y`) and years of other lengths (`Y` `YYYYYY`). The [formats of prompts](../reports/prompts.md#date) use the same tokens, but
+have [their own choice of language](../reports/prompts.md#language).
 
 ### The reference window
 
@@ -48,7 +51,7 @@ what it writes, and a live example.
 ![The Date and Time Format Reference window](images/formats-date-reference.png)
 
  There is one reference window, and pressing the button again brings it to the front. The same button is
-beside the patterns of a table column and of a Current Date widget.
+beside the patterns of a table column, of a Current Date widget and of date and time prompts.
 
 ## Time zones
 

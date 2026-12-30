@@ -8,8 +8,8 @@ mod time;
 
 use std::collections::HashMap;
 
+use crate::prompt_format::PromptFormat;
 use crate::state::ReportPrompt;
-pub(crate) use date_time::split_date_time_format;
 
 pub(crate) use report::{
     PromptExecutionBlocker, validate_prompt_references, validate_report_prompts,
@@ -68,4 +68,10 @@ fn issue(message: impl Into<String>) -> PromptValidationIssue {
     PromptValidationIssue {
         message: message.into(),
     }
+}
+
+/// What is wrong with a default that is typed in, if anything. An empty one is no default.
+fn typed_default_issue(format: &PromptFormat, default: Option<&str>) -> Option<PromptValidationIssue> {
+    let default = default.map(str::trim).filter(|default| !default.is_empty())?;
+    format.read_default(default).err().map(issue)
 }

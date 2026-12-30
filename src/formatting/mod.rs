@@ -9,6 +9,7 @@
 pub(crate) mod currency;
 pub(crate) mod duration;
 pub(crate) mod infer;
+pub(crate) mod languages;
 pub(crate) mod moment;
 pub(crate) mod number_template;
 

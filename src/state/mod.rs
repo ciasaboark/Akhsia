@@ -58,7 +58,7 @@ pub(crate) use report_layout::{
 };
 pub(crate) use widget_config::{UnknownWidgetV1, WidgetLoadInfoV1};
 pub(crate) use report_prompt::{
-    PromptDataType, PromptDateConfig, PromptDateDefaultKind, PromptDateTimeConfig,
+    PromptDataType, PromptDateConfig, PromptDateDefaultKind, PromptDateTimeConfig, PromptTimeDefaultKind,
     PromptNumberConfig, PromptPredefinedValuesConfig, PromptStringConfig, PromptTimeConfig,
     ReportPrompt,
 };

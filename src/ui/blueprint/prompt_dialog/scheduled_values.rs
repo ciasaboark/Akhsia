@@ -1,8 +1,9 @@
 //! Resolves scheduled prompt rules through the same format language as runtime widgets.
 
-use super::{date_prompt_input as date, time_prompt_input as time};
+use crate::formatting::moment::parts_of;
+use crate::prompt_format::{date_with_time, default_date, default_time};
 use crate::scheduler::configuration::PromptRule;
-use crate::state::{PromptDataType, PromptDateDefaultKind, ReportPrompt};
+use crate::state::{PromptDataType, ReportPrompt};
 use relm4::gtk::glib;
 use std::collections::{BTreeMap, HashMap};
 
@@ -25,7 +26,7 @@ pub(crate) fn resolve(
             PromptRule::Fixed(value) => value.clone(),
             PromptRule::Automatic => automatic(prompt, &instant)?,
         };
-        validate_value(prompt, &value)
+        let value = checked_value(prompt, &value)
             .map_err(|error| format!("Prompt {}: {error}", prompt.variable_name))?;
         result.insert(prompt.variable_name.clone(), value);
     }
@@ -34,65 +35,25 @@ pub(crate) fn resolve(
 
 /// Computes today/now-style values against the scheduled occurrence, including catch-up.
 fn automatic(prompt: &ReportPrompt, instant: &glib::DateTime) -> Result<String, String> {
-    match &prompt.data_type {
-        PromptDataType::Date(config) => {
-            resolve_date(&config.default_kind, &config.date_format, instant)
-        }
-        PromptDataType::Time(config) => Ok(time_value(&config.time_format, instant)),
+    let at = parts_of(instant);
+    // A default that is typed in is the moment of the run.
+    let (format, date, time) = match &prompt.data_type {
+        PromptDataType::Date(config) => (config.format()?, default_date(config.default_kind, &at), None),
+        PromptDataType::Time(config) => (config.format()?, None, default_time(config.default_kind, &at)),
         PromptDataType::DateTime(config) => {
-            let parts = crate::prompt_validation::split_date_time_format(&config.date_time_format)?;
-            Ok(format!(
-                "{}{}{}",
-                resolve_date(&config.date_default_kind, &parts.date_format, instant)?,
-                parts.separator,
-                time_value(&parts.time_format, instant)
-            ))
+            (config.format()?, default_date(config.date_default_kind, &at), default_time(config.time_default_kind, &at))
         }
-        _ => Err(format!(
-            "Prompt {} does not support an automatic date/time value.",
-            prompt.variable_name
-        )),
-    }
+        _ => {
+            return Err(format!("Prompt {} does not support an automatic date/time value.", prompt.variable_name));
+        }
+    };
+    let value = date_with_time(date.as_ref().unwrap_or(&at), time.as_ref().unwrap_or(&at));
+    Ok(format.write(&value))
 }
 
-/// Shares smart-date arithmetic with the existing prompt controls.
-fn resolve_date(
-    kind: &PromptDateDefaultKind,
-    format: &str,
-    instant: &glib::DateTime,
-) -> Result<String, String> {
-    let reference =
-        date::DateReference::new(instant.year(), instant.month(), instant.day_of_month());
-    Ok(match kind {
-        PromptDateDefaultKind::Today | PromptDateDefaultKind::TypeIn => {
-            date::resolve_today_date(reference, format)
-        }
-        PromptDateDefaultKind::Tomorrow => date::resolve_tomorrow_date(reference, format),
-        PromptDateDefaultKind::Yesterday => date::resolve_yesterday_date(reference, format),
-        PromptDateDefaultKind::BeginningOfWeek => {
-            date::resolve_beginning_of_week_date(reference, format)
-        }
-        PromptDateDefaultKind::EndOfWeek => date::resolve_end_of_week_date(reference, format),
-    })
-}
-
-/// Projects the occurrence into the widget's 12/24-hour token conventions.
-fn time_value(format: &str, instant: &glib::DateTime) -> String {
-    let hour = instant.hour();
-    let hour12 = time::time_format_uses_12_hour(format);
-    time::format_time(
-        time::SelectedTime {
-            hour: if hour12 { (hour + 11) % 12 + 1 } else { hour },
-            minute: instant.minute(),
-            second: instant.second(),
-            is_pm: hour >= 12,
-        },
-        format,
-    )
-}
-
-/// Validates runtime values rather than trusting only the editor's input controls.
-pub(crate) fn validate_value(prompt: &ReportPrompt, value: &str) -> Result<(), String> {
+/// Validates runtime values rather than trusting only the editor's input controls. Gives the value for the query: names of
+/// a date or time are spelled as the format writes them.
+fn checked_value(prompt: &ReportPrompt, value: &str) -> Result<String, String> {
     if !crate::prompt_validation::validate_prompt(prompt).is_valid() {
         return Err("Invalid prompt configuration".into());
     }
@@ -120,25 +81,14 @@ pub(crate) fn validate_value(prompt: &ReportPrompt, value: &str) -> Result<(), S
                 return Err("Number is outside the allowed range.".into());
             }
         }
-        PromptDataType::Date(config) => date::parse_date_with_format(value, &config.date_format).map(|_| ())?,
+        PromptDataType::Date(config) => {
+            return Ok(config.format()?.read(value)?.1);
+        }
         PromptDataType::Time(config) => {
-            time::parse_time_with_format(value, &config.time_format)?;
+            return Ok(config.format()?.read(value)?.1);
         }
         PromptDataType::DateTime(config) => {
-            let parts = crate::prompt_validation::split_date_time_format(&config.date_time_format)?;
-            // The time portion can contain separators, so split using the date
-            // parser rather than assuming a fixed-width date or first space.
-            let valid = value.char_indices().any(|(index, _)| {
-                value[index..]
-                    .strip_prefix(&parts.separator)
-                    .is_some_and(|rest| {
-                        date::parse_date_with_format(&value[..index], &parts.date_format).is_ok()
-                            && time::parse_time_with_format(rest, &parts.time_format).is_ok()
-                    })
-            });
-            if !valid {
-                return Err("Date/time value does not match the configured format.".into());
-            }
+            return Ok(config.format()?.read(value)?.1);
         }
         PromptDataType::PredefinedValues(config) => {
             if !config.values.iter().any(|allowed| allowed == value) {
@@ -146,12 +96,13 @@ pub(crate) fn validate_value(prompt: &ReportPrompt, value: &str) -> Result<(), S
             }
         }
     }
-    Ok(())
+    Ok(value.to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::PromptDateDefaultKind;
     /// Automatic rules resolve to concrete historical values, not today's wall clock.
     #[test]
     fn automatic_values_use_occurrence_and_report_format() {
@@ -163,6 +114,7 @@ mod tests {
                 default_kind: PromptDateDefaultKind::Today,
                 default_value: None,
                 date_format: "MM/DD/YYYY".into(),
+                ..crate::state::PromptDateConfig::default()
             }),
         };
         let at = 1_700_000_000;
@@ -194,5 +146,31 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    /// A fixed value gets the spelling of the format, as in the prompt window, and a standard time is used.
+    #[test]
+    fn dates_and_times_are_written_as_their_format_says() {
+        let prompt = |data_type| ReportPrompt { variable_name: "p".into(), prompt_message: "p".into(), help_text: None, data_type };
+        let value = |data_type, rule| {
+            resolve(&[prompt(data_type)], &BTreeMap::from([("p".into(), rule)]), 1_700_000_000).unwrap().remove("p").unwrap()
+        };
+        let month = crate::state::PromptDateConfig {
+            date_format: "MMMM".into(),
+            language: Some("de".into()),
+            ..crate::state::PromptDateConfig::default()
+        };
+        assert_eq!(value(PromptDataType::Date(month), PromptRule::Fixed("january".into())), "Januar");
+        let noon = crate::state::PromptTimeConfig {
+            default_kind: crate::state::PromptTimeDefaultKind::Noon,
+            ..crate::state::PromptTimeConfig::default()
+        };
+        assert_eq!(value(PromptDataType::Time(noon), PromptRule::Automatic), "12:00:00");
+        let end = crate::state::PromptDateTimeConfig {
+            date_default_kind: PromptDateDefaultKind::Today,
+            time_default_kind: crate::state::PromptTimeDefaultKind::EndOfDay,
+            ..crate::state::PromptDateTimeConfig::default()
+        };
+        assert!(value(PromptDataType::DateTime(end), PromptRule::Automatic).ends_with(" 23:59:59"));
     }
 }

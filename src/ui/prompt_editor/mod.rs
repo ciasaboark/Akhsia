@@ -1,5 +1,6 @@
 mod date;
 mod date_time;
+mod fields;
 mod number;
 mod predefined_values;
 mod string;
@@ -13,6 +14,7 @@ use relm4::gtk::gdk;
 use relm4::gtk::glib;
 use relm4::gtk::prelude::*;
 
+use crate::prompt_validation::{PromptValidationStatus, validate_prompt};
 use crate::state::{PromptDataType, ReportPrompt};
 
 use date::DatePromptConfigWidgets;
@@ -190,6 +192,8 @@ fn show_prompt_editor_window(
     };
     let type_config_stack = gtk::Stack::new();
     type_config_stack.set_hexpand(true);
+    // Without this every type is as high as the highest.
+    type_config_stack.set_vhomogeneous(false);
     type_config_stack.add_named(&string_config.root, Some("string"));
     type_config_stack.add_named(&number_config.root, Some("number"));
     type_config_stack.add_named(&date_config.root, Some("date"));
@@ -470,6 +474,15 @@ fn validate_prompt_inputs(
     }
 
     None
+}
+
+/// The first thing that is wrong with the settings of a prompt.
+fn first_issue(data_type: PromptDataType) -> Option<String> {
+    let prompt = ReportPrompt { variable_name: String::new(), prompt_message: String::new(), help_text: None, data_type };
+    match validate_prompt(&prompt) {
+        PromptValidationStatus::Valid => None,
+        PromptValidationStatus::Invalid(issues) => issues.into_iter().next().map(|issue| issue.message),
+    }
 }
 
 /// Returns the validation error for a prompt name reserved by the query editor.

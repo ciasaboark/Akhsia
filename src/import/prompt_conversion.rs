@@ -107,6 +107,7 @@ fn date_config(imported_prompt: &ImportedPrompt) -> PromptDateConfig {
         default_kind: PromptDateDefaultKind::TypeIn,
         default_value: Some(default_value),
         date_format,
+        ..PromptDateConfig::default()
     }
 }
 
@@ -121,6 +122,7 @@ fn time_config(imported_prompt: &ImportedPrompt) -> PromptTimeConfig {
     PromptTimeConfig {
         default_value: Some(default_value),
         time_format,
+        ..PromptTimeConfig::default()
     }
 }
 
@@ -138,6 +140,7 @@ fn date_time_config(imported_prompt: &ImportedPrompt) -> PromptDateTimeConfig {
         default_date: Some(date_value),
         default_time: Some(time_value),
         date_time_format,
+        ..PromptDateTimeConfig::default()
     }
 }
 

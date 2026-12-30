@@ -8,6 +8,11 @@ What has changed in each version of Akhsia.
 - Fixed a bug where pressing Tab in a long list of prompts could hide the title and description of the prompt you moved to.
 - Fixed a bug where the date and time pickers of prompts did not start on the date and time already entered, and could replace your date with today's.
 - Fixed a bug where prompts with a time format such as `h:mm a` or `H:mm` did not accept valid times.
+- Date and time prompts now use the same format tokens as the rest of Akhsia, including names of months and days. Existing reports are converted when you open them.
+- Added a choice of language for the names of months and days in date and time prompts.
+- Added standard default times to time and date-time prompts, such as Start of Day, Noon and Current Time.
+- Added an example and a button for the format reference to the formats of prompts.
+- Added format tokens for weeks as counted in your region (`w`, `gg`, `e`) and for short dates (`l` to `llll`).
 
 ## 1.1.0
 

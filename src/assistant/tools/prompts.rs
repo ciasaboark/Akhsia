@@ -25,6 +25,14 @@ struct DeletePrompt {
 
 /// Reads a prompt and checks it as the report editor would.
 fn read_prompt(definition: &ReportDefinition, given: &Value) -> Result<ReportPrompt, String> {
+    let mut given = given.clone();
+    // Without this the format would be taken for one of an old report, which had other tokens.
+    if let Some(data_type) = given.get_mut("data_type").and_then(Value::as_object_mut)
+        && data_type.get("kind").and_then(Value::as_str).is_some_and(|kind| matches!(kind, "date" | "time" | "date_time"))
+    {
+        data_type.insert(String::from("tokens"), Value::from("moment"));
+    }
+    let given = &given;
     let prompt: ReportPrompt = serde_json::from_value(given.clone()).map_err(|error| format!("The prompt is not valid: {error}."))?;
     super::unknown_setting(given, &|value| {
         serde_json::from_value::<ReportPrompt>(value.clone()).ok().and_then(|prompt| serde_json::to_value(prompt).ok())
@@ -155,7 +163,7 @@ fn delete_prompt(context: &mut Context<'_>, input: DeletePrompt) -> Result<Plan,
     })
 }
 
-const PROMPT_FORM: &str = "A prompt is {\"variable_name\", \"prompt_message\", \"help_text\" (optional), \"data_type\"}. data_type has a \"kind\": string, number, date, time, date_time or predefined_values, with that kind's settings beside it, as list_prompts shows them.";
+const PROMPT_FORM: &str = "A prompt is {\"variable_name\", \"prompt_message\", \"help_text\" (optional), \"data_type\"}. data_type has a \"kind\": string, number, date, time, date_time or predefined_values, with that kind's settings beside it, as list_prompts shows them. Formats of dates and times use Moment.js tokens. Their names are in the \"language\" with that code, such as \"de\"; without it they are in the language of the user's computer.";
 
 pub(super) fn tools() -> Vec<Tool> {
     let prompt = || object(json!({ "report_id": report_property(), "prompt": { "type": "object", "description": PROMPT_FORM } }), &["report_id", "prompt"]);

@@ -151,20 +151,26 @@ are not tokens are printed as they are; put literal text in `[brackets]`.
 | Day of month, of year | `D` `DD` `Do` `DDD` `DDDD` |
 | Weekday | `d` (0–6, Sunday 0) `dd` `ddd` `dddd` `E` (1–7, Monday 1) |
 | ISO week | `W` `WW` `GGGG` |
+| Local week | `w` `ww` `wo` `gg` `gggg` `e` (0–6, 0 is the first day of the week) |
 | Hour | `H` `HH` (0–23) `h` `hh` (1–12) `k` `kk` (1–24) |
 | Minute, second | `m` `mm` `s` `ss` |
 | Fraction of a second | `S` `SS` `SSS` |
 | AM/PM | `A` (AM) `a` (am) |
 | Time zone | `Z` (`+05:30`) `ZZ` (`+0530`) `z` (`UTC`, `EST`) |
 | Unix time | `X` (seconds) `x` (milliseconds) |
-| Locale | `L` `LT` `LTS` (from the system locale), `LL` (`March 5, 2024`), `LLL`, `LLLL` |
+| Locale | `L` `LT` `LTS` (from the system locale), `LL` (`March 5, 2024`), `LLL`, `LLLL`, and `l` `ll` `lll` `llll` (shorter) |
 
 Month and weekday names come from the system locale. `Do` writes English ordinals (`1st`).
-The locale week tokens (`w`, `gg`) are not supported.
+`Qo`, `Mo`, `DDDo`, `do` and `Wo` add an English ordinal, `GG` is the short form of `GGGG`, and
+`SSSS` to `SSSSSSSSS` write more digits of a second. Date, time and date-time prompts use the same
+tokens, with names, ordinals, week rules and `L` formats from the language data in
+`src/formatting/languages`. That comes from Moment.js; `tools/languages/generate.js` makes it.
+
+Not supported: eras (`N`, `y`), `Y` and `YYYYYY`.
 
 The tokens, what each writes, and a live example are listed in the **Date and Time Format
 Reference** window. Press the **?** button beside any custom date, time or date-time pattern (in
-Preferences, the page editor's column inspector, and the Current Date widgets) to open it. There is
+Preferences, the page editor's column inspector, the Current Date widgets, and date and time prompts) to open it. There is
 one reference window; pressing the button again brings it to the front.
 
 ### Time zones
