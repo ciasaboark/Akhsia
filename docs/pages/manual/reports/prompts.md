@@ -26,7 +26,7 @@ follows:
 | **+**, above the list | Adds a prompt. |
 | The up and down arrows | Move the selected prompt up or down the list, which is the order in which they are asked. |
 | **Clone prompt**, under the details | Makes a copy of the selected prompt, which you then give a new name. |
-| **Edit prompt**, the pencil | Changes the selected prompt. |
+| **Edit prompt**, the pencil | Changes the selected prompt. You can also double-click a prompt in the list. |
 | **Delete prompt**, the trash can | Removes the selected prompt. |
 
 Select **+** to open the **New Prompt** window. Every prompt has these fields:
