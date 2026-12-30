@@ -3,7 +3,7 @@
 //! They use the same Moment.js tokens as the rest of the app.
 
 use crate::formatting::languages::{self, Language};
-use crate::formatting::moment::{DateTimeParts, MomentPattern, Piece, ReadError, literal_text, needs_date, now};
+use crate::formatting::moment::{DateTimeParts, MomentPattern, Piece, ReadError, literal_text, needs_date, now, without_marks};
 use crate::state::{PromptDateConfig, PromptDateDefaultKind, PromptDateTimeConfig, PromptTimeConfig, PromptTimeDefaultKind};
 
 /// What a prompt asks for.
@@ -76,8 +76,12 @@ impl PromptFormat {
         self.pattern.text()
     }
 
-    /// Writes a value.
+    /// Writes a value for the query.
     pub(crate) fn write(&self, parts: &DateTimeParts) -> String {
+        without_marks(&self.written_with_marks(parts))
+    }
+
+    fn written_with_marks(&self, parts: &DateTimeParts) -> String {
         // A date alone is at midnight.
         let parts = match self.kind {
             PromptFormatKind::Date => {
@@ -89,9 +93,26 @@ impl PromptFormat {
         self.pattern.format_in(&parts, Some(self.language)).unwrap_or_default()
     }
 
-    /// The current date and time in this format.
+    /// The current date and time in this format, to show in an English sentence.
     pub(crate) fn example(&self) -> String {
-        self.write(&current())
+        self.in_sentence(&self.write(&current()))
+    }
+
+    /// A value to show on its own: with the marks of its format for the direction of text, which the query does not get.
+    pub(crate) fn shown(&self, value: &str) -> String {
+        let read = self.read(value).ok().map(|(parts, _)| self.written_with_marks(&parts));
+        read.filter(|shown| without_marks(shown) == value).unwrap_or_else(|| value.to_string())
+    }
+
+    /// A value to show in an English sentence. Without its own direction, a number at the start of a date in Arabic would
+    /// be shown with the English before it, apart from the rest of the date.
+    pub(crate) fn in_sentence(&self, value: &str) -> String {
+        let shown = self.shown(value);
+        if self.language.is_right_to_left() && self.pattern.needs_language() {
+            format!("\u{2067}{shown}\u{2069}")
+        } else {
+            shown
+        }
     }
 
     /// Whether the prompt has no language of its own, so that names depend on the computer that the report is used on.
@@ -120,7 +141,7 @@ impl PromptFormat {
         let now = now(self.kind != PromptFormatKind::Time, self.kind != PromptFormatKind::Date);
         self.pattern.read(value.trim(), &now, self.language).map_err(|error| match error {
             ReadError::Form => {
-                format!("{} value must match the format {}, such as {}.", self.kind.name(), self.text(), self.write(&now))
+                format!("{} value must match the format {}, such as {}.", self.kind.name(), self.text(), self.in_sentence(&self.write(&now)))
             }
             ReadError::Value => match self.kind {
                 PromptFormatKind::Date => String::from("There is no such date."),
@@ -413,5 +434,28 @@ mod tests {
         assert_eq!(spelled, system.write(&parts));
         assert!(system.read_default("5 nothing").is_err());
         assert!(PromptFormat::new(Date, "D MMMM", Some("de")).unwrap().read_default("5 août").is_err());
+    }
+
+    /// Marks for the direction of text are only on screen.
+    #[test]
+    fn right_to_left_dates_have_their_own_direction_in_a_sentence() {
+        let at = at("2026-12-29 13:45:06");
+        for code in ["ar", "he", "fa"] {
+            let format = PromptFormat::new(Date, "D MMMM YYYY", Some(code)).unwrap();
+            let value = format.write(&at);
+            assert_eq!(value, without_marks(&value));
+            assert_eq!(format.in_sentence(&value), format!("\u{2067}{value}\u{2069}"));
+            assert_eq!(format.read(&format.in_sentence(&value)).unwrap().1, value, "it can be copied from there");
+            let error = format.read("nothing").unwrap_err();
+            assert!(error.contains("such as \u{2067}") && error.ends_with("\u{2069}."), "{error}");
+        }
+        let arabic = PromptFormat::new(Date, "L", Some("ar")).unwrap();
+        assert_eq!(arabic.write(&at), "29/12/2026");
+        assert_eq!(arabic.shown("29/12/2026"), "29/\u{200f}12/\u{200f}2026");
+        assert_eq!(arabic.shown("29/12"), "29/12");
+        for (format, code) in [("D MMMM YYYY", "de"), ("DD/MM/YYYY", "ar")] {
+            let format = PromptFormat::new(Date, format, Some(code)).unwrap();
+            assert_eq!(format.in_sentence(&format.write(&at)), format.write(&at));
+        }
     }
 }

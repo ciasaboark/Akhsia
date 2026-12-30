@@ -321,6 +321,11 @@ pub(crate) fn literal_text(text: &str) -> String {
     text.split('[').map(bracketed).collect::<Vec<_>>().join("[[]")
 }
 
+/// The text without the invisible marks that only tell in which direction it is shown. Some Arabic formats have them.
+pub(crate) fn without_marks(text: &str) -> String {
+    text.chars().filter(|ch| !matches!(ch, '\u{200e}' | '\u{200f}' | '\u{61c}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')).collect()
+}
+
 /// Whether a token writes something else in another language or region.
 fn needs_language(token: &str) -> bool {
     matches!(token, "MMM" | "MMMM" | "dd" | "ddd" | "dddd" | "A" | "a" | "w" | "ww" | "gg" | "gggg" | "e")

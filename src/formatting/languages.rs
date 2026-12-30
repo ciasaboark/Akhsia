@@ -124,6 +124,11 @@ impl Language {
         words
     }
 
+    /// Whether it is written from right to left.
+    pub(crate) fn is_right_to_left(&self) -> bool {
+        self.months.usual[0].contains(|ch| matches!(ch, '\u{590}'..='\u{8ff}' | '\u{fb1d}'..='\u{fdff}' | '\u{fe70}'..='\u{fefc}'))
+    }
+
     /// The first day of the week, from 0 for Sunday, and the number that decides which week is the first.
     pub(super) fn week(&self) -> (i32, i32) {
         self.week
@@ -240,5 +245,13 @@ mod tests {
         }
         assert!(for_locale("C").is_none());
         assert!(for_locale("xx_YY").is_none());
+    }
+
+    #[test]
+    fn some_languages_are_written_from_right_to_left() {
+        let codes: Vec<_> = all().iter().filter(|language| language.is_right_to_left()).map(|language| language.code.as_str()).collect();
+        let expected =
+            ["ar", "ar-DZ", "ar-KW", "ar-LY", "ar-MA", "ar-PS", "ar-SA", "ar-TN", "ckb", "dv", "he", "fa", "sd", "ur", "ug-CN"];
+        assert_eq!(codes, expected);
     }
 }
