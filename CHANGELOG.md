@@ -13,6 +13,7 @@ What has changed in each version of Akhsia.
 - Added standard default times to time and date-time prompts, such as Start of Day, Noon and Current Time.
 - Added an example and a button for the format reference to the formats of prompts.
 - Added format tokens for weeks as counted in your region (`w`, `gg`, `e`) and for short dates (`l` to `llll`).
+- Added double-clicking a prompt in a report's list of prompts to edit it.
 
 ## 1.1.0
 

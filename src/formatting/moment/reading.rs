@@ -7,7 +7,7 @@ use unicode_normalization::UnicodeNormalization;
 
 use super::super::languages::{Language, english, system};
 use super::{
-    DateTimeParts, MomentPattern, Piece, day_of_year, days_from_civil, days_in_month, iso_week, local_week, now_parts, weekday_index,
+    DateTimeParts, MomentPattern, Piece, day_of_year, days_from_civil, days_in_month, iso_week, local_week, now_parts, weekday_index, without_marks,
 };
 
 /// Why a text could not be read.
@@ -77,7 +77,7 @@ impl MomentPattern {
     /// Reads `text`, which must be the whole of a value written with this pattern in `language`, and returns it with its
     /// proper spelling, as the pattern writes it: numbers may have a leading zero, and names and AM/PM may be typed in any case, without accents, and in the language of this computer or
     /// English. What the pattern does not say comes from `base` when it is a larger unit than one that it does say, and is
-    /// the start of that otherwise.
+    /// the start of that otherwise. Marks for the direction of text do not matter, and are not in the spelling.
     pub(crate) fn read(&self, text: &str, base: &DateTimeParts, language: &'static Language) -> Result<(DateTimeParts, String), ReadError> {
         let whole = self.expanded(Some(language));
         let mut languages = vec![language];
@@ -89,13 +89,13 @@ impl MomentPattern {
         let mut reader = Reader { languages, base, has_form: false };
         let found = Found { week_rule: language.week(), ..Found::default() };
         let mut typed = Vec::new();
-        let Some(parts) = reader.read(&whole.pieces, text, &found, &mut typed) else {
+        let Some(parts) = reader.read(&whole.pieces, &without_marks(text), &found, &mut typed) else {
             return Err(if reader.has_form { ReadError::Value } else { ReadError::Form });
         };
         let pattern = whole.source();
         let spelled = whole.pieces.iter().zip(typed).map(|(piece, typed)| typed.or_else(|| piece.write(&parts, Some(language), &pattern)));
         let spelled = spelled.collect::<Option<String>>().ok_or(ReadError::Value)?;
-        Ok((parts, spelled))
+        Ok((parts, without_marks(&spelled)))
     }
 }
 
@@ -121,7 +121,7 @@ impl Reader<'_> {
         let before = typed.len();
         match piece {
             Piece::Literal { text, .. } => {
-                let rest = rest.strip_prefix(text.as_str())?;
+                let rest = rest.strip_prefix(without_marks(text).as_str())?;
                 typed.push(None);
                 if let Some(parts) = self.read(pieces, rest, found, typed) {
                     return Some(parts);
@@ -603,7 +603,7 @@ mod tests {
                     let (parts, spelled) = pattern
                         .read(&text, &base, language)
                         .unwrap_or_else(|error| panic!("{} {}: {text}: {error:?}", language.code, pattern.text()));
-                    assert_eq!(spelled, text, "{}", language.code);
+                    assert_eq!(spelled, without_marks(&text), "{}", language.code);
                     assert_eq!(pattern.format_in(&parts, Some(language)).unwrap(), text, "{}", language.code);
                 }
             }
@@ -649,6 +649,19 @@ mod tests {
         ] {
             let read = MomentPattern::parse(pattern).unwrap().read(typed, &at("2026-12-29 13:45:06"), english()).unwrap();
             assert_eq!(read.1, spelled, "{pattern}");
+        }
+    }
+
+    /// Nobody can type the marks in this format, and in a query they would make equal dates different.
+    #[test]
+    fn marks_for_the_direction_are_not_needed_and_not_kept() {
+        let arabic = super::super::super::languages::find("ar").unwrap();
+        let pattern = MomentPattern::parse("L").unwrap();
+        let written = pattern.format_in(&at("2026-12-29 00:00:00"), Some(arabic)).unwrap();
+        assert_eq!(written, "29/\u{200f}12/\u{200f}2026");
+        for typed in ["29/12/2026", written.as_str()] {
+            let (parts, spelled) = pattern.read(typed, &at("2026-01-01 00:00:00"), arabic).unwrap();
+            assert_eq!((parts.month, parts.day, spelled.as_str()), (12, 29, "29/12/2026"));
         }
     }
 }

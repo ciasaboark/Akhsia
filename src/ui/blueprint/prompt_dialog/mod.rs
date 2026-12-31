@@ -14,6 +14,7 @@ pub(crate) mod time_prompt_input;
 
 pub(crate) use prompt_dialog_shell::AkhPromptDialogShell;
 
+use crate::formatting::moment::without_marks;
 use crate::prompt_format::PromptFormat;
 
 // Re-export widget types for the wrapper enum
@@ -109,7 +110,7 @@ impl PromptWidgetWrapper {
 fn format_hint(format: &PromptFormat, text: &str) -> Option<String> {
     let text = text.trim();
     match format.read(text) {
-        Ok((_, spelled)) if spelled != text => Some(format!("Will be used as: {spelled}")),
+        Ok((_, spelled)) if spelled != without_marks(text) => Some(format!("Will be used as: {}", format.in_sentence(&spelled))),
         // The error has an example.
         Err(_) if !text.is_empty() => None,
         _ => format.foreign_language().map(|language| format!("Example in {}: {}", language.english, format.example())),
@@ -135,6 +136,7 @@ mod tests {
     fn answers_are_spelled_as_their_format_writes_them() {
         let default_kind = PromptDateDefaultKind::TypeIn;
         let date = PromptDateConfig { default_kind, default_value: None, date_format: "MMMM".into(), ..PromptDateConfig::default() };
+        let arabic = PromptDateConfig { date_format: "L".into(), language: Some("ar".into()), ..PromptDateConfig::default() };
         let time = PromptTimeConfig { default_value: None, time_format: "h:mm A".into(), ..PromptTimeConfig::default() };
         let date_time = PromptDateTimeConfig {
             date_default_kind: default_kind,
@@ -151,6 +153,8 @@ mod tests {
                 "5 Mar 2026 3:20 pm",
             ),
             (PromptWidgetWrapper::Date(AkhDatePromptInput::from_config(&date, Some("Marsh"))), "Marsh"),
+            // The box has marks for the direction of the text, but the query does not get them.
+            (PromptWidgetWrapper::Date(AkhDatePromptInput::from_config(&arabic, Some("29/12/2026"))), "29/12/2026"),
         ] {
             assert_eq!(input.value(), value);
         }
@@ -163,6 +167,7 @@ mod tests {
         assert_eq!(format_hint(&format("MMMM", Some("de")), "january").as_deref(), Some("Will be used as: Januar"));
         assert!(format_hint(&format("MMMM", Some(other)), "").unwrap().starts_with("Example in "));
         assert_eq!(format_hint(&format("MMMM", Some(other)), "nothing"), None);
+        assert_eq!(format_hint(&format("L", Some("ar")), "29/\u{200f}12/\u{200f}2026").filter(|hint| hint.starts_with("Will")), None);
         assert_eq!(format_hint(&format("MMMM", None), ""), None);
         assert_eq!(format_hint(&format("YYYY-MM-DD", Some(other)), "2026-01-05"), None);
     }

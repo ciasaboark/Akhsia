@@ -120,6 +120,10 @@ pub(crate) fn build_prompt_manager_panel(
         });
     }
 
+    // A double click, or Enter, does the same as the pencil. The first click has already selected the row.
+    list.set_activate_on_single_click(false);
+    list.connect_row_activated(move |_, _| edit_button.emit_clicked());
+
     PromptManagerPanel { root }
 }
 
@@ -739,5 +743,37 @@ mod tests {
         glib::MainContext::default().iteration(false);
         assert_eq!(calls.get(), 1);
         assert!(!dialog.window.is_visible());
+    }
+
+    /// One click only selects a prompt. Activating its row, which a double click does, opens it for editing.
+    #[gtk::test]
+    fn a_double_click_edits_the_prompt() {
+        use crate::state::{PromptDataType, PromptStringConfig, ReportPrompt};
+        use crate::ui::date_picker::tests::descendants;
+        let prompt = |name: &str| ReportPrompt {
+            variable_name: name.into(),
+            prompt_message: name.into(),
+            help_text: None,
+            data_type: PromptDataType::String(PromptStringConfig::default()),
+        };
+        let window = gtk::Window::new();
+        let panel = super::build_prompt_manager_panel(&window, vec![prompt("first"), prompt("second")], Default::default(), |_| {});
+        window.set_child(Some(&panel.root));
+        window.present();
+        let editors = || -> Vec<gtk::Window> {
+            let windows = gtk::Window::list_toplevels().into_iter().filter_map(|widget| widget.downcast::<gtk::Window>().ok());
+            windows.filter(|editor| editor.transient_for().as_ref() == Some(&window)).collect()
+        };
+        let list = descendants::<gtk::ListBox>(panel.root.upcast_ref()).remove(0);
+        assert!(!list.activates_on_single_click());
+        let row = list.row_at_index(1).unwrap();
+        list.select_row(Some(&row));
+        assert!(editors().is_empty());
+        list.emit_by_name::<()>("row-activated", &[&row]);
+        let editor = editors().remove(0);
+        assert_eq!(editor.title().as_deref(), Some("Edit Prompt"));
+        assert_eq!(descendants::<gtk::Entry>(editor.upcast_ref()).remove(0).text(), "second");
+        editor.destroy();
+        window.destroy();
     }
 }

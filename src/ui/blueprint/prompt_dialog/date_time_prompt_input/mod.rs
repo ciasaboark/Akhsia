@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use relm4::gtk::{self, TemplateChild, glib, prelude::*, subclass::prelude::*};
 
-use crate::formatting::moment::DateTimeParts;
+use crate::formatting::moment::{DateTimeParts, without_marks};
 use crate::prompt_format::{PromptFormat, current, date_with_time, default_date, default_time};
 use crate::state::PromptDateTimeConfig;
 use crate::ui::date_picker;
@@ -201,7 +201,8 @@ impl AkhDateTimePromptInput {
 
     /// Sets the raw text shown by the entry.
     pub(crate) fn set_text(&self, text: &str) {
-        self.content.imp().prompt_value_entry.set_text(text);
+        let shown = self.format.as_ref().map_or_else(|_| text.to_string(), |format| format.shown(text));
+        self.content.imp().prompt_value_entry.set_text(&shown);
         self.sync_validation_feedback();
     }
 
@@ -246,7 +247,7 @@ impl AkhDateTimePromptInput {
     fn remember_value(&self) {
         let Ok(format) = &self.format else { return };
         let text = self.raw_value();
-        if self.last.borrow().as_ref().is_some_and(|last| format.write(last) == text.trim()) {
+        if self.last.borrow().as_ref().is_some_and(|last| format.write(last) == without_marks(text.trim())) {
             return;
         }
         if let Ok((value, _)) = format.read(&text) {
