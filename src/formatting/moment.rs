@@ -732,7 +732,7 @@ pub(crate) fn current_date_text(pattern: Option<&str>) -> String {
         .unwrap_or_default()
 }
 
-/// Parses a date (`2024-03-05`), a time (`14:30[:05[.123]]`) or both, with an optional zone.
+/// Parses a date (`2024-03-05`), a time (`14:30[:05[.123]]` or `2:30 PM`) or both, with an optional zone.
 pub(crate) fn parse_temporal(text: &str) -> Option<DateTimeParts> {
     let text = text.trim();
     let bytes = text.as_bytes();
@@ -770,7 +770,7 @@ pub(crate) fn parse_temporal(text: &str) -> Option<DateTimeParts> {
     parse_time_and_zone(time, Some(date))
 }
 
-/// Parses `HH:MM[:SS[.fff]]` followed by an optional zone, onto `base` when there is one.
+/// Parses `HH:MM[:SS[.fff]]` followed by an optional AM or PM and an optional zone, onto `base` when there is one.
 fn parse_time_and_zone(text: &str, base: Option<DateTimeParts>) -> Option<DateTimeParts> {
     let bytes = text.as_bytes();
     let mut index = 0;
@@ -781,7 +781,7 @@ fn parse_time_and_zone(text: &str, base: Option<DateTimeParts>) -> Option<DateTi
         }
         (*index - start >= min_digits).then(|| text[start..*index].parse().ok()).flatten()
     };
-    let hour = number(2, 1, &mut index)?;
+    let mut hour = number(2, 1, &mut index)?;
     if bytes.get(index) != Some(&b':') {
         return None;
     }
@@ -808,7 +808,18 @@ fn parse_time_and_zone(text: &str, base: Option<DateTimeParts>) -> Option<DateTi
     if hour > 23 || minute > 59 || second > 59 {
         return None;
     }
-    let (offset_minutes, zone_name) = parse_zone(text[index..].trim())?;
+    let mut rest = text[index..].trim();
+    // Only as a whole word: AMT is a zone.
+    let word = rest.find(|ch: char| !ch.is_ascii_alphabetic()).map_or(rest, |end| &rest[..end]);
+    let is_pm = word.eq_ignore_ascii_case("pm");
+    if is_pm || word.eq_ignore_ascii_case("am") {
+        if !(1..=12).contains(&hour) {
+            return None;
+        }
+        hour = hour % 12 + if is_pm { 12 } else { 0 };
+        rest = rest[word.len()..].trim_start();
+    }
+    let (offset_minutes, zone_name) = parse_zone(rest)?;
     let mut parts = base.unwrap_or(DateTimeParts {
         year: 1970,
         month: 1,
@@ -860,6 +871,9 @@ fn parse_zone(text: &str) -> Option<(Option<i32>, Option<String>)> {
     }
     if text.len() <= 5 && text.chars().all(|ch| ch.is_ascii_alphabetic()) {
         let upper = text.to_ascii_uppercase();
+        if matches!(upper.as_str(), "AM" | "PM") {
+            return None;
+        }
         let offset = matches!(upper.as_str(), "UTC" | "GMT").then_some(0);
         return Some((offset, Some(upper)));
     }
@@ -1037,6 +1051,30 @@ mod tests {
         }
         assert!(parse_temporal("2024-02-29").is_some());
         assert!(parse_temporal("2023-02-29").is_none());
+    }
+
+    #[test]
+    fn am_and_pm_are_read_and_are_not_zones() {
+        for (text, expected) in [
+            ("03:20 PM", "15:20:00"),
+            ("3:20pm", "15:20:00"),
+            ("03:20 am", "03:20:00"),
+            ("12:00 AM", "00:00:00"),
+            ("12:00 PM", "12:00:00"),
+            ("11:59:58.123 PM", "23:59:58"),
+        ] {
+            assert_eq!(fmt("HH:mm:ss", text), expected, "{text}");
+            assert_eq!(parse_temporal(text).unwrap().zone_name, None, "{text}");
+        }
+        assert_eq!(fmt("hh:mm:ss A", "03:20 PM"), "03:20:00 PM");
+        assert_eq!(fmt("YYYY-MM-DD HH:mm", "2026-01-05 03:20 PM"), "2026-01-05 15:20");
+        assert_eq!(fmt("YYYY-MM-DD HH:mm", "2026-01-05T12:20AM"), "2026-01-05 00:20");
+        assert_eq!(fmt("HH:mm Z", "03:20 PM +05:30"), "15:20 +05:30");
+        assert_eq!(fmt("HH:mm z", "03:20 PM EST"), "15:20 EST");
+        assert_eq!(fmt("HH:mm z", "03:20 AMT"), "03:20 AMT");
+        for text in ["00:20 PM", "13:20 PM", "15:20 am", "2026-01-05 15:20 PM", "03:20 PM AM", "03:20 PM é"] {
+            assert!(parse_temporal(text).is_none(), "{text}");
+        }
     }
 
     /// Every pattern and moment in the checks is written as Moment.js does, in every language.
